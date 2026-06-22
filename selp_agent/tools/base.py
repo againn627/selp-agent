@@ -1,0 +1,59 @@
+"""工具基类：注册、schema 生成、执行"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Callable
+
+from ..logging_utils import get_logger
+
+
+class ToolDef:
+    def __init__(
+        self,
+        name: str,
+        description: str,
+        parameters: dict,
+        handler: Callable[..., str],
+    ):
+        self.name = name
+        self.description = description
+        self.parameters = parameters
+        self.handler = handler
+
+    def as_schema(self) -> dict:
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.parameters,
+            },
+        }
+
+
+class ToolRegistry:
+    """工具注册表"""
+
+    def __init__(self):
+        self._tools: dict[str, ToolDef] = {}
+        self.logger = get_logger("selp_agent.tools.registry")
+
+    def register(self, tool: ToolDef) -> None:
+        self._tools[tool.name] = tool
+        self.logger.info("注册工具: %s", tool.name)
+
+    def as_openai_schemas(self) -> list[dict]:
+        return [t.as_schema() for t in self._tools.values()]
+
+    def execute(self, name: str, **kwargs: Any) -> str:
+        tool = self._tools.get(name)
+        if not tool:
+            self.logger.warning("调用未知工具: %s", name)
+            return f"未知工具: {name}"
+        try:
+            self.logger.info("执行工具: %s args=%s", name, json.dumps(kwargs, ensure_ascii=False))
+            return tool.handler(**kwargs)
+        except Exception as e:
+            self.logger.exception("工具执行异常: %s", name)
+            return f"工具执行错误: {e}"
