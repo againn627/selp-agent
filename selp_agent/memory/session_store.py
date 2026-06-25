@@ -155,6 +155,20 @@ class SessionStore:
             "updated_at": row["updated_at"],
         }
 
+    def delete_messages_after(self, session_id: str, after_message_id: int) -> int:
+        """删除指定消息 ID 之后的所有消息，返回删除条数。"""
+        cursor = self.db.execute(
+            "DELETE FROM messages WHERE session_id = ? AND id > ?",
+            (session_id, after_message_id),
+        )
+        deleted = cursor.rowcount
+        if deleted:
+            self.logger.info(
+                "删除消息: session_id=%s after_message_id=%s deleted=%s",
+                session_id, after_message_id, deleted,
+            )
+        return deleted
+
     def delete_session(self, session_id: str) -> bool:
         self.db.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
         self.db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
@@ -172,6 +186,18 @@ class SessionStore:
         self.db.execute(
             "UPDATE sessions SET memory_scanned_until_message_id = ? WHERE id = ?",
             (message_id, session_id),
+        )
+
+    def delete_messages_after(self, session_id: str, message_id: int) -> None:
+        """删除指定 message_id 之后的所有消息。"""
+        self.db.execute(
+            "DELETE FROM messages WHERE session_id = ? AND id > ?",
+            (session_id, message_id),
+        )
+        self.logger.info(
+            "回滚删除消息: session_id=%s after_message_id=%s",
+            session_id,
+            message_id,
         )
 
     def get_messages_since(

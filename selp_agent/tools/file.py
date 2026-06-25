@@ -130,6 +130,24 @@ def _edit_file(path: str, old_string: str, new_string: str, replace_all: bool = 
         return f"写入失败: {e}"
 
 
+def _read_full_file(path: str) -> str:
+    """一次性读取完整文件内容（仅写作场景可用）。"""
+    p = Path(path).expanduser().resolve()
+    if _is_restricted_path(p):
+        return f"不允许访问 selp-agent 项目目录: {p}"
+    if not p.exists():
+        return f"文件不存在: {p}"
+    if p.is_dir():
+        return f"路径是目录: {p}"
+    try:
+        with open(p, encoding="utf-8") as f:
+            return f.read()
+    except UnicodeDecodeError:
+        return f"无法以文本方式读取: {p}"
+    except Exception as e:
+        return f"读取失败: {e}"
+
+
 def _list_files(path: str = ".") -> str:
     p = Path(path).expanduser().resolve()
     if _is_restricted_path(p):
@@ -145,10 +163,10 @@ def _list_files(path: str = ".") -> str:
     return f"{p}/:\n" + "\n".join(lines)
 
 
-def register_file_tools(registry: ToolRegistry) -> None:
+def register_file_tools(registry: ToolRegistry, project_type: str = "common") -> None:
     registry.register(ToolDef(
         name="read_file",
-        description="读取文件内容。path 为文件路径，lines 限制读取行数，offset 为起始行号（从 1 开始）",
+        description="读取文件的部分内容。",
         parameters={
             "type": "object",
             "properties": {
@@ -162,7 +180,7 @@ def register_file_tools(registry: ToolRegistry) -> None:
     ))
     registry.register(ToolDef(
         name="write_file",
-        description="写入文件。path 为文件路径，content 为内容",
+        description="写入或覆盖文件。",
         parameters={
             "type": "object",
             "properties": {
@@ -175,7 +193,7 @@ def register_file_tools(registry: ToolRegistry) -> None:
     ))
     registry.register(ToolDef(
         name="edit_file",
-        description="编辑文件内容：通过 old_string 匹配并替换为 new_string。支持 replace_all 批量替换所有匹配项。",
+        description="编辑文件：通过 old_string 定位并替换为 new_string。",
         parameters={
             "type": "object",
             "properties": {
@@ -188,6 +206,21 @@ def register_file_tools(registry: ToolRegistry) -> None:
         },
         handler=_edit_file,
     ))
+    if project_type == "writing":
+        registry.register(ToolDef(
+            name="read_full_file",
+            description="一次性读取完整文件内容（写作场景专用）。",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "文件路径"},
+                },
+                "required": ["path"],
+            },
+            handler=_read_full_file,
+        ))
+    elif "read_full_file" in registry._tools:
+        del registry._tools["read_full_file"]
     registry.register(ToolDef(
         name="list_files",
         description="列出目录内容",

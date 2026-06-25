@@ -1,10 +1,10 @@
 """聊天消息列表，支持折叠和动画。"""
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QTextOption
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel,
-    QScrollArea, QSizePolicy, QTextEdit, QVBoxLayout, QWidget,
+    QPushButton, QScrollArea, QSizePolicy, QTextEdit, QVBoxLayout, QWidget,
 )
 
 
@@ -261,12 +261,15 @@ class ToolWidget(QFrame):
 class PlainMessageWidget(QFrame):
     """用户 / 助手消息。"""
 
+    rollback_clicked = Signal(int)  # message_id
+
     ROLE_COLORS = {"user": "#f5c2e7", "assistant": "#cdd6f4"}
 
-    def __init__(self, role, text="", parent=None):
+    def __init__(self, role, text="", message_id=0, parent=None):
         super().__init__(parent)
         self._role = role
         self._text = text
+        self._message_id = message_id
         self._setup_ui()
 
     def _setup_ui(self):
@@ -279,9 +282,29 @@ class PlainMessageWidget(QFrame):
         role_name = ROLE_LABELS.get(self._role, self._role)
         color = self.ROLE_COLORS.get(self._role, "#cdd6f4")
 
+        # 标题行：角色名 | 弹性 | 回滚按钮（用户消息专属，放在最右）
+        header_layout = QHBoxLayout()
+        header_layout.setContentsMargins(0, 0, 0, 0)
+        header_layout.setSpacing(6)
+
         header = QLabel(role_name)
         header.setStyleSheet(f"color: {color}; font-size: 12px; font-weight: bold;")
-        layout.addWidget(header)
+        header_layout.addWidget(header)
+
+        header_layout.addStretch()
+
+        if self._role == "user" and self._message_id:
+            self._rollback_btn = QPushButton("回滚到此")
+            self._rollback_btn.setFixedHeight(18)
+            self._rollback_btn.setCursor(Qt.PointingHandCursor)
+            self._rollback_btn.setStyleSheet(
+                "QPushButton { color: #f38ba8; font-size: 10px; border: 1px solid #f38ba8; border-radius: 6px; padding: 0 6px; background: transparent; }"
+                "QPushButton:hover { background: #f38ba8; color: #1e1e2e; }"
+            )
+            self._rollback_btn.clicked.connect(lambda: self.rollback_clicked.emit(self._message_id))
+            header_layout.addWidget(self._rollback_btn)
+
+        layout.addLayout(header_layout)
 
         self._content = QTextEdit()
         self._content.setReadOnly(True)
@@ -326,6 +349,8 @@ class PlainMessageWidget(QFrame):
 class ChatPanel(QScrollArea):
     """聊天消息列表，支持折叠和动画。"""
 
+    rollback_clicked = Signal(int)  # 用户消息回滚：message_id
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("chatArea")
@@ -349,7 +374,7 @@ class ChatPanel(QScrollArea):
         scrollbar = self.verticalScrollBar()
         scrollbar.valueChanged.connect(self._on_scroll_changed)
 
-    def add_bubble(self, role: str, text: str = "") -> int:
+    def add_bubble(self, role: str, text: str = "", message_id: int = 0) -> int:
         idx = self._msg_index
         self._msg_index += 1
 
@@ -365,7 +390,9 @@ class ChatPanel(QScrollArea):
             widget = ToolWidget(text)
             self._last_tool_idx = idx
         else:
-            widget = PlainMessageWidget(role, text)
+            widget = PlainMessageWidget(role, text, message_id=message_id)
+            if role == "user" and message_id:
+                widget.rollback_clicked.connect(self.rollback_clicked.emit)
 
         self._messages[idx] = widget
         self._layout.insertWidget(self._layout.count() - 1, widget)

@@ -87,3 +87,17 @@ class SummaryStore:
             source_until_message_id,
         )
         return summary_id
+
+    def delete_summaries_after(self, session_id: str, after_message_id: int) -> int:
+        """删除 source_until_message_id 大于指定值的摘要，返回删除条数。"""
+        cursor = self.db.execute(
+            "DELETE FROM session_summaries WHERE session_id = ? AND source_until_message_id > ?",
+            (session_id, after_message_id),
+        )
+        deleted = cursor.rowcount
+        if deleted:
+            self.logger.info(
+                "删除摘要: session_id=%s after_message_id=%s deleted=%s",
+                session_id, after_message_id, deleted,
+            )
+        return deleted

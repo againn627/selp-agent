@@ -109,7 +109,6 @@ class AgentWorker(QObject):
                 user_input=self.user_input,
                 llm=self.llm,
             )
-            self.memory.record_user_message(self.session_id, self.user_input)
             self._loop()
         except Exception as e:
             if not self._cancelled:
@@ -200,6 +199,12 @@ class AgentWorker(QObject):
                         tool_call_id = tc["id"]
                         self.logger.info("Agent 准备执行工具: name=%s tool_call_id=%s args=%s", name, tool_call_id, args_json)
                         self.signals.tool_call.emit(name, args_json, tool_call_id)
+
+                        # 写文件/编辑文件前备份原始内容（用于回滚还原）
+                        if name in ("write_file", "edit_file"):
+                            self.memory.backup_file_before_write(
+                                self.session_id, tool_call_id, args.get("path", ""),
+                            )
 
                         result = self.tools.execute(name, **args)
                         raw_result = str(result)

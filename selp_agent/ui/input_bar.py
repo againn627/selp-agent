@@ -121,3 +121,8 @@ class InputBar(QWidget):
             self._btn.setEnabled(enabled)
         if enabled:
             self._input.setFocus()
+
+    def set_input_text(self, text: str):
+        """设置输入框文本并触发高度自适应。"""
+        self._input.setPlainText(text)
+        self._schedule_adjust_height()

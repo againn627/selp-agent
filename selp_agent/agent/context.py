@@ -104,6 +104,34 @@ def build_context(
             }
         )
 
+    # 预处理：找出每个文件的最后一次 read_full_file 结果，旧结果替换为清除标记
+    # tool_result 消息不保存 tool_args，需要从对应的 tool_call 消息中获取路径
+    old_read_full_ids: set[str] = set()
+    if recent_messages:
+        # 先收集 tool_call_id -> path 的映射
+        tool_call_paths: dict[str, str] = {}
+        for msg in recent_messages:
+            if msg.get("kind") == "tool_call" and msg.get("tool_name") == "read_full_file":
+                tc_id = msg.get("tool_call_id", "")
+                path = (msg.get("tool_args") or {}).get("path", "")
+                if tc_id and path:
+                    tool_call_paths[tc_id] = path
+        # 每个文件的最新 tool_result 的 tool_call_id
+        latest_ids: dict[str, str] = {}
+        for msg in recent_messages:
+            if msg.get("kind") == "tool_result" and msg.get("tool_name") == "read_full_file":
+                tc_id = msg.get("tool_call_id", "")
+                path = tool_call_paths.get(tc_id, "")
+                if path:
+                    latest_ids[path] = tc_id
+        # 旧结果的 tool_call_id（不在最新集合中的）
+        all_ids = set(latest_ids.values())
+        for msg in recent_messages:
+            if msg.get("kind") == "tool_result" and msg.get("tool_name") == "read_full_file":
+                tc_id = msg.get("tool_call_id", "")
+                if tc_id and tc_id not in all_ids:
+                    old_read_full_ids.add(tc_id)
+
     # 按 kind 正确组装 OpenAI 格式的消息
     i = 0
     while i < len(recent_messages or []):
@@ -144,10 +172,16 @@ def build_context(
                 })
 
         elif kind == "tool_result":
+            content = item["content"]
+            if (
+                item.get("tool_name") == "read_full_file"
+                and item.get("tool_call_id", "") in old_read_full_ids
+            ):
+                content = "[历史工具结果已清除]"
             messages.append({
                 "role": "tool",
                 "tool_call_id": item.get("tool_call_id") or "",
-                "content": item["content"],
+                "content": content,
             })
 
         i += 1
@@ -168,6 +202,7 @@ def build_context(
             else:
                 del msg["tool_calls"]
 
-    messages.append({"role": "user", "content": user_input})
+    if user_input:
+        messages.append({"role": "user", "content": user_input})
     logger.info("装载上下文完整内容:\n%s", json.dumps(messages, ensure_ascii=False, indent=2))
     return messages

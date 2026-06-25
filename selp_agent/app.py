@@ -50,13 +50,18 @@ class App:
         self.memory_config = config.get("memory") or {}
 
         self.tools = ToolRegistry()
-        register_file_tools(self.tools)
+        # 启动时根据 current_project 确定项目类型
+        hash_id = get_current_project_hash()
+        project_type = "common"
+        if hash_id:
+            project_cfg = load_project_config(hash_id)
+            project_type = project_cfg.get("type", "common")
+        register_file_tools(self.tools, project_type)
         register_search_tools(self.tools)
         register_shell_tools(self.tools)
         register_web_tools(self.tools)
 
         # 启动时根据 current_project 选择正确的数据库
-        hash_id = get_current_project_hash()
         if hash_id:
             db_path = str(get_project_dir(hash_id) / "memory.db")
         else:
@@ -64,6 +69,8 @@ class App:
 
         self.memory = MemoryManager(db_path=db_path)
         self.memory.set_tool_registry(self.tools)
+        if hash_id:
+            self.memory.set_project_type(project_type)
         register_search_tools(self.tools)
         register_skill_tools(self.tools, self.memory)
         register_memory_tools(self.tools, self.memory)
@@ -95,6 +102,9 @@ class App:
         self.window.project_switched.connect(self._on_project_switched)
         self.window.project_edit_requested.connect(self._on_project_edit)
         self.window.project_delete_requested.connect(self._on_project_delete)
+
+        # 回滚
+        self.window.chat_panel.rollback_clicked.connect(self._on_rollback_to_message)
 
         # 模型菜单事件
         self.window.model_switch_requested.connect(self._on_model_switch)
@@ -269,8 +279,11 @@ class App:
         project_path = project_cfg.get("path", "")
         db_path = str(get_project_dir(hash_id) / "memory.db")
 
+        project_type = project_cfg.get("type", "common")
         self.memory = MemoryManager(db_path=db_path)
         self.memory.set_tool_registry(self.tools)
+        self.memory.set_project_type(project_type)
+        register_file_tools(self.tools, project_type)
         register_skill_tools(self.tools, self.memory)
         register_memory_tools(self.tools, self.memory)
 
@@ -324,8 +337,11 @@ class App:
         if not text:
             return
 
+        # 保存用户消息到 DB（先保存以获取 message_id，用于气泡显示回滚按钮）
+        msg_id = self.memory.record_user_message(self.session_id, text)
+
         # UI 显示用户消息
-        self.window.chat_panel.add_bubble("user", text)
+        self.window.chat_panel.add_bubble("user", text, message_id=msg_id)
         self.window.set_loading(True)
 
         # 如果是默认/新会话，用用户消息前12字作为标题
@@ -353,7 +369,7 @@ class App:
             "thinking_buf": [],
             "text_idx": -1,
             "text_buf": [],
-            "tool_idx": -1,
+            "tool_map": {},  # tool_call_id -> bubble_idx
         }
 
         def on_thinking_start():
@@ -393,19 +409,22 @@ class App:
                 return
             idx = self.window.chat_panel.add_bubble("tool", f"准备调用 {name}...")
             self.window.chat_panel.set_tool_loading(idx, True)
-            state["tool_idx"] = idx
+            if tool_call_id:
+                state["tool_map"][tool_call_id] = idx
 
         def on_tool_call(name: str, args_json: str, tool_call_id: str = ""):
             if run_id != self._run_id:
                 return
-            if state["tool_idx"] != -1:
+            if tool_call_id and tool_call_id in state["tool_map"]:
+                idx = state["tool_map"][tool_call_id]
                 self.window.chat_panel.replace_bubble_text(
-                    state["tool_idx"], f"调用 {name}({args_json})..."
+                    idx, f"调用 {name}({args_json})..."
                 )
             else:
                 idx = self.window.chat_panel.add_bubble("tool", f"调用 {name}({args_json})...")
                 self.window.chat_panel.set_tool_loading(idx, True)
-                state["tool_idx"] = idx
+                if tool_call_id:
+                    state["tool_map"][tool_call_id] = idx
             try:
                 args = json.loads(args_json)
             except json.JSONDecodeError:
@@ -424,9 +443,9 @@ class App:
                 return
             preview = result[:300]
             self.window.chat_panel.add_bubble("tool_result", f"{name}: {preview}")
-            if state["tool_idx"] != -1:
-                self.window.chat_panel.set_tool_loading(state["tool_idx"], False)
-                state["tool_idx"] = -1
+            if tool_call_id and tool_call_id in state["tool_map"]:
+                idx = state["tool_map"].pop(tool_call_id)
+                self.window.chat_panel.set_tool_loading(idx, False)
             self.memory.record_tool_result(
                 self.session_id, name, result, llm=self.llm, tool_call_id=tool_call_id
             )
@@ -539,12 +558,53 @@ class App:
                 self.session_id = self.memory.create_session("新会话")
         self._refresh_session_list()
 
+    def _on_rollback_to_message(self, message_id: int):
+        """回滚到指定用户消息，删除其后所有内容，并把该消息回填到输入框。"""
+        from PySide6.QtWidgets import QMessageBox
+
+        # 确认弹窗
+        ret = QMessageBox.question(
+            self.window,
+            "确认回滚",
+            "回滚后将删除此消息之后的所有对话记录，且不可撤销。\n确定要继续吗？",
+        )
+        if ret != QMessageBox.Yes:
+            return
+
+        # 停止当前任务
+        self._stop_current_task("已停止")
+
+        # 获取回填内容（回滚前先取到消息原文）
+        messages = self.memory.store.sessions.get_recent_messages(self.session_id, limit=200)
+        user_text = ""
+        for msg in messages:
+            if msg["id"] == message_id and msg["role"] == "user":
+                user_text = msg["content"]
+                break
+
+        # 执行回滚
+        result = self.memory.rollback_to_message(self.session_id, message_id - 1)
+        self.logger.info(
+            "回滚结果: session_id=%s message_id=%s deleted_msgs=%s",
+            self.session_id, message_id, result.get("deleted_messages", 0),
+        )
+
+        # 刷新 UI
+        self.window.chat_panel.clear()
+        self._load_session_messages(self.session_id)
+
+        # 回填用户消息到输入框
+        if user_text:
+            self.window.input_bar.set_input_text(user_text)
+            self.window.input_bar.setFocus()
+
     def _load_session_messages(self, session_id: str):
         messages = self.memory.store.sessions.get_recent_messages(session_id, limit=200)
         for msg in messages:
             role = msg["role"]
             kind = msg["kind"]
             content = msg["content"]
+            msg_id = msg["id"]
             if kind == "thinking":
                 idx = self.window.chat_panel.add_bubble("thinking")
                 self.window.chat_panel.append_bubble_text(idx, content)
@@ -557,7 +617,7 @@ class App:
                 preview = content[:1000]
                 self.window.chat_panel.add_bubble("tool_result", f"{tool_name}: {preview}")
             elif role == "user":
-                self.window.chat_panel.add_bubble("user", content)
+                self.window.chat_panel.add_bubble("user", content, message_id=msg_id)
             elif role == "assistant":
                 self.window.chat_panel.add_bubble("assistant", content)
         self.window.chat_panel.scroll_to_bottom()

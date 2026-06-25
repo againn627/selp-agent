@@ -14,7 +14,7 @@ from typing import Any
 from PySide6.QtCore import QThread, Signal
 
 from ..agent.context import build_context
-from ..config import USER_DATA_DIR
+from ..config import USER_DATA_DIR, get_type_config
 from ..logging_utils import get_logger
 from .skill_store import SkillFileStore
 from .store import MemoryStore
@@ -56,13 +56,14 @@ class AsyncCompactThread(QThread):
 
     def run(self) -> None:
         try:
+            if getattr(self.manager, "_closed", False):
+                return
             summary_text = self.manager._summarize_messages(self.messages, llm=self.llm)
-            open_tasks = self.manager._extract_open_tasks(self.messages)
             source_until_message_id = self.messages[-1]["id"]
             self.manager.store.summaries.add_summary(
                 session_id=self.session_id,
                 summary_text=summary_text,
-                open_tasks=open_tasks,
+                open_tasks=None,
                 source_until_message_id=source_until_message_id,
             )
             self.manager.logger.info(
@@ -96,6 +97,7 @@ class MemoryManager:
         self.logger = get_logger("selp_agent.memory.manager")
         self.tool_registry = None
         self.current_session_id: str | None = None
+        self._project_type: str = "common"
         # 每 session 的对话轮次计数，用于每3轮触发记忆提炼
         self._session_turn_counter: dict[str, int] = {}
         # 正在异步压缩中的 session 集合，防止并发压缩
@@ -105,6 +107,8 @@ class MemoryManager:
         # 压缩回调：供 loop.py 连接 UI 信号
         self.on_compact_start: Callable[[], None] | None = None
         self.on_compact_end: Callable[[], None] | None = None
+        # 关闭标记，用于阻止后台线程继续使用已关闭的数据库
+        self._closed = False
 
     def create_session(self, title: str = "默认会话") -> str:
         return self.store.sessions.create_session(title=title)
@@ -334,8 +338,8 @@ class MemoryManager:
         if session_id in self._compressing_sessions:
             return
 
-        # 计算需要压缩的候选消息（保留最近 25K，更早的压缩）
-        keep_target = 25000
+        type_cfg = get_type_config(self._project_type)
+        keep_target = type_cfg["keep_tokens"]
         kept_tokens = 0
         split_idx = 0
         for i in range(len(all_messages) - 1, -1, -1):
@@ -406,12 +410,15 @@ class MemoryManager:
         recent_dialogue = self._clear_old_tool_results(recent_dialogue)
 
         total_tokens = sum(self._estimate_message_tokens(m) for m in recent_dialogue)
-        if total_tokens > 45000:
+        type_cfg = get_type_config(self._project_type)
+        if total_tokens > type_cfg["compact_threshold"]:
             self._trigger_async_compact(session_id, recent_dialogue, llm)
             self.logger.info(
-                "触发异步压缩: session_id=%s total_tokens=%s",
+                "触发异步压缩: session_id=%s total_tokens=%s project_type=%s threshold=%s",
                 session_id,
                 total_tokens,
+                self._project_type,
+                type_cfg["compact_threshold"],
             )
 
     def build_prompt_messages(
@@ -443,9 +450,10 @@ class MemoryManager:
         # Layer 2: 清除非最近轮次的 compactable 工具结果内容
         recent_dialogue = self._clear_old_tool_results(recent_dialogue)
 
-        # 检查是否需要触发异步压缩（触发线 45K，不截断消息）
+        # 检查是否需要触发异步压缩（根据项目类型决定阈值）
         total_tokens = sum(self._estimate_message_tokens(m) for m in recent_dialogue)
-        if total_tokens > 45000:
+        type_cfg = get_type_config(self._project_type)
+        if total_tokens > type_cfg["compact_threshold"]:
             self.check_and_compact_async(session_id, llm)
 
         keywords = self._extract_search_keywords(user_input, recent_dialogue, llm)
@@ -481,7 +489,7 @@ class MemoryManager:
 
         messages = build_context(
             system_prompt=system_prompt,
-            user_input=user_input,
+            user_input="",
             session_summary=combined_summary_text,
             long_term_memories=long_term_memories,
             skills=skills,
@@ -540,10 +548,21 @@ class MemoryManager:
         return result
 
     def close(self) -> None:
+        self._closed = True
         self.store.close()
 
     def set_tool_registry(self, tool_registry) -> None:
         self.tool_registry = tool_registry
+
+    def set_project_type(self, project_type: str) -> None:
+        self._project_type = project_type
+        type_cfg = get_type_config(project_type)
+        self.logger.info(
+            "项目类型设为 %s: compact_threshold=%s keep_tokens=%s",
+            project_type,
+            type_cfg["compact_threshold"],
+            type_cfg["keep_tokens"],
+        )
 
     def run_skill_script(
         self,
@@ -615,7 +634,82 @@ class MemoryManager:
         return self.store.sessions.get_last_session()
 
     def delete_session(self, session_id: str) -> bool:
+        # 清理该 session 的文件备份
+        backup_dir = USER_DATA_DIR / "file_backups" / session_id
+        if backup_dir.exists():
+            import shutil
+            shutil.rmtree(backup_dir)
+            self.logger.info("清理文件备份: session_id=%s", session_id)
         return self.store.sessions.delete_session(session_id)
+
+    def backup_file_before_write(self, session_id: str, tool_call_id: str, path: str) -> None:
+        """在执行写文件/编辑文件前备份原始文件，用于回滚时还原。"""
+        if not path or not os.path.exists(path):
+            return
+        backup_dir = USER_DATA_DIR / "file_backups" / session_id
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        import shutil
+        backup_file = backup_dir / f"{tool_call_id}.bak"
+        if not backup_file.exists():
+            shutil.copy2(path, str(backup_file))
+            # 保存原始路径映射
+            mapping_path = backup_dir / "mapping.json"
+            mapping: dict[str, str] = {}
+            if mapping_path.exists():
+                mapping = json.loads(mapping_path.read_text(encoding="utf-8"))
+            mapping[tool_call_id] = path
+            mapping_path.write_text(json.dumps(mapping, ensure_ascii=False), encoding="utf-8")
+            self.logger.info("文件已备份: path=%s tool_call_id=%s", path, tool_call_id)
+
+    def _restore_files_on_rollback(self, session_id: str, keep_until_id: int) -> int:
+        """还原被回滚消息范围内写过的文件，返回还原的文件数。"""
+        backup_dir = USER_DATA_DIR / "file_backups" / session_id
+        mapping_path = backup_dir / "mapping.json"
+        if not mapping_path.exists():
+            return 0
+        mapping: dict[str, str] = json.loads(mapping_path.read_text(encoding="utf-8"))
+        # 获取被删除的消息
+        deleted_calls = self.store.sessions.get_messages_since(session_id, after_message_id=keep_until_id)
+        restored = 0
+        import shutil
+        for msg in deleted_calls:
+            if msg.get("kind") == "tool_call" and msg.get("tool_name") in ("write_file", "edit_file"):
+                tc_id = msg.get("tool_call_id", "")
+                if tc_id and tc_id in mapping:
+                    backup_file = backup_dir / f"{tc_id}.bak"
+                    if backup_file.exists():
+                        original_path = mapping[tc_id]
+                        shutil.copy2(str(backup_file), original_path)
+                        restored += 1
+                        self.logger.info("文件已还原: path=%s tool_call_id=%s", original_path, tc_id)
+        return restored
+
+    def rollback_to_message(self, session_id: str, keep_until_id: int) -> dict:
+        """回滚到指定位置，删除 keep_until_id 之后的所有数据。
+
+        执行操作：
+          1. 还原被删除消息范围内的文件修改
+          2. 删除 id > keep_until_id 的所有消息
+          3. 删除 source_until_message_id > keep_until_id 的摘要
+          4. 重置 memory_scanned_until 指针（不超过 keep_until_id）
+
+        返回: 包含操作统计的 dict。
+        """
+        restored_files = self._restore_files_on_rollback(session_id, keep_until_id)
+        deleted_msgs = self.store.sessions.delete_messages_after(session_id, keep_until_id)
+        deleted_summaries = self.store.summaries.delete_summaries_after(session_id, keep_until_id)
+        self.store.sessions.update_memory_scanned_until(session_id, keep_until_id)
+        # 如果有正在进行的压缩，取消
+        self._compressing_sessions.discard(session_id)
+        self.logger.info(
+            "回滚完成: session_id=%s keep_until_id=%s deleted_msgs=%s deleted_summaries=%s restored_files=%s",
+            session_id, keep_until_id, deleted_msgs, deleted_summaries, restored_files,
+        )
+        return {
+            "deleted_messages": deleted_msgs,
+            "deleted_summaries": deleted_summaries,
+            "restored_files": restored_files,
+        }
 
     def _summarize_messages(
         self,
@@ -624,18 +718,33 @@ class MemoryManager:
     ) -> str:
         # 过滤掉 thinking 消息，thinking 是推理过程，对摘要不产生价值
         filtered = [m for m in messages if m.get("kind") != "thinking"]
-        dialogue_text = "\n\n".join(
-            f"{'用户' if m['role'] == 'user' else '助手'}: {m['content']}"
-            for m in filtered
-        )
+
+        # 把 tool_call / tool_result 也纳入压缩，格式与对话上下文保持一致
+        lines: list[str] = []
+        for m in filtered:
+            kind = m.get("kind")
+            if kind == "tool_call":
+                args = json.dumps(m.get("tool_args", {}), ensure_ascii=False)
+                lines.append(f"助手[调用 {m.get('tool_name', '')}]: {args}")
+            elif kind == "tool_result":
+                lines.append(f"工具[{m.get('tool_name', '')}]返回: {m['content']}")
+            else:
+                prefix = "用户" if m.get("role") == "user" else "助手"
+                lines.append(f"{prefix}: {m['content']}")
+        dialogue_text = "\n\n".join(lines)
+
         prompt_messages = [
             {
                 "role": "system",
                 "content": (
                     "你是一位对话摘要专家。请将以下对话历史总结成一段信息完整的摘要。"
-                    "摘要必须保留：1)用户的主要意图和需求；2)助手的关键回复、结论或执行结果；"
-                    "3)重要的背景信息或参数；4)尚未解决或待跟进的问题。"
-                    "用中文输出，尽量详细完整，不要添加任何格式标记。"
+                    "要求："
+                    "1)保留用户的主要意图、需求和关键决策；"
+                    "2)保留助手的关键回复、结论或执行结果；"
+                    "3)保留重要的背景信息、参数和文件路径；"
+                    "4)去除重复、啰嗦或已确认的内容，避免信息冗余。"
+                    "5)无意义的内容，不需要记录；"
+                    "用中文输出，尽量详细完整但不要重复，不要添加任何格式标记。"
                 ),
             },
             {
@@ -646,36 +755,10 @@ class MemoryManager:
         summary = llm.complete_text(
             messages=prompt_messages,
             temperature=0.3,
-            max_tokens=2000,
+            max_tokens=5000,
         )
         self.logger.info("LLM 生成会话摘要: length=%s", len(summary))
         return f"以下是当前会话较早阶段的压缩摘要，请后续基于该摘要继续对话：\n{summary.strip()}"
-
-    def _extract_open_tasks(self, messages: list[dict[str, Any]]) -> list[str]:
-        tasks = []
-        keywords = ("待办", "TODO", "todo", "未完成", "后续", "接下来", "需要")
-        for item in messages[-10:]:
-            content = item["content"]
-            if any(keyword in content for keyword in keywords):
-                tasks.append(self._truncate(content, 80))
-        return tasks[:5]
-
-    def _message_prefix(self, item: dict[str, Any]) -> str:
-        if item["kind"] == "tool_call":
-            return f"工具调用 {item['tool_name'] or ''}".strip()
-        if item["kind"] == "tool_result":
-            return f"工具结果 {item['tool_name'] or ''}".strip()
-        return "用户" if item["role"] == "user" else "助手"
-
-    def _truncate(self, text: str, limit: int) -> str:
-        cleaned = " ".join(text.split())
-        if len(cleaned) <= limit:
-            return cleaned
-        return f"{cleaned[:limit]}..."
-
-    # ------------------------------------------------------------------
-    # 长期记忆主动/被动提取
-    # ------------------------------------------------------------------
 
     # ------------------------------------------------------------------
     # 长期记忆被动提取
@@ -707,6 +790,8 @@ class MemoryManager:
     ) -> None:
         """记忆提取后台线程的实际执行体。"""
         try:
+            if self._closed:
+                return
             result = self._maybe_extract_memories(session_id, llm=llm, force=force)
             self.logger.info(
                 "后台记忆提取完成: session_id=%s result=%s", session_id, result
