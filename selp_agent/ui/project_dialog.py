@@ -5,7 +5,6 @@ import os
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
-    QComboBox,
     QDialog,
     QFileDialog,
     QFormLayout,
@@ -20,7 +19,6 @@ from PySide6.QtWidgets import (
 )
 
 from ..config import (
-    PROJECT_TYPES,
     _hash_path,
     load_project_config,
     save_project_config,
@@ -82,17 +80,6 @@ class ProjectDialog(QDialog):
 
         form.addRow("项目路径：", path_layout)
 
-        # 项目类型
-        self._type_combo = QComboBox()
-        self._type_combo.addItem("通用", "common")
-        self._type_combo.addItem("写作", "writing")
-        if self._edit_mode:
-            current_type = cfg.get("type", "common")
-            idx = self._type_combo.findData(current_type)
-            if idx >= 0:
-                self._type_combo.setCurrentIndex(idx)
-        form.addRow("项目类型：", self._type_combo)
-
         layout.addLayout(form)
 
         # 项目规范
@@ -131,7 +118,6 @@ class ProjectDialog(QDialog):
         hash_id = self._hash_id if self._edit_mode else _hash_path(project_path)
         cfg = {
             "path": project_path,
-            "type": self._type_combo.currentData(),
             "prompt": self._prompt.toPlainText().strip(),
         }
         save_project_config(hash_id, cfg)

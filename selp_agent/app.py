@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import threading
 
 from PySide6.QtWidgets import QDialog, QMessageBox
 
@@ -52,11 +51,7 @@ class App:
         self.tools = ToolRegistry()
         # 启动时根据 current_project 确定项目类型
         hash_id = get_current_project_hash()
-        project_type = "common"
-        if hash_id:
-            project_cfg = load_project_config(hash_id)
-            project_type = project_cfg.get("type", "common")
-        register_file_tools(self.tools, project_type)
+        register_file_tools(self.tools)
         register_search_tools(self.tools)
         register_shell_tools(self.tools)
         register_web_tools(self.tools)
@@ -69,8 +64,6 @@ class App:
 
         self.memory = MemoryManager(db_path=db_path)
         self.memory.set_tool_registry(self.tools)
-        if hash_id:
-            self.memory.set_project_type(project_type)
         register_search_tools(self.tools)
         register_skill_tools(self.tools, self.memory)
         register_memory_tools(self.tools, self.memory)
@@ -115,9 +108,6 @@ class App:
         self._refresh_session_list()
         if last:
             self._load_session_messages(self.session_id)
-
-        # 启动时异步处理所有未扫描的 session（兜底）
-        self._process_unscanned_sessions()
 
         # 启动时检查当前 session 上下文大小，超过阈值则异步压缩
         self.memory.check_and_compact_async(self.session_id, self.llm)
@@ -264,26 +254,19 @@ class App:
         if hash_id == get_current_project_hash():
             return
 
-        # 保存当前会话记忆（后台异步提取，不阻塞 UI）
-        if self.session_id:
-            self.memory.extract_memories_async(self.session_id, llm=self.llm, force=True)
-
         # 写入主配置
         config = load_config_dict()
         config["current_project"] = hash_id
         save_config_dict(config)
 
-        # 关闭旧 MemoryManager，重新打开（指向新项目 DB）
         self.memory.close()
         project_cfg = load_project_config(hash_id)
         project_path = project_cfg.get("path", "")
         db_path = str(get_project_dir(hash_id) / "memory.db")
 
-        project_type = project_cfg.get("type", "common")
         self.memory = MemoryManager(db_path=db_path)
         self.memory.set_tool_registry(self.tools)
-        self.memory.set_project_type(project_type)
-        register_file_tools(self.tools, project_type)
+        register_file_tools(self.tools)
         register_skill_tools(self.tools, self.memory)
         register_memory_tools(self.tools, self.memory)
 
@@ -527,9 +510,6 @@ class App:
         self.window.input_bar.setFocus()
 
     def _on_switch_session(self, session_id: str):
-        # 切走前，把旧会话的遗漏记忆提炼完（后台异步，不阻塞 UI）
-        if self.session_id and self.session_id != session_id:
-            self.memory.extract_memories_async(self.session_id, llm=self.llm, force=True)
         self._stop_current_task("已停止")
         self.session_id = session_id
         self.memory.current_session_id = session_id
@@ -621,21 +601,6 @@ class App:
             elif role == "assistant":
                 self.window.chat_panel.add_bubble("assistant", content)
         self.window.chat_panel.scroll_to_bottom()
-
-    def _process_unscanned_sessions(self):
-        """启动时遍历所有 session，把长期记忆扫描未完成的处理掉（后台线程）。"""
-        def _scan():
-            try:
-                sessions = self.memory.list_sessions(limit=100)
-                for session in sessions:
-                    last_scanned = session.get("memory_scanned_until_message_id", 0)
-                    last_message = self.memory.store.sessions.get_last_message_id(session["id"])
-                    if last_message and last_scanned < last_message:
-                        self.memory.extract_memories_async(session["id"], llm=self.llm, force=True)
-            except Exception:
-                self.logger.exception("启动时处理未扫描 session 失败")
-
-        threading.Thread(target=_scan, daemon=True).start()
 
     def _on_skill_manager(self):
         self._skill_dialog = SkillManagerDialog(self.window)

@@ -7,15 +7,15 @@ import os
 import re
 import subprocess
 import sys
-import threading
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QThread, Signal
 
 from ..agent.context import build_context
-from ..config import USER_DATA_DIR, get_type_config
+from ..config import USER_DATA_DIR, COMPACT_THRESHOLD, KEEP_TOKENS
 from ..logging_utils import get_logger
+from .file_memory import MemoryFileStore
 from .skill_store import SkillFileStore
 from .store import MemoryStore
 
@@ -29,7 +29,6 @@ COMPACTABLE_TOOLS = {
     "web_fetch",
     "list_files",
     "run_shell",
-    "read_scene_memory",
     "read_skill_readme",
     "run_skill_script",
 }
@@ -89,6 +88,7 @@ class MemoryManager:
         max_context_tokens: int = 50000,
     ):
         self.store = store or MemoryStore(db_path=db_path)
+        self.file_store = MemoryFileStore(max_chars=2000)
         self.skill_store = SkillFileStore()
         self.compact_threshold = compact_threshold
         self.reserve_recent = reserve_recent
@@ -97,9 +97,6 @@ class MemoryManager:
         self.logger = get_logger("selp_agent.memory.manager")
         self.tool_registry = None
         self.current_session_id: str | None = None
-        self._project_type: str = "common"
-        # 每 session 的对话轮次计数，用于每3轮触发记忆提炼
-        self._session_turn_counter: dict[str, int] = {}
         # 正在异步压缩中的 session 集合，防止并发压缩
         self._compressing_sessions: set[str] = set()
         # 保存活跃异步压缩线程的引用，防止 QThread 被 GC 时底层线程仍在运行导致崩溃
@@ -127,18 +124,12 @@ class MemoryManager:
         content: str,
         llm: Any | None = None,
     ) -> int:
-        message_id = self.store.sessions.add_message(
+        return self.store.sessions.add_message(
             session_id=session_id,
             role="assistant",
             kind="assistant",
             content=content,
         )
-        # 每3轮尝试提取长期记忆（后台线程执行，避免阻塞 UI）
-        self._session_turn_counter[session_id] = self._session_turn_counter.get(session_id, 0) + 1
-        if self._session_turn_counter[session_id] >= 3:
-            self._session_turn_counter[session_id] = 0
-            self.extract_memories_async(session_id, llm=llm)
-        return message_id
 
     def record_thinking(
         self,
@@ -338,8 +329,7 @@ class MemoryManager:
         if session_id in self._compressing_sessions:
             return
 
-        type_cfg = get_type_config(self._project_type)
-        keep_target = type_cfg["keep_tokens"]
+        keep_target = KEEP_TOKENS
         kept_tokens = 0
         split_idx = 0
         for i in range(len(all_messages) - 1, -1, -1):
@@ -410,15 +400,13 @@ class MemoryManager:
         recent_dialogue = self._clear_old_tool_results(recent_dialogue)
 
         total_tokens = sum(self._estimate_message_tokens(m) for m in recent_dialogue)
-        type_cfg = get_type_config(self._project_type)
-        if total_tokens > type_cfg["compact_threshold"]:
+        if total_tokens > COMPACT_THRESHOLD:
             self._trigger_async_compact(session_id, recent_dialogue, llm)
             self.logger.info(
-                "触发异步压缩: session_id=%s total_tokens=%s project_type=%s threshold=%s",
+                "触发异步压缩: session_id=%s total_tokens=%s threshold=%s",
                 session_id,
                 total_tokens,
-                self._project_type,
-                type_cfg["compact_threshold"],
+                COMPACT_THRESHOLD,
             )
 
     def build_prompt_messages(
@@ -452,30 +440,14 @@ class MemoryManager:
 
         # 检查是否需要触发异步压缩（根据项目类型决定阈值）
         total_tokens = sum(self._estimate_message_tokens(m) for m in recent_dialogue)
-        type_cfg = get_type_config(self._project_type)
-        if total_tokens > type_cfg["compact_threshold"]:
+        if total_tokens > COMPACT_THRESHOLD:
             self.check_and_compact_async(session_id, llm)
 
         keywords = self._extract_search_keywords(user_input, recent_dialogue, llm)
 
-        # 分类型检索长期记忆
-        # 小数据类：全量读取（user_profile / preference / interaction_feedback）
-        small_data = self.store.long_term.find_small_data_memories()
-        # 场景上下文：关键词检索，初筛保留15条
-        scene_context = self.store.long_term.find_scene_context(
-            query=user_input,
-            tokens=keywords,
-            limit=15,
-        )
-        # 语义筛选 scene_context，取 top 5
-        scene_descs = [
-            f"[记忆] {m['title']}：{m['content'][:80]}" for m in scene_context
-        ]
-        scene_context = self._semantic_rerank(
-            user_input, scene_context, scene_descs, llm, top_k=5
-        )
-
-        long_term_memories = small_data + scene_context
+        # 读取文件化长期记忆
+        global_memory = self.file_store.read("global")
+        project_memory = self.file_store.read("project")
 
         skills = self.skill_store.find_relevant(
             query=user_input, tokens=keywords, limit=15
@@ -491,16 +463,18 @@ class MemoryManager:
             system_prompt=system_prompt,
             user_input="",
             session_summary=combined_summary_text,
-            long_term_memories=long_term_memories,
+            global_memory=global_memory,
+            project_memory=project_memory,
             skills=skills,
             recent_messages=recent_dialogue,
         )
         self.logger.info(
-            "构建上下文: session_id=%s summaries=%s recent_messages=%s long_term=%s skills=%s",
+            "构建上下文: session_id=%s summaries=%s recent_messages=%s global_chars=%s project_chars=%s skills=%s",
             session_id,
             len(all_summaries),
             len(recent_dialogue),
-            len(long_term_memories),
+            len(global_memory),
+            len(project_memory),
             len(skills),
         )
         return messages
@@ -516,15 +490,15 @@ class MemoryManager:
         self,
         messages: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        """清除非最近轮次的 compactable 工具结果内容，保留调用记录。"""
-        # 找到最近一条 assistant 消息（含 tool_calls 的轮次）的位置
-        last_assistant_idx = -1
+        """保留最近1轮工具调用结果，更早的历史结果替换为清除标记。"""
+        # 找到最后一条 user 消息（最新一轮的起始）
+        last_user_idx = -1
         for i in range(len(messages) - 1, -1, -1):
-            if messages[i].get("kind") == "assistant":
-                last_assistant_idx = i
+            if messages[i].get("kind") == "user":
+                last_user_idx = i
                 break
 
-        if last_assistant_idx < 0:
+        if last_user_idx < 0:
             return messages
 
         cleared_count = 0
@@ -533,7 +507,7 @@ class MemoryManager:
             if (
                 msg.get("kind") == "tool_result"
                 and msg.get("tool_name") in COMPACTABLE_TOOLS
-                and i < last_assistant_idx
+                and i < last_user_idx
             ):
                 # 只清除内容，保留工具调用记录和 ID
                 cleared = dict(msg)
@@ -553,16 +527,6 @@ class MemoryManager:
 
     def set_tool_registry(self, tool_registry) -> None:
         self.tool_registry = tool_registry
-
-    def set_project_type(self, project_type: str) -> None:
-        self._project_type = project_type
-        type_cfg = get_type_config(project_type)
-        self.logger.info(
-            "项目类型设为 %s: compact_threshold=%s keep_tokens=%s",
-            project_type,
-            type_cfg["compact_threshold"],
-            type_cfg["keep_tokens"],
-        )
 
     def run_skill_script(
         self,
@@ -691,14 +655,12 @@ class MemoryManager:
           1. 还原被删除消息范围内的文件修改
           2. 删除 id > keep_until_id 的所有消息
           3. 删除 source_until_message_id > keep_until_id 的摘要
-          4. 重置 memory_scanned_until 指针（不超过 keep_until_id）
 
         返回: 包含操作统计的 dict。
         """
         restored_files = self._restore_files_on_rollback(session_id, keep_until_id)
         deleted_msgs = self.store.sessions.delete_messages_after(session_id, keep_until_id)
         deleted_summaries = self.store.summaries.delete_summaries_after(session_id, keep_until_id)
-        self.store.sessions.update_memory_scanned_until(session_id, keep_until_id)
         # 如果有正在进行的压缩，取消
         self._compressing_sessions.discard(session_id)
         self.logger.info(
@@ -759,282 +721,5 @@ class MemoryManager:
         )
         self.logger.info("LLM 生成会话摘要: length=%s", len(summary))
         return f"以下是当前会话较早阶段的压缩摘要，请后续基于该摘要继续对话：\n{summary.strip()}"
-
-    # ------------------------------------------------------------------
-    # 长期记忆被动提取
-    # ------------------------------------------------------------------
-
-    def extract_memories_async(
-        self,
-        session_id: str,
-        llm: Any | None = None,
-        force: bool = False,
-    ) -> None:
-        """在后台线程中异步提取长期记忆，不阻塞调用方。"""
-        if not llm:
-            return
-        self.logger.info(
-            "启动后台记忆提取: session_id=%s force=%s", session_id, force
-        )
-        threading.Thread(
-            target=self._extract_memories_worker,
-            args=(session_id, llm, force),
-            daemon=True,
-        ).start()
-
-    def _extract_memories_worker(
-        self,
-        session_id: str,
-        llm: Any,
-        force: bool,
-    ) -> None:
-        """记忆提取后台线程的实际执行体。"""
-        try:
-            if self._closed:
-                return
-            result = self._maybe_extract_memories(session_id, llm=llm, force=force)
-            self.logger.info(
-                "后台记忆提取完成: session_id=%s result=%s", session_id, result
-            )
-        except Exception:
-            self.logger.exception("后台记忆提取失败: session_id=%s", session_id)
-
-    def _maybe_extract_memories(
-        self,
-        session_id: str,
-        llm: Any | None = None,
-        force: bool = False,
-    ) -> bool:
-        if not llm:
-            return False
-
-        after_id = self.store.sessions.get_memory_scanned_until(session_id)
-        messages = self.store.sessions.get_messages_since(
-            session_id, after_message_id=after_id, limit=6
-        )
-        # 没有消息时直接返回
-        if not messages:
-            return False
-
-        # 非强制模式下，至少要有4条（近一轮完整对话）才值得提炼
-        if not force and len(messages) < 4:
-            self.store.sessions.update_memory_scanned_until(session_id, messages[-1]["id"])
-            return False
-
-        candidate = self._extract_candidate_from_messages(messages, llm)
-        if not candidate:
-            # 没有可提取的，推进指针
-            self.store.sessions.update_memory_scanned_until(session_id, messages[-1]["id"])
-            return False
-
-        tags = candidate.get("tags") or []
-        existing = self.store.long_term.search_for_dedup(
-            candidate["memory_type"], tags, limit=10
-        )
-        action = self._llm_judge_memory_action(candidate, existing, llm)
-
-        if action["action"] == "create":
-            self.store.long_term.add_memory(
-                memory_type=candidate["memory_type"],
-                title=candidate["title"],
-                content=candidate["content"],
-                tags=tags,
-                importance=candidate.get("importance", 50),
-            )
-        elif action["action"] == "update":
-            new_tags = self._extract_tags_from_content(
-                candidate["memory_type"],
-                candidate.get("title", ""),
-                candidate["content"],
-                llm,
-            )
-            self.store.long_term.update_memory(
-                action["target_id"],
-                title=candidate.get("title"),
-                content=candidate["content"],
-                tags=new_tags,
-                importance=candidate.get("importance", 50),
-            )
-        elif action["action"] == "merge":
-            merged_content = action.get("merged_content", candidate["content"])
-            new_tags = self._extract_tags_from_content(
-                candidate["memory_type"],
-                candidate.get("title", ""),
-                merged_content,
-                llm,
-            )
-            # 读取现有 tags 并合并去重
-            existing_row = self.store.long_term.db.fetchone(
-                "SELECT tags_json FROM long_term_memories WHERE id = ?",
-                (action["target_id"],)
-            )
-            existing_tags = json.loads(existing_row["tags_json"] or "[]") if existing_row else []
-            merged_tags = list(dict.fromkeys(existing_tags + new_tags))
-            self.store.long_term.update_memory(
-                action["target_id"],
-                content=merged_content,
-                tags=merged_tags,
-                importance=candidate.get("importance", 50),
-            )
-        # ignore 时不操作
-
-        self.store.sessions.update_memory_scanned_until(session_id, messages[-1]["id"])
-        return True
-
-    def _extract_candidate_from_messages(
-        self,
-        messages: list[dict[str, Any]],
-        llm: Any,
-    ) -> dict[str, Any] | None:
-        """让 LLM 从消息中提取候选长期记忆。返回 None 表示没有值得提取的。"""
-        dialogue_text = "\n\n".join(
-            f"{'用户' if m['role'] == 'user' else '助手'}: {m['content']}"
-            for m in messages
-        )
-        prompt = (
-            "你是记忆提炼专家。请从以下对话片段中提取值得长期保存的信息。"
-            "只提取用户明确表达过或多次体现过的内容，不要推测。\n\n"
-            "可提取的4类记忆：\n"
-            "1. user_profile - 用户身份、背景、长期目标\n"
-            "2. preference - 表达风格、交互偏好\n"
-            "3. interaction_feedback - 用户纠正或确认的通用行为准则（最重要）。"
-            "注意：如果用户纠正的是某个具体工具/文件/skill的名称、路径或参数，"
-            "这类一次性配置修正不要记录，因为相关文件已被更新，后续不会再用到旧信息。\n"
-            "4. scene_context - 用户当前的生活/工作/学习场景上下文\n\n"
-            "提取规则：\n"
-            "- 必须是跨会话仍然成立的信息\n"
-            "- interaction_feedback 类必须包含：规则本身、Why、适用场景\n"
-            "- 如果用户明确说'记住这个'，优先提取\n"
-            "- 不要提取临时状态、一次性查询结果、敏感信息、一次性配置修正\n\n"
-            "importance 评分标准（0-100）：\n"
-            "- 90-100：用户明确说'记住这个'、核心身份/目标、涉及安全/隐私\n"
-            "- 70-80：重要偏好、长期习惯、高频使用的工作流\n"
-            "- 50-60：一般性上下文、临时项目信息\n"
-            "- 30-40：弱相关、可替代的信息\n\n"
-            "输出JSON，没有则输出null：\n"
-            '{"memory_type": "interaction_feedback", "title": "简短标题", "content": "详细内容", "tags": ["标签"], "importance": 70}\n\n'
-            f"对话片段：\n{dialogue_text}"
-        )
-        try:
-            raw = llm.complete_text(
-                messages=[{"role": "user", "content": prompt}],
-                temperature=0.2,
-                max_tokens=800,
-            )
-            raw = raw.strip()
-            if raw.startswith("```"):
-                raw = raw.split("\n", 1)[1] if "\n" in raw else ""
-            if raw.endswith("```"):
-                raw = raw.rsplit("\n", 1)[0] if "\n" in raw else raw[:-3]
-            raw = raw.strip()
-            if raw == "null" or raw == "None":
-                return None
-            candidate = json.loads(raw)
-            if not isinstance(candidate, dict):
-                return None
-            if candidate.get("memory_type") not in (
-                "user_profile",
-                "preference",
-                "interaction_feedback",
-                "scene_context",
-            ):
-                return None
-            return candidate
-        except Exception:
-            self.logger.exception("记忆提炼失败")
-            return None
-
-
-
-    def _llm_judge_memory_action(
-        self,
-        candidate: dict[str, Any],
-        existing: list[dict[str, Any]],
-        llm: Any | None,
-    ) -> dict[str, Any]:
-        """让 LLM 判断新记忆与现有记忆的关系：create / update / merge / ignore。"""
-        if not llm or not existing:
-            return {"action": "create"}
-
-        existing_text = "\n\n".join(
-            f"ID={m['id']}\n类型：{m['memory_type']}\n标题：{m['title']}\n内容：{m['content']}"
-            for m in existing
-        )
-        prompt = (
-            "你是记忆治理专家。请判断新记忆与现有记忆的关系。\n\n"
-            f"新记忆：\n类型：{candidate['memory_type']}\n标题：{candidate['title']}\n内容：{candidate['content']}\n\n"
-            f"现有记忆（按相关性排序）：\n{existing_text}\n\n"
-            "判断规则：\n"
-            "- 如果新记忆与某条现有记忆内容高度重复：返回 ignore\n"
-            "- 如果新记忆是对现有记忆的补充或更新：返回 update，指明 target_id\n"
-            "- 如果新记忆和现有记忆可以合并成一条更完整的：返回 merge，指明 target_id 和 merged_content\n"
-            "- 如果新记忆是独立的、不重复的：返回 create\n\n"
-            '只返回JSON：{"action": "create|update|merge|ignore", "target_id": null, "merged_content": null, "reason": ""}'
-        )
-        try:
-            raw = llm.complete_text(
-                messages=[{"role": "user", "content": prompt}],
-                temperature=0.1,
-                max_tokens=500,
-            )
-            self.logger.info("记忆去重判断原始响应: %s", raw)
-            raw = raw.strip()
-            if raw.startswith("```"):
-                raw = raw.split("\n", 1)[1] if "\n" in raw else ""
-            if raw.endswith("```"):
-                raw = raw.rsplit("\n", 1)[0] if "\n" in raw else raw[:-3]
-            result = json.loads(raw.strip())
-            if isinstance(result, dict) and result.get("action") in (
-                "create",
-                "update",
-                "merge",
-                "ignore",
-            ):
-                return result
-        except Exception:
-            self.logger.exception("记忆去重判断失败，回退到 create")
-        return {"action": "create"}
-
-    def _extract_tags_from_content(
-        self,
-        memory_type: str,
-        title: str,
-        content: str,
-        llm: Any | None,
-    ) -> list[str]:
-        """基于记忆内容让 LLM 重新提取 tags。"""
-        if not llm:
-            return []
-        prompt = (
-            f"你是标签提取专家。请为以下长期记忆提取 3-8 个精准标签，"
-            f"用于后续检索和去重。标签应覆盖记忆的核心主题和关键实体。\n\n"
-            f"类型：{memory_type}\n"
-            f"标题：{title}\n"
-            f"内容：{content[:500]}\n\n"
-            f"只返回 JSON 字符串数组，如 [\"标签1\", \"标签2\"]。"
-        )
-        try:
-            raw = llm.complete_text(
-                messages=[{"role": "user", "content": prompt}],
-                temperature=0.1,
-                max_tokens=150,
-            )
-            cleaned = raw.strip()
-            if cleaned.startswith("```"):
-                cleaned = cleaned.split("\n", 1)[1] if "\n" in cleaned else ""
-            if cleaned.endswith("```"):
-                cleaned = cleaned.rsplit("\n", 1)[0] if "\n" in cleaned else cleaned[:-3]
-            cleaned = cleaned.strip()
-            if not cleaned:
-                return []
-            match = re.search(r"\[.*?\]", cleaned, re.DOTALL)
-            if match:
-                cleaned = match.group(0)
-            tags = json.loads(cleaned)
-            if isinstance(tags, list):
-                return [str(t).strip() for t in tags if str(t).strip()]
-        except Exception:
-            self.logger.exception("标签重新提取失败")
-        return []
 
 

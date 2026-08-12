@@ -90,28 +90,12 @@ def delete_project(hash_id: str) -> None:
         shutil.rmtree(project_dir)
 
 
-# 项目类型定义（可扩展）
-PROJECT_TYPES = {
-    "common": {
-        "label": "通用",
-        "description": "适合普通对话和编程辅助",
-        "compact_threshold": 60000,
-        "keep_tokens": 20000,
-    },
-    "writing": {
-        "label": "写作",
-        "description": "适合小说、文章等长文本创作",
-        "compact_threshold": 200000,
-        "keep_tokens": 50000,
-    },
-}
+# 压缩与上下文配置
+COMPACT_THRESHOLD = 60000
+"""超过此 token 数触发历史压缩。"""
 
-DEFAULT_PROJECT_TYPE = "common"
-
-
-def get_type_config(project_type: str) -> dict:
-    """返回项目类型的压缩配置，未知类型回退到通用。"""
-    return PROJECT_TYPES.get(project_type, PROJECT_TYPES[DEFAULT_PROJECT_TYPE])
+KEEP_TOKENS = 20000
+"""压缩时保留的最近 token 数。"""
 
 
 def get_current_project_hash() -> str:

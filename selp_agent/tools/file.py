@@ -1,10 +1,10 @@
 """file: 文件读写工具"""
 
-import os
 import sys
 from pathlib import Path
 
 from .base import ToolDef, ToolRegistry
+from ..memory.file_memory import RULES_PATH
 
 
 _APP_ROOT: Path | None = None
@@ -35,6 +35,11 @@ def _is_restricted_path(p: Path) -> bool:
         return False
 
 
+def _is_memory_rules_path(p: Path) -> bool:
+    """检查路径是否为记忆维护规范文件（只读）。"""
+    return p.resolve() == RULES_PATH.resolve()
+
+
 def _read_file(path: str, lines: int | None = None, offset: int = 1) -> str:
     p = Path(path).expanduser().resolve()
     if _is_restricted_path(p):
@@ -59,6 +64,8 @@ def _write_file(path: str, content: str) -> str:
     p = Path(path).expanduser().resolve()
     if _is_restricted_path(p):
         return f"不允许访问 selp-agent 项目目录: {p}"
+    if _is_memory_rules_path(p):
+        return f"不允许修改记忆维护规范文件: {p}"
     p.parent.mkdir(parents=True, exist_ok=True)
     try:
         with open(p, "w", encoding="utf-8") as f:
@@ -72,6 +79,8 @@ def _edit_file(path: str, old_string: str, new_string: str, replace_all: bool = 
     p = Path(path).expanduser().resolve()
     if _is_restricted_path(p):
         return f"不允许访问 selp-agent 项目目录: {p}"
+    if _is_memory_rules_path(p):
+        return f"不允许修改记忆维护规范文件: {p}"
 
     # 文件不存在时，空 old_string 表示创建新文件
     if not p.exists():
@@ -130,24 +139,6 @@ def _edit_file(path: str, old_string: str, new_string: str, replace_all: bool = 
         return f"写入失败: {e}"
 
 
-def _read_full_file(path: str) -> str:
-    """一次性读取完整文件内容（仅写作场景可用）。"""
-    p = Path(path).expanduser().resolve()
-    if _is_restricted_path(p):
-        return f"不允许访问 selp-agent 项目目录: {p}"
-    if not p.exists():
-        return f"文件不存在: {p}"
-    if p.is_dir():
-        return f"路径是目录: {p}"
-    try:
-        with open(p, encoding="utf-8") as f:
-            return f.read()
-    except UnicodeDecodeError:
-        return f"无法以文本方式读取: {p}"
-    except Exception as e:
-        return f"读取失败: {e}"
-
-
 def _list_files(path: str = ".") -> str:
     p = Path(path).expanduser().resolve()
     if _is_restricted_path(p):
@@ -163,7 +154,7 @@ def _list_files(path: str = ".") -> str:
     return f"{p}/:\n" + "\n".join(lines)
 
 
-def register_file_tools(registry: ToolRegistry, project_type: str = "common") -> None:
+def register_file_tools(registry: ToolRegistry) -> None:
     registry.register(ToolDef(
         name="read_file",
         description="读取文件的部分内容。",
@@ -206,21 +197,6 @@ def register_file_tools(registry: ToolRegistry, project_type: str = "common") ->
         },
         handler=_edit_file,
     ))
-    if project_type == "writing":
-        registry.register(ToolDef(
-            name="read_full_file",
-            description="一次性读取完整文件内容（写作场景专用）。",
-            parameters={
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "文件路径"},
-                },
-                "required": ["path"],
-            },
-            handler=_read_full_file,
-        ))
-    elif "read_full_file" in registry._tools:
-        del registry._tools["read_full_file"]
     registry.register(ToolDef(
         name="list_files",
         description="列出目录内容",

@@ -175,31 +175,6 @@ class SessionStore:
         self.logger.info("删除会话: session_id=%s", session_id)
         return True
 
-    def get_memory_scanned_until(self, session_id: str) -> int:
-        row = self.db.fetchone(
-            "SELECT memory_scanned_until_message_id FROM sessions WHERE id = ?",
-            (session_id,),
-        )
-        return int(row["memory_scanned_until_message_id"]) if row else 0
-
-    def update_memory_scanned_until(self, session_id: str, message_id: int) -> None:
-        self.db.execute(
-            "UPDATE sessions SET memory_scanned_until_message_id = ? WHERE id = ?",
-            (message_id, session_id),
-        )
-
-    def delete_messages_after(self, session_id: str, message_id: int) -> None:
-        """删除指定 message_id 之后的所有消息。"""
-        self.db.execute(
-            "DELETE FROM messages WHERE session_id = ? AND id > ?",
-            (session_id, message_id),
-        )
-        self.logger.info(
-            "回滚删除消息: session_id=%s after_message_id=%s",
-            session_id,
-            message_id,
-        )
-
     def get_messages_since(
         self,
         session_id: str,
@@ -233,7 +208,7 @@ class SessionStore:
     def list_sessions(self, limit: int = 10) -> list[dict[str, Any]]:
         rows = self.db.fetchall(
             """
-            SELECT id, title, created_at, updated_at, memory_scanned_until_message_id
+            SELECT id, title, created_at, updated_at
             FROM sessions
             ORDER BY updated_at DESC
             LIMIT ?
@@ -246,7 +221,6 @@ class SessionStore:
                 "title": row["title"],
                 "created_at": row["created_at"],
                 "updated_at": row["updated_at"],
-                "memory_scanned_until_message_id": row["memory_scanned_until_message_id"],
             }
             for row in rows
         ]

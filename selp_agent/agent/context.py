@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import time
 from datetime import date
 
 from ..logging_utils import get_logger
@@ -19,7 +18,8 @@ DEFAULT_SYSTEM_PROMPT = """\
 - 回答简洁直接，先给结论，再给必要说明
 - 不确定时先说明不确定点，再继续分析
 - 记忆信息仅作为辅助，若与当前用户明确要求冲突，以当前要求为准
-- 当用户要求"记住...""以后...""别..."时，请主动调用 manage_memory 工具管理长期记忆
+- 当用户要求"记住...""以后...""别..."时，请直接修改对应的记忆文件
+- 维护记忆文件前，请遵守 ~/.selp-agent/memory/rules.md 中的规范
 """
 
 
@@ -29,26 +29,18 @@ def build_system_prompt(work_dir: str = "", project_prompt: str = "") -> str:
     if work_dir:
         prompt += f"\n- 当前项目目录：{work_dir}\n"
     else:
-        prompt += "\n- 当前无固定项目目录，可自由访问文件系统（除 selp-agent 自身目录外）\n"
+        prompt += "\n- 当前无固定项目目录，仅在用户需要的时候才访问文件系统（绝对禁止访问 selp-agent 目录）\n"
     if project_prompt.strip():
         prompt += f"\n项目上下文：\n{project_prompt.strip()}\n"
     return prompt
-
-
-def _format_memory_item(item: dict) -> str:
-    content = item.get("content", "")
-    updated_at = item.get("updated_at", 0)
-    age_days = int((time.time() - updated_at) / 86400) if updated_at else 0
-    if age_days >= 7:
-        content += f"\n  [注意：此记忆已{age_days}天未更新，可能过时]"
-    return f"- [ID={item.get('id', '?')}] [{item.get('memory_type', '?')}] {item.get('title', '')}：{content}"
 
 
 def build_context(
     system_prompt: str,
     user_input: str,
     session_summary: str = "",
-    long_term_memories: list[dict] | None = None,
+    global_memory: str = "",
+    project_memory: str = "",
     skills: list[dict] | None = None,
     recent_messages: list[dict] | None = None,
 ) -> list[dict]:
@@ -61,27 +53,11 @@ def build_context(
     weekday = weekday_names[today.weekday()]
     system_sections.append(f"当前日期: {today.isoformat()} {weekday}")
 
-    if long_term_memories:
-        system_sections.append("以下长期记忆已加载到上下文中，供你参考。如需修改，请调用 manage_memory 工具。")
-        # 按类型分组展示
-        user_profile = [m for m in long_term_memories if m.get("memory_type") == "user_profile"]
-        preference = [m for m in long_term_memories if m.get("memory_type") == "preference"]
-        interaction_feedback = [m for m in long_term_memories if m.get("memory_type") == "interaction_feedback"]
-        scene_context = [m for m in long_term_memories if m.get("memory_type") == "scene_context"]
+    if global_memory.strip():
+        system_sections.append(f"【全局记忆】\n{global_memory.strip()}")
 
-        sections = []
-        if user_profile:
-            sections.append("【用户画像】\n" + "\n".join(_format_memory_item(m) for m in user_profile))
-        if preference:
-            sections.append("【表达偏好】\n" + "\n".join(_format_memory_item(m) for m in preference))
-        if interaction_feedback:
-            sections.append("【行为准则】\n" + "\n".join(_format_memory_item(m) for m in interaction_feedback))
-        if user_profile or preference or interaction_feedback:
-            sections.append("以上 user_profile、preference、interaction_feedback 记忆已全部加载。")
-        if scene_context:
-            sections.append("【场景上下文】（根据当前话题关键词过滤所得）\n" + "\n".join(_format_memory_item(m) for m in scene_context))
-
-        system_sections.extend(sections)
+    if project_memory.strip():
+        system_sections.append(f"【项目记忆】（项目记忆优先于全局记忆）\n{project_memory.strip()}")
 
     if skills:
         lines = [f"- {item['name']}：{item['description']}" for item in skills]
@@ -103,34 +79,6 @@ def build_context(
                 "content": f"【当前会话摘要】\n{session_summary}",
             }
         )
-
-    # 预处理：找出每个文件的最后一次 read_full_file 结果，旧结果替换为清除标记
-    # tool_result 消息不保存 tool_args，需要从对应的 tool_call 消息中获取路径
-    old_read_full_ids: set[str] = set()
-    if recent_messages:
-        # 先收集 tool_call_id -> path 的映射
-        tool_call_paths: dict[str, str] = {}
-        for msg in recent_messages:
-            if msg.get("kind") == "tool_call" and msg.get("tool_name") == "read_full_file":
-                tc_id = msg.get("tool_call_id", "")
-                path = (msg.get("tool_args") or {}).get("path", "")
-                if tc_id and path:
-                    tool_call_paths[tc_id] = path
-        # 每个文件的最新 tool_result 的 tool_call_id
-        latest_ids: dict[str, str] = {}
-        for msg in recent_messages:
-            if msg.get("kind") == "tool_result" and msg.get("tool_name") == "read_full_file":
-                tc_id = msg.get("tool_call_id", "")
-                path = tool_call_paths.get(tc_id, "")
-                if path:
-                    latest_ids[path] = tc_id
-        # 旧结果的 tool_call_id（不在最新集合中的）
-        all_ids = set(latest_ids.values())
-        for msg in recent_messages:
-            if msg.get("kind") == "tool_result" and msg.get("tool_name") == "read_full_file":
-                tc_id = msg.get("tool_call_id", "")
-                if tc_id and tc_id not in all_ids:
-                    old_read_full_ids.add(tc_id)
 
     # 按 kind 正确组装 OpenAI 格式的消息
     i = 0
@@ -172,16 +120,10 @@ def build_context(
                 })
 
         elif kind == "tool_result":
-            content = item["content"]
-            if (
-                item.get("tool_name") == "read_full_file"
-                and item.get("tool_call_id", "") in old_read_full_ids
-            ):
-                content = "[历史工具结果已清除]"
             messages.append({
                 "role": "tool",
                 "tool_call_id": item.get("tool_call_id") or "",
-                "content": content,
+                "content": item["content"],
             })
 
         i += 1

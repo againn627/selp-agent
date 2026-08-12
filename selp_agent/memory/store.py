@@ -9,7 +9,6 @@ from typing import Any
 
 from ..config import COMMON_PROJECT_DIR, USER_DATA_DIR
 from ..logging_utils import get_logger
-from .long_term_store import LongTermStore
 from .session_store import SessionStore
 from .summary_store import SummaryStore
 
@@ -33,7 +32,6 @@ class MemoryStore:
 
         self.sessions = SessionStore(self)
         self.summaries = SummaryStore(self)
-        self.long_term = LongTermStore(self)
 
         self.logger.info("记忆数据库已初始化: %s", path)
 
@@ -43,13 +41,13 @@ class MemoryStore:
                 """
                 DROP TABLE IF EXISTS turns;
                 DROP TABLE IF EXISTS memory;
+                DROP TABLE IF EXISTS long_term_memories;
 
                 CREATE TABLE IF NOT EXISTS sessions (
                     id TEXT PRIMARY KEY,
                     title TEXT NOT NULL,
                     created_at REAL NOT NULL,
-                    updated_at REAL NOT NULL,
-                    memory_scanned_until_message_id INTEGER NOT NULL DEFAULT 0
+                    updated_at REAL NOT NULL
                 );
 
                 CREATE TABLE IF NOT EXISTS messages (
@@ -78,35 +76,9 @@ class MemoryStore:
                 CREATE INDEX IF NOT EXISTS idx_session_summaries_session_id
                     ON session_summaries(session_id);
 
-                CREATE TABLE IF NOT EXISTS long_term_memories (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    memory_type TEXT NOT NULL CHECK(memory_type IN ('user_profile', 'preference', 'interaction_feedback', 'scene_context')),
-                    title TEXT NOT NULL,
-                    content TEXT NOT NULL,
-                    tags_json TEXT,
-                    importance INTEGER NOT NULL DEFAULT 50,
-                    last_used_at REAL NOT NULL,
-                    created_at REAL NOT NULL,
-                    updated_at REAL NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_ltm_type ON long_term_memories(memory_type);
-
                 """
             )
-            self._migrate_tables()
             self._conn.commit()
-
-    def _migrate_tables(self) -> None:
-        """简单迁移：检测旧表并补充新列"""
-        # sessions 表补充扫描指针
-        cols = self._conn.execute("PRAGMA table_info(sessions)").fetchall()
-        col_names = [c[1] for c in cols]
-        if "memory_scanned_until_message_id" not in col_names:
-            self._conn.execute(
-                "ALTER TABLE sessions ADD COLUMN memory_scanned_until_message_id INTEGER NOT NULL DEFAULT 0"
-            )
-
-        # 注：SQLite 不支持 ALTER TABLE ADD CHECK，新数据通过应用层约束
 
     def execute(self, sql: str, params: tuple[Any, ...] = ()):
         with self._lock:
