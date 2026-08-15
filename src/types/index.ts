@@ -1,0 +1,123 @@
+// ─── Electron API ─────────────────────────────
+interface ElectronAPI {
+  apiGet: (endpoint: string) => Promise<any>
+  apiPost: (endpoint: string, body: unknown) => Promise<any>
+  apiPut: (endpoint: string, body: unknown) => Promise<any>
+  apiDelete: (endpoint: string) => Promise<any>
+  apiPatch: (endpoint: string, body: unknown) => Promise<any>
+  getBackendUrl: () => Promise<string>
+  minimizeWindow: () => Promise<void>
+  maximizeWindow: () => Promise<void>
+  closeWindow: () => Promise<void>
+  selectDirectory: () => Promise<string | null>
+  openDevTools: () => Promise<void>
+  reload: () => Promise<void>
+}
+declare global {
+  interface Window { electronAPI?: ElectronAPI }
+}
+
+// ─── Session ──────────────────────────────────
+export interface Session {
+  id: string
+  title: string
+  created_at?: number
+  updated_at?: number
+}
+
+// ─── Message ──────────────────────────────────
+export type MessageRole = 'user' | 'assistant' | 'tool' | 'tool_result' | 'thinking'
+export interface Message {
+  id: number
+  role: MessageRole
+  content: string
+  kind?: string
+  tool_name?: string
+  tool_args?: string | Record<string, unknown>
+  tool_result?: string
+  tool_call_id?: string
+  turn_id?: string
+}
+
+// ─── SSE 事件 ─────────────────────────────────
+export type SSEEventType =
+  | 'user_message' | 'thinking_start' | 'thinking_delta' | 'thinking_end'
+  | 'text_start' | 'text_delta' | 'text_end'
+  | 'tool_call_start' | 'tool_call' | 'tool_result'
+  | 'compact_start' | 'compact_end' | 'turn_warning'
+  | 'finished' | 'error'
+  | 'sub_agent_start' | 'sub_agent_end'
+
+export interface SSEEvent {
+  type: SSEEventType
+  text?: string
+  name?: string
+  args_json?: string
+  tool_call_id?: string
+  result?: string
+  error?: string
+  message_id?: number
+  source?: string
+  agent_type?: string
+  sub_session_id?: string
+  status?: string
+  final_text?: string
+  turn?: number
+}
+
+// ─── ChatBubble（UI 状态） ────────────────────
+export interface ChatBubble {
+  id: number
+  role: 'user' | 'assistant' | 'thinking' | 'tool' | 'sub_agent'
+  content: string
+  loading?: boolean
+  message_id?: number
+  tool_name?: string
+  tool_args?: string
+  tool_result?: string
+  tool_call_id?: string
+  agent_type?: string
+  status?: string
+  final_text?: string
+  thinking_content?: string
+  children?: ChatBubble[]
+}
+
+// ─── Model ────────────────────────────────────
+export interface ModelConfig {
+  id: string
+  model: string
+  api_key: string
+  base_url: string
+  temperature?: number
+  max_tokens?: number
+}
+
+// ─── Project ──────────────────────────────────
+export interface ProjectConfig {
+  hash_id: string
+  path: string
+  prompt: string
+}
+
+// ─── Config ───────────────────────────────────
+export interface AppConfig {
+  agent: Record<string, unknown>
+  memory: { db_path?: string }
+  current_project: string
+}
+
+// ─── Skill ────────────────────────────────────
+export interface Skill {
+  name: string
+  description: string
+  readme?: string
+  scripts?: Record<string, string>
+}
+
+// ─── Status ───────────────────────────────────
+export interface AppStatus {
+  model_name: string
+  project_name: string
+  is_loading: boolean
+}

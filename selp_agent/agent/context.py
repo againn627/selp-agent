@@ -20,6 +20,16 @@ DEFAULT_SYSTEM_PROMPT = """\
 - 记忆信息仅作为辅助，若与当前用户明确要求冲突，以当前要求为准
 - 当用户要求"记住...""以后...""别..."时，请直接修改对应的记忆文件
 - 维护记忆文件前，请遵守 ~/.selp-agent/memory/rules.md 中的规范
+
+## 计划与执行
+- 复杂任务（多步骤、多文件、逻辑复杂）先用 plan 工具创建执行计划，拆解步骤，逐步推进
+- 简单任务直接完成，不要创建计划
+- 完成步骤后用 plan(action=update) 更新状态，全部完成后用 plan(action=finish) 结束
+
+## 子 Agent
+- 需要先了解项目结构、查找代码、分析架构时，调用 call_agent(agent_type="explore") 委托探索型子 Agent
+- 子 Agent 只读不写，返回带来源标注的分析报告
+- 简单的文件读取可以直接用 read_file / list_files / grep_files，无需调用子 Agent
 """
 
 
@@ -60,7 +70,10 @@ def build_context(
         system_sections.append(f"【项目记忆】（项目记忆优先于全局记忆）\n{project_memory.strip()}")
 
     if skills:
-        lines = [f"- {item['name']}：{item['description']}" for item in skills]
+        lines = [
+            f"- {item['name']}：{item['description']}" if item.get('description') else f"- {item['name']}"
+            for item in skills
+        ]
         system_sections.append("【可用skill】\n" + "\n".join(lines))
         system_sections.append(
             "【Skill 使用规则】\n"

@@ -1,12 +1,26 @@
-__pycache__/  
-*.pyc  
-*.pyo  
-*.egg-info/  
-dist/  
-build/  
-*.spec  
-.idea/  
-.vscode/  
-.trae/  
-Thumbs.db  
-.DS_Store  
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Python build and test output
+build/
+dist-backend/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Node / Electron build output
+node_modules/
+dist/
+dist-electron/
+release/
+
+# Local application data. Real user data belongs in ~/.selp-agent.
+.selp-agent-data/
+
+# Editors and operating-system files
+.idea/
+.vscode/
+.trae/
+Thumbs.db
+.DS_Store

@@ -1,0 +1,48 @@
+:root {
+  /* ─── Catppuccin Mocha ─── */
+  --bg-base: #1e1e2e;
+  --bg-mantle: #181825;
+  --bg-crust: #11111b;
+  --bg-surface0: #313244;
+  --bg-surface1: #45475a;
+  --bg-surface2: #585b70;
+  --bg-hover: #313244;
+  --bg-active: #45475a;
+
+  --text: #cdd6f4;
+  --text-sub: #a6adc8;
+  --text-dim: #6c7086;
+  --text-placeholder: #585b70;
+
+  --blue: #89b4fa;
+  --blue-hover: #74a0f0;
+  --pink: #f5c2e7;
+  --green: #a6e3a1;
+  --yellow: #f9e2af;
+  --red: #f38ba8;
+  --mauve: #cba6f7;
+  --teal: #94e2d5;
+
+  --border: #313244;
+  --border-light: #45475a;
+
+  /* ─── 尺寸 ─── */
+  --titlebar-h: 36px;
+  --statusbar-h: 24px;
+  --sidebar-w: 220px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+
+  /* ─── 字体 ─── */
+  --font-sans: 'Microsoft YaHei', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
+  --font-xs: 11px;
+  --font-sm: 12px;
+  --font-base: 13px;
+  --font-lg: 15px;
+
+  /* ─── 过渡 ─── */
+  --transition: 0.15s ease;
+  --shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+}

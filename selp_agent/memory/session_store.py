@@ -64,32 +64,6 @@ class SessionStore:
         )
         return message_id
 
-    def count_messages(self, session_id: str) -> int:
-        row = self.db.fetchone(
-            "SELECT COUNT(*) AS cnt FROM messages WHERE session_id = ?",
-            (session_id,),
-        )
-        return int(row["cnt"]) if row else 0
-
-    def get_recent_dialogue(
-        self,
-        session_id: str,
-        limit: int = 12,
-        after_message_id: int = 0,
-    ) -> list[dict[str, Any]]:
-        rows = self.db.fetchall(
-            """
-            SELECT id, role, kind, content, tool_name, tool_args_json, tool_call_id, created_at
-            FROM messages
-            WHERE session_id = ?
-              AND id > ?
-            ORDER BY id DESC
-            LIMIT ?
-            """,
-            (session_id, after_message_id, limit),
-        )
-        return [self._row_to_message(row) for row in reversed(rows)]
-
     def get_recent_messages(self, session_id: str, limit: int = 30) -> list[dict[str, Any]]:
         rows = self.db.fetchall(
             """
@@ -102,33 +76,6 @@ class SessionStore:
             (session_id, limit),
         )
         return [self._row_to_message(row) for row in reversed(rows)]
-
-    def get_messages_for_compaction(
-        self,
-        session_id: str,
-        after_message_id: int = 0,
-        reserve_recent: int = 8,
-    ) -> list[dict[str, Any]]:
-        all_rows = self.db.fetchall(
-            """
-            SELECT id, role, kind, content, tool_name, tool_args_json, tool_call_id, created_at
-            FROM messages
-            WHERE session_id = ? AND id > ?
-            ORDER BY id ASC
-            """,
-            (session_id, after_message_id),
-        )
-        # 只保留 user/assistant 轮次用于判断 reserve_recent
-        dialogue_rows = [r for r in all_rows if r["kind"] in ("user", "assistant")]
-        if len(dialogue_rows) <= reserve_recent:
-            return []
-        # 确定保留的 user/assistant 消息的最小 id
-        keep_id = dialogue_rows[-reserve_recent]["id"]
-        compact_rows = [r for r in all_rows if r["id"] < keep_id]
-        # 确保截取的是完整对话轮次：最后一条不能是 user
-        while compact_rows and compact_rows[-1]["role"] == "user":
-            compact_rows = compact_rows[:-1]
-        return [self._row_to_message(row) for row in compact_rows]
 
     def update_title(self, session_id: str, title: str) -> None:
         self.db.execute(
@@ -155,20 +102,6 @@ class SessionStore:
             "updated_at": row["updated_at"],
         }
 
-    def delete_messages_after(self, session_id: str, after_message_id: int) -> int:
-        """删除指定消息 ID 之后的所有消息，返回删除条数。"""
-        cursor = self.db.execute(
-            "DELETE FROM messages WHERE session_id = ? AND id > ?",
-            (session_id, after_message_id),
-        )
-        deleted = cursor.rowcount
-        if deleted:
-            self.logger.info(
-                "删除消息: session_id=%s after_message_id=%s deleted=%s",
-                session_id, after_message_id, deleted,
-            )
-        return deleted
-
     def delete_session(self, session_id: str) -> bool:
         self.db.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
         self.db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
@@ -193,17 +126,6 @@ class SessionStore:
             params = (session_id, after_message_id, limit)
         rows = self.db.fetchall(sql, params)
         return [self._row_to_message(row) for row in rows]
-
-    def get_last_message_id(self, session_id: str) -> int | None:
-        row = self.db.fetchone(
-            """
-            SELECT id FROM messages
-            WHERE session_id = ?
-            ORDER BY id DESC LIMIT 1
-            """,
-            (session_id,),
-        )
-        return int(row["id"]) if row else None
 
     def list_sessions(self, limit: int = 10) -> list[dict[str, Any]]:
         rows = self.db.fetchall(

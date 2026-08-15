@@ -15,7 +15,7 @@ class LLMClient:
         base_url: str,
         model: str,
         temperature: float = 0.7,
-        max_tokens: int = 4096,
+        max_tokens: int = 8192,
     ):
         self.model = model
         self.temperature = temperature
@@ -136,7 +136,7 @@ class LLMClient:
         self,
         messages: list[dict],
         temperature: float = 0.2,
-        max_tokens: int = 1200,
+        max_tokens: int = 4000,
         response_format: dict | None = None,
     ) -> str:
         """非流式调用，适合做后处理和结构化分析。"""

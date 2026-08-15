@@ -1,0 +1,16 @@
+import { contextBridge, ipcRenderer } from 'electron'
+
+contextBridge.exposeInMainWorld('electronAPI', {
+  apiGet: (endpoint: string) => ipcRenderer.invoke('api:get', endpoint),
+  apiPost: (endpoint: string, body: unknown) => ipcRenderer.invoke('api:post', endpoint, body),
+  apiPut: (endpoint: string, body: unknown) => ipcRenderer.invoke('api:put', endpoint, body),
+  apiDelete: (endpoint: string) => ipcRenderer.invoke('api:delete', endpoint),
+  apiPatch: (endpoint: string, body: unknown) => ipcRenderer.invoke('api:patch', endpoint, body),
+  getBackendUrl: () => ipcRenderer.invoke('get:backendUrl'),
+  minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
+  maximizeWindow: () => ipcRenderer.invoke('window:maximize'),
+  closeWindow: () => ipcRenderer.invoke('window:close'),
+  selectDirectory: () => ipcRenderer.invoke('dialog:select-directory'),
+  openDevTools: () => ipcRenderer.invoke('dev:open-tools'),
+  reload: () => ipcRenderer.invoke('dev:reload'),
+})

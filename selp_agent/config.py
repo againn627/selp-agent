@@ -12,7 +12,7 @@ from typing import Any
 import yaml
 
 
-USER_DATA_DIR = Path.home() / ".selp-agent"
+USER_DATA_DIR = Path(os.environ.get("SELPA_USER_DATA_DIR", str(Path.home() / ".selp-agent")))
 CONFIG_PATH = USER_DATA_DIR / "config.yaml"
 PROJECTS_DIR = USER_DATA_DIR / "projects"
 COMMON_PROJECT_DIR = PROJECTS_DIR / "common"
@@ -22,9 +22,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "active_model_id": "",
         "models": [],
     },
-    "agent": {
-        "max_turns": 50,
-    },
+    "agent": {},
     "memory": {
         "db_path": str(COMMON_PROJECT_DIR / "memory.db"),
     },
@@ -91,10 +89,10 @@ def delete_project(hash_id: str) -> None:
 
 
 # 压缩与上下文配置
-COMPACT_THRESHOLD = 60000
+COMPACT_THRESHOLD = 300000
 """超过此 token 数触发历史压缩。"""
 
-KEEP_TOKENS = 20000
+KEEP_TOKENS = 80000
 """压缩时保留的最近 token 数。"""
 
 

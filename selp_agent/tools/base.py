@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 from typing import Any, Callable
 
@@ -46,13 +47,24 @@ class ToolRegistry:
     def as_openai_schemas(self) -> list[dict]:
         return [t.as_schema() for t in self._tools.values()]
 
-    def execute(self, name: str, **kwargs: Any) -> str:
+    def subset(self, names: list[str]) -> "ToolRegistry":
+        """返回仅包含指定工具的新注册表。"""
+        new_registry = ToolRegistry()
+        for name in names:
+            tool = self._tools.get(name)
+            if tool:
+                new_registry._tools[name] = tool
+        return new_registry
+
+    def execute(self, name: str, context: dict[str, Any] | None = None, **kwargs: Any) -> str:
         tool = self._tools.get(name)
         if not tool:
             self.logger.warning("调用未知工具: %s", name)
             return f"未知工具: {name}"
         try:
             self.logger.info("执行工具: %s args=%s", name, json.dumps(kwargs, ensure_ascii=False))
+            if context is not None and "context" in inspect.signature(tool.handler).parameters:
+                return tool.handler(context=context, **kwargs)
             return tool.handler(**kwargs)
         except Exception as e:
             self.logger.exception("工具执行异常: %s", name)

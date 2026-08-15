@@ -1,0 +1,76 @@
+import { create } from 'zustand'
+import type { ModelConfig } from '@/types'
+
+export type SettingsTab = 'models' | 'projects' | 'skills'
+
+interface ConfirmConfig {
+  message: string
+  confirmText?: string
+  cancelText?: string
+  danger?: boolean
+  onConfirm: () => void
+}
+
+interface UIState {
+  // 设置面板
+  settingsOpen: boolean
+  settingsTab: SettingsTab
+  openSettings: (tab?: SettingsTab) => void
+  closeSettings: () => void
+  setSettingsTab: (tab: SettingsTab) => void
+
+  // 模型弹窗
+  modelDialogOpen: boolean
+  editingModel: ModelConfig | null
+  openModelDialog: (model?: ModelConfig) => void
+  closeModelDialog: () => void
+
+  // 项目弹窗
+  projectDialogOpen: boolean
+  editingProjectHashId: string | null
+  openProjectDialog: (hashId?: string) => void
+  closeProjectDialog: () => void
+
+  // 确认弹窗
+  confirmDialog: ConfirmConfig | null
+  showConfirm: (config: ConfirmConfig) => void
+  closeConfirm: () => void
+
+  // 侧边栏
+  sidebarCollapsed: boolean
+  toggleSidebar: () => void
+
+  // 模型选择下拉
+  modelSelectorOpen: boolean
+  toggleModelSelector: () => void
+  closeModelSelector: () => void
+}
+
+export const useUIStore = create<UIState>((set) => ({
+  settingsOpen: false,
+  settingsTab: 'models',
+  openSettings: (tab) => set({ settingsOpen: true, settingsTab: tab || 'models' }),
+  closeSettings: () => set({ settingsOpen: false }),
+  setSettingsTab: (tab) => set({ settingsTab: tab }),
+
+  modelDialogOpen: false,
+  editingModel: null,
+  openModelDialog: (model) => set({ modelDialogOpen: true, editingModel: model || null }),
+  closeModelDialog: () => set({ modelDialogOpen: false, editingModel: null }),
+
+  projectDialogOpen: false,
+  editingProjectHashId: null,
+  openProjectDialog: (hashId) => set({ projectDialogOpen: true, editingProjectHashId: hashId || null }),
+  closeProjectDialog: () => set({ projectDialogOpen: false, editingProjectHashId: null }),
+
+  confirmDialog: null,
+  showConfirm: (config) => set({ confirmDialog: config }),
+  closeConfirm: () => set({ confirmDialog: null }),
+
+  sidebarCollapsed: false,
+  toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
+
+  modelSelectorOpen: false,
+  toggleModelSelector: () => set((s) => ({ modelSelectorOpen: !s.modelSelectorOpen })),
+  closeModelSelector: () => set({ modelSelectorOpen: false }),
+}))

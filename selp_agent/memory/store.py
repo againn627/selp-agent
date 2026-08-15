@@ -9,6 +9,7 @@ from typing import Any
 
 from ..config import COMMON_PROJECT_DIR, USER_DATA_DIR
 from ..logging_utils import get_logger
+from .plan_store import PlanStore
 from .session_store import SessionStore
 from .summary_store import SummaryStore
 
@@ -32,6 +33,7 @@ class MemoryStore:
 
         self.sessions = SessionStore(self)
         self.summaries = SummaryStore(self)
+        self.plans = PlanStore(self)
 
         self.logger.info("记忆数据库已初始化: %s", path)
 
@@ -39,10 +41,6 @@ class MemoryStore:
         with self._lock:
             self._conn.executescript(
                 """
-                DROP TABLE IF EXISTS turns;
-                DROP TABLE IF EXISTS memory;
-                DROP TABLE IF EXISTS long_term_memories;
-
                 CREATE TABLE IF NOT EXISTS sessions (
                     id TEXT PRIMARY KEY,
                     title TEXT NOT NULL,
@@ -85,11 +83,6 @@ class MemoryStore:
             cursor = self._conn.execute(sql, params)
             self._conn.commit()
             return cursor
-
-    def executemany(self, sql: str, seq_of_params):
-        with self._lock:
-            self._conn.executemany(sql, seq_of_params)
-            self._conn.commit()
 
     def fetchone(self, sql: str, params: tuple[Any, ...] = ()):
         with self._lock:

@@ -51,20 +51,6 @@ class MemoryFileStore:
             MemoryFileStore._atomic_write(RULES_PATH, DEFAULT_RULES_CONTENT)
 
     @staticmethod
-    def rules_path() -> Path:
-        return RULES_PATH
-
-    @staticmethod
-    def global_path() -> Path:
-        return GLOBAL_PATH
-
-    @staticmethod
-    def project_path(hash_id: str | None = None) -> Path:
-        if hash_id is None:
-            hash_id = get_current_project_hash()
-        return get_project_dir(hash_id) / "project.md"
-
-    @staticmethod
     def _atomic_write(path: Path, content: str) -> None:
         """原子写文件：先写临时文件再重命名。"""
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -89,25 +75,9 @@ class MemoryFileStore:
             return ""
         limit = max_chars if max_chars is not None else self.max_chars
         if len(content) > limit:
-            truncated = content[:limit]
-            return f"{truncated}\n...（记忆文件过长，已截断显示，请主动精简）"
+            truncated = content[-limit:]
+            return f"...（记忆文件过长，已截断显示，保留最近 {limit} 字符）\n{truncated}"
         return content
-
-    def write(self, scope: str, content: str) -> None:
-        """写入指定范围的记忆文件。"""
-        path = self._path_for(scope)
-        self._atomic_write(path, content)
-
-    def exists(self, scope: str) -> bool:
-        return self._path_for(scope).exists()
-
-    def ensure_default_memory(self, scope: str) -> None:
-        """如果记忆文件不存在，创建带默认标题的空文件。"""
-        path = self._path_for(scope)
-        if path.exists():
-            return
-        title = "# 全局记忆\n" if scope == "global" else "# 项目记忆\n"
-        self._atomic_write(path, title)
 
     def _path_for(self, scope: str) -> Path:
         if scope == "rules":
@@ -115,5 +85,6 @@ class MemoryFileStore:
         if scope == "global":
             return GLOBAL_PATH
         if scope == "project":
-            return self.project_path()
+            hash_id = get_current_project_hash()
+            return get_project_dir(hash_id) / "project.md"
         raise ValueError(f"未知的记忆范围: {scope}")

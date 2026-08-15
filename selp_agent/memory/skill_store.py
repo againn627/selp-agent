@@ -1,4 +1,4 @@
-"""Skill 纯文件存储与检索。"""
+"""Skill 纯文件存储。"""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from typing import Any
 
 from ..config import USER_DATA_DIR
 from ..logging_utils import get_logger
-from .search_utils import score_haystack
 
 
 @dataclass
@@ -84,17 +83,6 @@ class SkillFileStore:
 
         self._meta[name] = SkillMeta(name=name, description=description, path=skill_dir)
         self.logger.info("Skill 已保存: name=%s scripts=%s", name, len(scripts or {}))
-
-    def delete(self, name: str) -> bool:
-        """删除 skill 目录及内存索引。"""
-        meta = self._meta.pop(name, None)
-        if meta and meta.path.exists():
-            import shutil
-
-            shutil.rmtree(meta.path, ignore_errors=True)
-            self.logger.info("Skill 已删除: name=%s", name)
-            return True
-        return False
 
     def get_by_name(self, name: str) -> dict[str, Any] | None:
         """返回完整 skill（含 readme 和 scripts）。支持模糊匹配。"""
@@ -182,35 +170,6 @@ class SkillFileStore:
         if not base or ".." in name or "/" in name or "\\" in name or "|" in name:
             return ""
         return name
-
-    def find_relevant(self, query: str, tokens: list[str], limit: int = 3) -> list[dict[str, Any]]:
-        """关键词匹配只用 name + description。"""
-        candidates = []
-        for meta in self._meta.values():
-            haystack = f"{meta.name} {meta.description}"
-            score = score_haystack(
-                query=query,
-                haystack=haystack,
-                tokens=tokens,
-                title=meta.name,
-            )
-            if score <= 0:
-                continue
-            candidates.append(
-                (
-                    score,
-                    {
-                        "name": meta.name,
-                        "description": meta.description,
-                    },
-                )
-            )
-        candidates.sort(key=lambda item: -item[0])
-        selected = [item[1] for item in candidates[:limit]]
-        self.logger.info("Skill 检索: query=%s result_count=%s", query[:80], len(selected))
-        if selected:
-            self.logger.info("Skill 检索结果: names=%s", [s["name"] for s in selected])
-        return selected
 
     def list_all(self) -> list[dict[str, str]]:
         """返回所有 skill 的 name + description。"""

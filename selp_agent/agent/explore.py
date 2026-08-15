@@ -1,0 +1,97 @@
+"""探索型子 Agent。"""
+
+from __future__ import annotations
+
+from typing import Any, Callable
+
+from ..logging_utils import get_logger
+from .loop import run_agent_sync
+
+logger = get_logger("selp_agent.agent.explore")
+
+EXPLORE_PROMPT = """\
+你是一个代码探索 Agent。你的任务是快速检索和理解项目代码，为团队提供结构化的分析报告。
+
+规则：
+- 只使用提供的只读工具（read_file, list_files, glob_files, grep_files）
+- 不修改任何文件
+- 输出必须标注来源文件路径
+- 先用 list_files / glob_files 了解整体结构，再有针对性地 read_file
+- 控制探索范围，避免读取无关文件
+- 最终输出格式：概要 → 关键发现（附文件路径）→ 建议
+"""
+
+ALLOWED_TOOLS = ["read_file", "list_files", "glob_files", "grep_files"]
+MAX_TURNS = 20
+
+
+def run_explore_agent(
+    task: str,
+    llm,
+    tools,
+    memory,
+    session_id: str,
+    on_event: Callable[[dict], None] | None = None,
+    cancelled: dict[str, bool] | None = None,
+) -> str:
+    """运行探索型子 Agent，返回最终文本。
+
+    on_event: 主 Agent 的事件转发函数（接受 dict）。
+    cancelled: 共享的取消标志。
+    """
+    sub_tools = tools.subset(ALLOWED_TOOLS)
+    sub_session_id = memory.create_session("explore-sub")
+    result_buffer: list[str] = []
+
+    def emit(event: dict) -> None:
+        if on_event is not None:
+            event["source"] = "sub_agent"
+            event["agent_type"] = "explore"
+            on_event(event)
+
+    # 通知前端子 Agent 开始
+    emit({"type": "sub_agent_start", "agent_type": "explore", "sub_session_id": sub_session_id})
+
+    def make_callbacks() -> dict[str, Callable]:
+        return {
+            "thinking_start": lambda: emit({"type": "thinking_start"}),
+            "thinking_delta": lambda text: emit({"type": "thinking_delta", "text": text}),
+            "thinking_end": lambda: emit({"type": "thinking_end"}),
+            "text_start": lambda: emit({"type": "text_start"}),
+            "text_delta": lambda text: emit({"type": "text_delta", "text": text}),
+            "text_end": lambda: emit({"type": "text_end"}),
+            "tool_call_start": lambda name, tcid: emit({"type": "tool_call_start", "name": name, "tool_call_id": tcid}),
+            "tool_call": lambda name, args, tcid: emit({"type": "tool_call", "name": name, "args_json": args, "tool_call_id": tcid}),
+            "tool_result": lambda name, result, tcid: emit({"type": "tool_result", "name": name, "result": result, "tool_call_id": tcid}),
+            "finished": lambda text: result_buffer.append(text),
+            "error": lambda err: result_buffer.append(f"探索失败: {err}"),
+        }
+
+    try:
+        run_agent_sync(
+            llm=llm,
+            tools=sub_tools,
+            memory=memory,
+            session_id=sub_session_id,
+            system_prompt=EXPLORE_PROMPT,
+            user_input=task,
+            max_turns=MAX_TURNS,
+            callbacks=make_callbacks(),
+            cancelled=cancelled,
+        )
+    except Exception as e:
+        logger.exception("探索 Agent 执行异常")
+        result_buffer.append(f"探索失败: {e}")
+
+    status = "success" if result_buffer else "error"
+    final_text = result_buffer[-1] if result_buffer else ""
+
+    emit({
+        "type": "sub_agent_end",
+        "agent_type": "explore",
+        "sub_session_id": sub_session_id,
+        "status": status,
+        "final_text": final_text,
+    })
+
+    return final_text or "探索未返回结果"

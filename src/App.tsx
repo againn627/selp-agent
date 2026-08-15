@@ -1,0 +1,69 @@
+import { useEffect, useState } from 'react'
+import * as api from '@/services/api'
+import { useSessionStore } from '@/stores/sessionStore'
+import { useChatStore } from '@/stores/chatStore'
+import { useAppStore } from '@/stores/appStore'
+import TitleBar from '@/components/TitleBar'
+import SessionSidebar from '@/components/SessionSidebar'
+import ChatPanel from '@/components/ChatPanel'
+import SettingsPanel from '@/components/SettingsPanel'
+import ModelDialog from '@/components/ModelDialog'
+import ProjectDialog from '@/components/ProjectDialog'
+import ConfirmDialog from '@/components/ConfirmDialog'
+
+export default function App() {
+  const [ready, setReady] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    async function init() {
+      try {
+        await api.initBackendUrl()
+        await useAppStore.getState().fetchAll()
+        await useSessionStore.getState().fetchSessions()
+        const sid = useSessionStore.getState().currentSessionId
+        if (sid) await useChatStore.getState().loadMessages(sid)
+      } catch (e: any) {
+        setError(e.message)
+      } finally {
+        setReady(true)
+      }
+    }
+    init()
+  }, [])
+
+  // 消息完成后刷新会话列表（更新标题）
+  const loading = useChatStore((s) => s.loading)
+  const prevLoadingRef = useState({ val: false })[0]
+  useEffect(() => {
+    if (prevLoadingRef.val && !loading) {
+      useSessionStore.getState().fetchSessions()
+    }
+    prevLoadingRef.val = loading
+  }, [loading])
+
+  if (!ready) {
+    return (
+      <div style={{
+        height: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center',
+        background: 'var(--bg-base)', color: 'var(--text-dim)', fontSize: 'var(--font-lg)',
+      }}>
+        {error || '加载中...'}
+      </div>
+    )
+  }
+
+  return (
+    <div className="app-layout">
+      <TitleBar />
+      <div className="workspace">
+        <SessionSidebar />
+        <ChatPanel />
+      </div>
+      <SettingsPanel />
+      <ModelDialog />
+      <ProjectDialog />
+      <ConfirmDialog />
+    </div>
+  )
+}

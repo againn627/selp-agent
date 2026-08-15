@@ -1,0 +1,358 @@
+import { create } from 'zustand'
+import type { ChatBubble, SSEEvent, Message } from '@/types'
+import * as api from '@/services/api'
+
+// 模块级追踪变量（非响应式，不放入 store state）
+let abortController: AbortController | null = null
+let bubbleIdCounter = 0
+let currentThinkingId: number | null = null
+let currentAssistantId: number | null = null
+const toolBubbleMap = new Map<string, number>()
+let subAgentContainerId: number | null = null
+
+function nextId(): number { return ++bubbleIdCounter }
+
+// 子 Agent 内部事件追踪
+let subThinkingId: number | null = null
+let subAssistantId: number | null = null
+const subToolMap = new Map<string, number>()
+
+interface ChatState {
+  bubbles: ChatBubble[]
+  loading: boolean
+  statusText: string
+
+  loadMessages: (sessionId: string) => Promise<void>
+  sendMessage: (sessionId: string, text: string) => Promise<void>
+  stopMessage: (sessionId: string) => Promise<void>
+  handleSSEEvent: (event: SSEEvent) => void
+  clearBubbles: () => void
+  setStatusText: (text: string) => void
+}
+
+export const useChatStore = create<ChatState>((set, get) => ({
+  bubbles: [],
+  loading: false,
+  statusText: '就绪',
+
+  loadMessages: async (sessionId: string) => {
+    const { messages } = await api.loadMessages(sessionId)
+    const bubbles: ChatBubble[] = []
+    for (const msg of messages) {
+      const kind = msg.kind || msg.role
+      if (kind === 'user') {
+        bubbles.push({ id: nextId(), role: 'user', content: msg.content, message_id: msg.id })
+      } else if (kind === 'thinking') {
+        bubbles.push({ id: nextId(), role: 'thinking', content: msg.content })
+      } else if (kind === 'assistant') {
+        const last = bubbles[bubbles.length - 1]
+        if (last && last.role === 'thinking') {
+          last.role = 'assistant'
+          last.thinking_content = last.content
+          last.content = msg.content
+        } else {
+          bubbles.push({ id: nextId(), role: 'assistant', content: msg.content })
+        }
+      } else if (kind === 'tool_call' || kind === 'tool_result') {
+        const toolArgs = typeof msg.tool_args === 'string'
+          ? msg.tool_args
+          : JSON.stringify(msg.tool_args || {})
+        if (kind === 'tool_call') {
+          bubbles.push({
+            id: nextId(), role: 'tool', content: '',
+            tool_name: msg.tool_name, tool_args: toolArgs, tool_call_id: msg.tool_call_id,
+          })
+        } else {
+          // tool_result：按 tool_call_id 匹配对应的 tool 气泡
+          const target = bubbles
+            .slice()
+            .reverse()
+            .find((b) => b.role === 'tool' && b.tool_call_id && b.tool_call_id === msg.tool_call_id)
+          if (target) {
+            target.tool_result = msg.content
+            if (!target.tool_name) target.tool_name = msg.tool_name
+          } else {
+            bubbles.push({
+              id: nextId(), role: 'tool', content: '',
+              tool_name: msg.tool_name, tool_args: toolArgs, tool_result: msg.content,
+              tool_call_id: msg.tool_call_id,
+            })
+          }
+        }
+      }
+    }
+    set({ bubbles })
+  },
+
+  sendMessage: async (sessionId: string, text: string) => {
+    if (abortController) abortController.abort()
+    currentThinkingId = null
+    currentAssistantId = null
+    toolBubbleMap.clear()
+    subAgentContainerId = null
+
+    set({ loading: true, statusText: '思考中...' })
+
+    const controller = new AbortController()
+    abortController = controller
+
+    try {
+      const res = await fetch(`${api.getBackendUrl()}/api/sessions/${sessionId}/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+        signal: controller.signal,
+      })
+      if (!res.ok) {
+        const errText = await res.text().catch(() => res.statusText)
+        get().handleSSEEvent({ type: 'error', error: `请求失败: ${res.status} ${errText}` })
+        return
+      }
+      const reader = res.body?.getReader()
+      if (!reader) { get().handleSSEEvent({ type: 'error', error: '无法读取响应流' }); return }
+
+      const decoder = new TextDecoder()
+      let buffer = ''
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        const lines = buffer.split('\n')
+        buffer = lines.pop() || ''
+        for (const line of lines) {
+          const trimmed = line.trim()
+          if (!trimmed || !trimmed.startsWith('data: ')) continue
+          try {
+            const event = JSON.parse(trimmed.slice(6)) as SSEEvent
+            get().handleSSEEvent(event)
+          } catch { /* skip malformed */ }
+        }
+      }
+    } catch (err: any) {
+      if (err.name === 'AbortError') return
+      get().handleSSEEvent({ type: 'error', error: err.message })
+    } finally {
+      abortController = null
+    }
+  },
+
+  stopMessage: async (sessionId: string) => {
+    if (abortController) { abortController.abort(); abortController = null }
+    try { await api.cancelMessage(sessionId) } catch { /* ignore */ }
+    set({ loading: false, statusText: '已停止' })
+  },
+
+  handleSSEEvent: (event: SSEEvent) => {
+    // ── 子 Agent 事件路由 ──
+    if (event.source === 'sub_agent') {
+      // finished/error 由 sub_agent_end 处理，忽略
+      if (event.type === 'finished' || event.type === 'error') return
+
+      if (event.type === 'sub_agent_end') {
+        if (subAgentContainerId !== null) {
+          const cid = subAgentContainerId
+          set({
+            bubbles: get().bubbles.map(b => b.id === cid
+              ? { ...b, loading: false, status: event.status, final_text: event.final_text }
+              : b),
+          })
+          subAgentContainerId = null
+          subThinkingId = null
+          subAssistantId = null
+          subToolMap.clear()
+        }
+        return
+      }
+
+      if (subAgentContainerId === null) return
+      const cid = subAgentContainerId
+
+      const updateContainer = (updater: (children: ChatBubble[]) => ChatBubble[]) => {
+        set({
+          bubbles: get().bubbles.map(b => b.id === cid
+            ? { ...b, children: updater(b.children || []) }
+            : b),
+        })
+      }
+
+      switch (event.type) {
+        case 'thinking_start':
+          subThinkingId = nextId()
+          updateContainer(c => [...c, { id: subThinkingId!, role: 'thinking', content: '', loading: true }])
+          break
+        case 'thinking_delta':
+          if (subThinkingId !== null) {
+            updateContainer(c => c.map(b => b.id === subThinkingId ? { ...b, content: b.content + (event.text || '') } : b))
+          }
+          break
+        case 'thinking_end':
+          if (subThinkingId !== null) {
+            updateContainer(c => c.map(b => b.id === subThinkingId ? { ...b, loading: false } : b))
+            subThinkingId = null
+          }
+          break
+        case 'text_start':
+          subAssistantId = nextId()
+          updateContainer(c => [...c, { id: subAssistantId!, role: 'assistant', content: '', loading: true }])
+          break
+        case 'text_delta':
+          if (subAssistantId !== null) {
+            updateContainer(c => c.map(b => b.id === subAssistantId ? { ...b, content: b.content + (event.text || '') } : b))
+          }
+          break
+        case 'text_end':
+          if (subAssistantId !== null) {
+            updateContainer(c => c.map(b => b.id === subAssistantId ? { ...b, loading: false } : b))
+            subAssistantId = null
+          }
+          break
+        case 'tool_call_start':
+          const tid = nextId()
+          if (event.tool_call_id) subToolMap.set(event.tool_call_id, tid)
+          updateContainer(c => [...c, { id: tid, role: 'tool', content: '', loading: true, tool_name: event.name, tool_call_id: event.tool_call_id }])
+          break
+        case 'tool_call':
+          const tcId = event.tool_call_id
+          const tbid = tcId ? subToolMap.get(tcId) : null
+          if (tbid !== null && tbid !== undefined) {
+            updateContainer(c => c.map(b => b.id === tbid ? { ...b, tool_name: event.name, tool_args: event.args_json } : b))
+          }
+          break
+        case 'tool_result':
+          const rTcId = event.tool_call_id
+          const rBid = rTcId ? subToolMap.get(rTcId) : null
+          if (rBid !== null && rBid !== undefined) {
+            updateContainer(c => c.map(b => b.id === rBid ? { ...b, tool_result: event.result, loading: false, tool_name: event.name || b.tool_name } : b))
+          }
+          break
+      }
+      return
+    }
+
+    const bubbles = get().bubbles
+    switch (event.type) {
+      case 'user_message': {
+        set({ bubbles: [...bubbles, { id: nextId(), role: 'user', content: event.text || '', message_id: event.message_id }] })
+        break
+      }
+      case 'thinking_start': {
+        const id = nextId()
+        currentThinkingId = id
+        set({ bubbles: [...bubbles, { id, role: 'thinking', content: '', loading: true }] })
+        break
+      }
+      case 'thinking_delta': {
+        if (currentThinkingId !== null) {
+          set({ bubbles: bubbles.map(b => b.id === currentThinkingId ? { ...b, content: b.content + (event.text || '') } : b) })
+        }
+        break
+      }
+      case 'thinking_end': {
+        if (currentThinkingId !== null) {
+          set({ bubbles: bubbles.map(b => b.id === currentThinkingId ? { ...b, loading: false } : b) })
+          currentThinkingId = null
+        }
+        break
+      }
+      case 'text_start': {
+        const id = nextId()
+        currentAssistantId = id
+        const last = bubbles[bubbles.length - 1]
+        let newBubbles: ChatBubble[]
+        let thinkingContent: string | undefined
+        if (last && last.role === 'thinking' && !last.loading) {
+          thinkingContent = last.content
+          newBubbles = bubbles.slice(0, -1)
+        } else {
+          newBubbles = bubbles
+        }
+        set({ bubbles: [...newBubbles, { id, role: 'assistant', content: '', loading: true, thinking_content: thinkingContent }] })
+        break
+      }
+      case 'text_delta': {
+        if (currentAssistantId !== null) {
+          set({ bubbles: bubbles.map(b => b.id === currentAssistantId ? { ...b, content: b.content + (event.text || '') } : b) })
+        }
+        break
+      }
+      case 'text_end': {
+        if (currentAssistantId !== null) {
+          set({ bubbles: bubbles.map(b => b.id === currentAssistantId ? { ...b, loading: false } : b) })
+          currentAssistantId = null
+        }
+        break
+      }
+      case 'tool_call_start': {
+        const id = nextId()
+        if (event.tool_call_id) toolBubbleMap.set(event.tool_call_id, id)
+        set({ bubbles: [...bubbles, { id, role: 'tool', content: '', loading: true, tool_name: event.name, tool_call_id: event.tool_call_id }] })
+        break
+      }
+      case 'tool_call': {
+        const tcId = event.tool_call_id
+        const bid = tcId ? toolBubbleMap.get(tcId) : null
+        if (bid !== null && bid !== undefined) {
+          set({ bubbles: bubbles.map(b => b.id === bid ? { ...b, tool_name: event.name, tool_args: event.args_json } : b) })
+        }
+        break
+      }
+      case 'tool_result': {
+        const tcId = event.tool_call_id
+        const bid = tcId ? toolBubbleMap.get(tcId) : null
+        if (bid !== null && bid !== undefined) {
+          set({ bubbles: bubbles.map(b => b.id === bid ? { ...b, tool_result: event.result, loading: false, tool_name: event.name || b.tool_name } : b) })
+        }
+        break
+      }
+      case 'sub_agent_start': {
+        const id = nextId()
+        subAgentContainerId = id
+        set({ bubbles: [...bubbles, { id, role: 'sub_agent', content: event.agent_type || 'explore', loading: true, agent_type: event.agent_type, children: [] }] })
+        break
+      }
+      case 'compact_start': {
+        set({ statusText: '压缩记忆中...' })
+        break
+      }
+      case 'compact_end': {
+        set({ statusText: '思考中...' })
+        break
+      }
+      case 'turn_warning': {
+        const turn = event.turn || 50
+        set({
+          bubbles: [...get().bubbles, {
+            id: nextId(),
+            role: 'assistant',
+            content: `⚠️ 已进行 ${turn} 轮对话，当前上下文较长。建议开启新会话以获得更好的效果。`,
+            loading: false,
+          }],
+        })
+        break
+      }
+      case 'finished': {
+        set({ loading: false, statusText: '就绪' })
+        currentThinkingId = null
+        currentAssistantId = null
+        break
+      }
+      case 'error': {
+        set({ loading: false, statusText: '错误' })
+        if (event.error) {
+          set({ bubbles: [...get().bubbles, { id: nextId(), role: 'assistant', content: `⚠️ ${event.error}`, loading: false }] })
+        }
+        break
+      }
+    }
+  },
+
+  clearBubbles: () => {
+    currentThinkingId = null
+    currentAssistantId = null
+    toolBubbleMap.clear()
+    subAgentContainerId = null
+    set({ bubbles: [], statusText: '就绪' })
+  },
+
+  setStatusText: (text: string) => set({ statusText: text }),
+}))

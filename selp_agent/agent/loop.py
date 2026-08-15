@@ -1,36 +1,35 @@
-"""ReAct 主循环 — QThread 信号驱动
+"""ReAct 主循环 — callback + threading.Thread 驱动
 
-架构参考 claude-code 的 query.ts，用 Qt Signal 替代 callback：
-- 模型流式 chunk → 实时更新 UI
-- 工具调用 → 执行 → 结果写入消息历史 → 继续循环
-- finish_reason == "stop" → 结束
+事件回调列表（callbacks 参数传入，每个 key 对应一个 Callable）：
+  thinking_start()
+  thinking_delta(text: str)
+  thinking_end()
+  text_start()
+  text_delta(text: str)
+  text_end()
+  tool_call_start(name: str, tool_call_id: str)
+  tool_call(name: str, args_json: str, tool_call_id: str)
+  tool_result(name: str, result: str, tool_call_id: str)
+  compact_start()
+  compact_end()
+  turn_warning(turn: int)
+  finished(final_text: str)
+  error(err: str)
 """
 
 import json
-from typing import Any
-
-from PySide6.QtCore import QObject, QThread, Signal
+import threading
+from typing import Any, Callable
 
 from ..logging_utils import get_logger
 from ..llm.client import LLMClient
 from ..tools.base import ToolRegistry
 
 
-class AgentSignals(QObject):
-    """Agent 与 UI 之间的信号"""
-    thinking_start = Signal()          # 开始思考
-    thinking_delta = Signal(str)       # 思考增量文本
-    thinking_end = Signal()            # 思考结束
-    text_start = Signal()              # 开始输出文本
-    text_delta = Signal(str)           # 文本增量
-    text_end = Signal()                # 文本输出结束
-    tool_call_start = Signal(str, str)      # 工具调用开始 (name, tool_call_id)
-    tool_call = Signal(str, str, str)       # 工具调用 (name, args_json, tool_call_id)
-    tool_result = Signal(str, str, str)     # 工具结果 (name, result, tool_call_id)
-    compact_start = Signal()           # 开始压缩历史记录
-    compact_end = Signal()             # 压缩完成
-    finished = Signal(str)             # 循环结束 (final_text)
-    error = Signal(str)                # 错误
+# 到达此轮次时向用户发送提示（不中断循环）
+WARNING_TURN = 50
+# 安全上限，防止异常情况下无限循环
+SAFETY_MAX_TURNS = 200
 
 
 class _StopLoop(Exception):
@@ -59,15 +58,256 @@ def _format_error(e: Exception) -> str:
     if "InternalServerError" in name:
         return "API 服务器内部错误，请稍后重试。"
 
-    # 兜底：保留原始异常信息
     return f"执行异常 ({name}): {e}"
 
 
-class AgentWorker(QObject):
-    """后台工作线程 — 执行 ReAct 循环"""
+def _emit(cb: Callable | None, *args):
+    """安全触发回调，忽略 None 和异常。"""
+    if cb is None:
+        return
+    try:
+        cb(*args)
+    except Exception:
+        get_logger("selp_agent.agent.loop").exception("回调执行异常")
 
-    # worker 完成时触发（无论正常/异常），用于通知 QThread 退出
-    worker_done = Signal()
+
+def run_agent_sync(
+    llm: LLMClient,
+    tools: ToolRegistry,
+    memory: Any,
+    session_id: str,
+    system_prompt: str,
+    user_input: str,
+    max_turns: int = SAFETY_MAX_TURNS,
+    callbacks: dict[str, Callable] | None = None,
+    cancelled: dict[str, bool] | None = None,
+) -> str:
+    """同步执行 ReAct 循环（在当前线程跑，用于 threading.Thread 包装或测试）。
+
+    返回最终助手文本；过程中通过 callbacks 推送增量事件。
+    到达 WARNING_TURN 时推送 turn_warning 提示，但不中断循环。
+    """
+    cb = callbacks or {}
+    logger = get_logger("selp_agent.agent.loop")
+    if cancelled is None:
+        cancelled = {"value": False}
+
+    def cancel():
+        cancelled["value"] = True
+        llm.cancel_current()
+
+    # 给外部一个取消入口（通过闭包属性暴露，方便 chat API 的取消逻辑使用）
+    run_agent_sync._cancel = cancel  # type: ignore[attr-defined]
+
+    messages: list[dict] = []
+
+    try:
+        memory.on_compact_start = lambda: _emit(cb.get("compact_start"))
+        memory.on_compact_end = lambda: _emit(cb.get("compact_end"))
+
+        messages = memory.build_prompt_messages(
+            session_id=session_id,
+            system_prompt=system_prompt,
+            user_input=user_input,
+            llm=llm,
+        )
+    except Exception as e:
+        logger.exception("上下文构建失败")
+        _emit(cb.get("error"), _format_error(e))
+        return ""
+
+    final_text = ""
+    warning_emitted = False
+
+    try:
+        for turn in range(max_turns):
+            if cancelled["value"]:
+                return final_text
+            # 到达提示轮次，推送一次提示（不中断）
+            if not warning_emitted and (turn + 1) >= WARNING_TURN:
+                warning_emitted = True
+                logger.info("Agent 到达提示轮次: turn=%s", turn + 1)
+                _emit(cb.get("turn_warning"), turn + 1)
+            logger.info("Agent 开始新一轮执行: turn=%s", turn + 1)
+            try:
+                turn_final = _execute_turn(
+                    llm, tools, memory, session_id, messages, cb, cancelled, logger
+                )
+                if turn_final is not None:
+                    final_text = turn_final
+                    break
+            except _StopLoop:
+                break
+            except Exception as e:
+                if cancelled["value"]:
+                    return final_text
+                logger.exception("Agent 第 %s 轮执行异常", turn + 1)
+                _emit(cb.get("error"), _format_error(e))
+                return final_text
+        else:
+            final_text = "[已达到最大轮次限制]"
+            _emit(cb.get("finished"), final_text)
+    except BaseException:
+        logger.exception("Agent 收到不可恢复异常")
+        raise
+
+    return final_text
+
+
+def _execute_turn(
+    llm: LLMClient,
+    tools: ToolRegistry,
+    memory: Any,
+    session_id: str,
+    messages: list[dict],
+    cb: dict[str, Callable],
+    cancelled: dict[str, bool],
+    logger,
+) -> str | None:
+    """执行单轮。返回 None = 继续下一轮，返回 str = 最终文本结束。"""
+    thinking_started = False
+    text_started = False
+    text_buffer: list[str] = []
+    thinking_buffer: list[str] = []
+
+    def _persist_thinking() -> None:
+        if thinking_buffer:
+            try:
+                memory.record_thinking(session_id, "".join(thinking_buffer))
+            except Exception:
+                logger.exception("持久化 thinking 失败")
+
+    def _persist_assistant(text: str) -> None:
+        if text:
+            try:
+                memory.record_assistant_message(session_id, text)
+            except Exception:
+                logger.exception("持久化 assistant 消息失败")
+
+    for event in llm.chat(
+        messages=messages,
+        tools=tools.as_openai_schemas(),
+    ):
+        if cancelled["value"]:
+            return None
+
+        etype = event["type"]
+
+        if etype == "thinking_delta":
+            if not thinking_started:
+                _emit(cb.get("thinking_start"))
+                thinking_started = True
+            thinking_buffer.append(event["text"])
+            _emit(cb.get("thinking_delta"), event["text"])
+
+        elif etype == "text_delta":
+            if not text_started:
+                if thinking_started:
+                    _emit(cb.get("thinking_end"))
+                    thinking_started = False
+                _emit(cb.get("text_start"))
+                text_started = True
+            text_buffer.append(event["text"])
+            _emit(cb.get("text_delta"), event["text"])
+
+        elif etype == "tool_call_start":
+            _emit(cb.get("tool_call_start"), event["name"], event.get("tool_call_id", ""))
+
+        elif etype == "finish":
+            if thinking_started:
+                _emit(cb.get("thinking_end"))
+                thinking_started = False
+
+            reason = event["reason"]
+            tool_calls = event.get("tool_calls", [])
+
+            if reason == "tool_calls" and tool_calls:
+                full_text = "".join(text_buffer)
+                # 持久化 thinking + assistant 文本到 DB（顺序：thinking → assistant → tool_call → tool_result）
+                _persist_thinking()
+                _persist_assistant(full_text)
+                messages.append({
+                    "role": "assistant",
+                    "content": full_text,
+                    "tool_calls": tool_calls,
+                })
+
+                for tc in tool_calls:
+                    if cancelled["value"]:
+                        return None
+                    name = tc["function"]["name"]
+                    args = json.loads(tc["function"]["arguments"])
+                    args_json = json.dumps(args, ensure_ascii=False)
+                    tool_call_id = tc["id"]
+                    logger.info(
+                        "Agent 准备执行工具: name=%s tool_call_id=%s args=%s",
+                        name, tool_call_id, args_json,
+                    )
+                    _emit(cb.get("tool_call"), name, args_json, tool_call_id)
+                    # 持久化 tool_call
+                    try:
+                        memory.record_tool_call(
+                            session_id, name, args, tool_call_id=tool_call_id,
+                        )
+                    except Exception:
+                        logger.exception("持久化 tool_call 失败")
+
+                    # 构建工具上下文
+                    tool_context: dict[str, Any] = {
+                        "session_id": session_id,
+                        "cancelled": cancelled,
+                    }
+                    if name == "call_agent":
+                        # 子 Agent 需要事件转发和 LLM/tools/memory 引用
+                        raw_cb = cb.get("_raw")
+                        tool_context["on_event"] = raw_cb
+                        tool_context["llm"] = llm
+                        tool_context["tools"] = tools
+                        tool_context["memory"] = memory
+
+                    result = tools.execute(name, context=tool_context, **args)
+                    raw_result = str(result)
+                    display_result = memory.format_large_tool_result(
+                        session_id, tool_call_id, raw_result,
+                    )
+                    preview = raw_result[:300]
+                    logger.info(
+                        "Agent 工具执行完成: name=%s tool_call_id=%s preview=%s",
+                        name, tool_call_id, preview,
+                    )
+                    _emit(cb.get("tool_result"), name, raw_result, tool_call_id)
+                    # 持久化 tool_result
+                    try:
+                        memory.record_tool_result(
+                            session_id, name, raw_result, tool_call_id=tool_call_id,
+                        )
+                    except Exception:
+                        logger.exception("持久化 tool_result 失败")
+
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tool_call_id,
+                        "content": display_result,
+                    })
+
+                if text_started:
+                    _emit(cb.get("text_end"))
+                return None  # 继续下一轮
+
+            else:
+                final = "".join(text_buffer)
+                if text_started:
+                    _emit(cb.get("text_end"))
+                # 持久化 thinking + 最终 assistant 文本到 DB
+                _persist_thinking()
+                _persist_assistant(final)
+                logger.info("Agent 执行结束: final_length=%s", len(final))
+                _emit(cb.get("finished"), final)
+                raise _StopLoop
+
+
+class AgentRunner:
+    """threading.Thread 包装的 Agent 执行器，支持取消。"""
 
     def __init__(
         self,
@@ -77,9 +317,9 @@ class AgentWorker(QObject):
         session_id: str,
         system_prompt: str,
         user_input: str,
-        max_turns: int = 50,
+        max_turns: int = SAFETY_MAX_TURNS,
+        callbacks: dict[str, Callable] | None = None,
     ):
-        super().__init__()
         self.llm = llm
         self.tools = tools
         self.memory = memory
@@ -87,153 +327,42 @@ class AgentWorker(QObject):
         self.system_prompt = system_prompt
         self.user_input = user_input
         self.max_turns = max_turns
-        self.messages: list[dict] = []
-        self.signals = AgentSignals()
+        self.callbacks = callbacks or {}
+        self._thread: threading.Thread | None = None
         self._cancelled = False
         self.logger = get_logger("selp_agent.agent.loop")
 
-    def cancel(self):
-        self._cancelled = True
-        self.llm.cancel_current()
-
-    def run(self):
-        """在 QThread 中执行"""
-        try:
-            # 连接压缩回调到 UI 信号
-            self.memory.on_compact_start = lambda: self.signals.compact_start.emit()
-            self.memory.on_compact_end = lambda: self.signals.compact_end.emit()
-
-            self.messages = self.memory.build_prompt_messages(
+    def start(self) -> None:
+        def _target():
+            run_agent_sync(
+                llm=self.llm,
+                tools=self.tools,
+                memory=self.memory,
                 session_id=self.session_id,
                 system_prompt=self.system_prompt,
                 user_input=self.user_input,
-                llm=self.llm,
+                max_turns=self.max_turns,
+                callbacks=self.callbacks,
             )
-            self._loop()
-        except Exception as e:
-            if not self._cancelled:
-                self.logger.exception("Agent 循环异常")
-                self.signals.error.emit(_format_error(e))
-        except BaseException:
-            self.logger.exception("Agent 收到不可恢复异常，进程即将退出")
-            raise
-        finally:
-            self.worker_done.emit()
 
-    def _loop(self):
-        for turn in range(self.max_turns):
-            if self._cancelled:
-                return
-            self.logger.info("Agent 开始新一轮执行: turn=%s", turn + 1)
+        self._thread = threading.Thread(target=_target, daemon=True)
+        self._thread.start()
 
+    def cancel(self, timeout: float = 2.0) -> None:
+        self._cancelled = True
+        # 先让 run_agent_sync 里的 llm.cancel_current 生效
+        # 通过 monkey-patch 的 _cancel 入口
+        cancel_fn = getattr(run_agent_sync, "_cancel", None)
+        if callable(cancel_fn):
             try:
-                self._execute_turn()
-            except _StopLoop:
-                return
-            except Exception as e:
-                if self._cancelled:
-                    return
-                self.logger.exception("Agent 第 %s 轮执行异常", turn + 1)
-                self.signals.error.emit(_format_error(e))
-                return
-        else:
-            self.signals.finished.emit("[已达到最大轮次限制]")
+                cancel_fn()
+            except Exception:
+                pass
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=timeout)
 
-    def _execute_turn(self):
-        """执行单轮：调模型 → 处理结果 → 有工具则执行，无则结束"""
-        thinking_started = False
-        text_started = False
-        text_buffer: list[str] = []
-
-        for event in self.llm.chat(
-            messages=self.messages,
-            tools=self.tools.as_openai_schemas(),
-        ):
-            if self._cancelled:
-                return
-
-            etype = event["type"]
-
-            if etype == "thinking_delta":
-                if not thinking_started:
-                    self.signals.thinking_start.emit()
-                    thinking_started = True
-                self.signals.thinking_delta.emit(event["text"])
-
-            elif etype == "text_delta":
-                if not text_started:
-                    if thinking_started:
-                        self.signals.thinking_end.emit()
-                        thinking_started = False
-                    self.signals.text_start.emit()
-                    text_started = True
-                text_buffer.append(event["text"])
-                self.signals.text_delta.emit(event["text"])
-
-            elif etype == "tool_call_start":
-                self.signals.tool_call_start.emit(
-                    event["name"], event.get("tool_call_id", "")
-                )
-
-            elif etype == "finish":
-                if thinking_started:
-                    self.signals.thinking_end.emit()
-                    thinking_started = False
-
-                reason = event["reason"]
-                tool_calls = event.get("tool_calls", [])
-
-                # 有工具调用 → 执行 → 继续循环
-                if reason == "tool_calls" and tool_calls:
-                    full_text = "".join(text_buffer)
-                    self.messages.append({
-                        "role": "assistant",
-                        "content": full_text,
-                        "tool_calls": tool_calls,
-                    })
-
-                    for tc in tool_calls:
-                        name = tc["function"]["name"]
-                        args = json.loads(tc["function"]["arguments"])
-                        args_json = json.dumps(args, ensure_ascii=False)
-                        tool_call_id = tc["id"]
-                        self.logger.info("Agent 准备执行工具: name=%s tool_call_id=%s args=%s", name, tool_call_id, args_json)
-                        self.signals.tool_call.emit(name, args_json, tool_call_id)
-
-                        # 写文件/编辑文件前备份原始内容（用于回滚还原）
-                        if name in ("write_file", "edit_file"):
-                            self.memory.backup_file_before_write(
-                                self.session_id, tool_call_id, args.get("path", ""),
-                            )
-
-                        result = self.tools.execute(name, **args)
-                        raw_result = str(result)
-                        # 超大结果持久化 + 格式化，给模型的消息只保留预览+路径
-                        display_result = self.memory.format_large_tool_result(
-                            self.session_id, tool_call_id, raw_result,
-                        )
-                        preview = raw_result[:300]
-                        self.logger.info("Agent 工具执行完成: name=%s tool_call_id=%s preview=%s", name, tool_call_id, preview)
-                        self.signals.tool_result.emit(name, raw_result, tool_call_id)
-
-                        self.messages.append({
-                            "role": "tool",
-                            "tool_call_id": tool_call_id,
-                            "content": display_result,
-                        })
-
-                    if text_started:
-                        self.signals.text_end.emit()
-                    return  # 返回，外部循环继续下一轮
-
-                # 无工具调用 → 最终输出
-                else:
-                    final = "".join(text_buffer)
-                    if text_started:
-                        self.signals.text_end.emit()
-                    self.logger.info("Agent 执行结束: final_length=%s", len(final))
-                    self.signals.finished.emit(final)
-                    raise _StopLoop  # 跳出外层循环
+    def is_alive(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
 
 
 def run_agent_in_thread(
@@ -243,24 +372,12 @@ def run_agent_in_thread(
     session_id: str,
     system_prompt: str,
     user_input: str,
-    max_turns: int = 50,
-) -> tuple[QThread, AgentSignals]:
-    """创建并启动 AgentWorker 线程"""
-    thread = QThread()
-    worker = AgentWorker(llm, tools, memory, session_id, system_prompt, user_input, max_turns)
-    worker.moveToThread(thread)
-    thread.started.connect(worker.run)
-    worker.worker_done.connect(thread.quit)
-    thread.finished.connect(worker.deleteLater)
-    thread.finished.connect(thread.deleteLater)
-
-    # 取消支持
-    def cancel():
-        worker.cancel()
-        thread.quit()
-        thread.wait(2000)
-
-    thread._cancel = cancel  # type: ignore
-    thread._signals = worker.signals  # type: ignore
-
-    return thread, worker.signals
+    max_turns: int = SAFETY_MAX_TURNS,
+    callbacks: dict[str, Callable] | None = None,
+) -> AgentRunner:
+    """创建并启动 Agent 线程（向后兼容的命名）。"""
+    runner = AgentRunner(
+        llm, tools, memory, session_id, system_prompt, user_input, max_turns, callbacks,
+    )
+    runner.start()
+    return runner

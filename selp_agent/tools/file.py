@@ -1,5 +1,6 @@
 """file: 文件读写工具"""
 
+import os
 import sys
 from pathlib import Path
 

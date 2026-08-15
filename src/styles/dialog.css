@@ -1,0 +1,186 @@
+/* ─── Dialog / Modal ─── */
+.dialog-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 200;
+  animation: fade-in 0.15s ease;
+}
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+
+.dialog {
+  background: var(--bg-base);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  min-width: 400px;
+  max-width: 90vw;
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+  animation: dialog-in 0.2s ease;
+}
+@keyframes dialog-in {
+  from { opacity: 0; transform: scale(0.96) translateY(8px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+.dialog__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.dialog__title {
+  font-size: var(--font-lg);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.dialog__close {
+  width: 28px; height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  color: var(--text-dim);
+  font-size: 18px;
+  transition: background var(--transition);
+}
+.dialog__close:hover { background: var(--bg-surface0); color: var(--text); }
+
+.dialog__body {
+  padding: 20px;
+  overflow-y: auto;
+}
+
+.dialog__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--border);
+}
+
+/* ─── 表单 ─── */
+.form-group { margin-bottom: 14px; }
+.form-group:last-child { margin-bottom: 0; }
+
+.form-label {
+  display: block;
+  font-size: var(--font-sm);
+  color: var(--text-sub);
+  margin-bottom: 4px;
+}
+
+.form-input,
+.form-select,
+.form-textarea {
+  width: 100%;
+  padding: 8px 12px;
+  background: var(--bg-surface0);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-base);
+  color: var(--text);
+  transition: border-color var(--transition);
+}
+.form-input:focus,
+.form-select:focus,
+.form-textarea:focus { border-color: var(--blue); }
+
+.form-textarea {
+  resize: vertical;
+  min-height: 80px;
+  font-family: inherit;
+}
+
+.form-hint {
+  font-size: var(--font-xs);
+  color: var(--text-dim);
+  margin-top: 4px;
+}
+
+.form-row {
+  display: flex;
+  gap: 12px;
+}
+.form-row > .form-group { flex: 1; }
+
+/* ─── 折叠区头部 ─── */
+.collapsible-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 8px 12px;
+  background: var(--bg-surface0);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-sm);
+  color: var(--text-sub);
+  transition: background var(--transition);
+}
+.collapsible-header:hover { background: var(--bg-surface1); color: var(--text); }
+.collapsible-header__arrow {
+  font-size: 10px;
+  transition: transform var(--transition);
+  color: var(--text-dim);
+}
+.collapsible-header__arrow--open { transform: rotate(90deg); }
+.collapsible-header__summary {
+  margin-left: auto;
+  font-size: var(--font-xs);
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+}
+
+/* ─── 按钮 ─── */
+.btn {
+  padding: 7px 16px;
+  border-radius: var(--radius-sm);
+  font-size: var(--font-sm);
+  font-weight: 500;
+  transition: background var(--transition), opacity var(--transition);
+  border: 1px solid transparent;
+}
+
+.btn--primary {
+  background: var(--blue);
+  color: var(--bg-crust);
+}
+.btn--primary:hover { background: var(--blue-hover); }
+
+.btn--secondary {
+  background: var(--bg-surface0);
+  color: var(--text);
+  border-color: var(--border);
+}
+.btn--secondary:hover { background: var(--bg-surface1); }
+
+.btn--danger {
+  background: var(--red);
+  color: #fff;
+}
+.btn--danger:hover { opacity: 0.85; }
+
+.btn--ghost {
+  color: var(--text-sub);
+}
+.btn--ghost:hover { background: var(--bg-surface0); color: var(--text); }
+
+.btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* ─── 确认弹窗 ─── */
+.confirm-dialog { min-width: 360px; }
+.confirm-dialog .dialog__body { text-align: center; padding: 24px 20px 16px; }
+.confirm-dialog__message {
+  font-size: var(--font-base);
+  color: var(--text);
+  line-height: 1.5;
+}
