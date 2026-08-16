@@ -30,18 +30,27 @@ DEFAULT_SYSTEM_PROMPT = """\
 - 需要先了解项目结构、查找代码、分析架构时，调用 call_agent(agent_type="explore") 委托探索型子 Agent
 - 子 Agent 只读不写，返回带来源标注的分析报告
 - 简单的文件读取可以直接用 read_file / list_files / grep_files，无需调用子 Agent
+
+## Skill
+- Skill 是可复用的工作流程和领域知识，不是固定业务功能。
+- 遇到复杂或专业任务（例如处理表格、读取数据库、操作浏览器或使用陌生工具）时，优先使用搜索和网络工具查找可用的标准 Skill，下载到临时目录后调用 `install_skill`，不要长时间自行摸索重复实现。
+- 外部 Skill 必须先准备到本地目录，再调用 `install_skill(source_dir=...)` 安装；安装失败时读取错误并修复临时目录，不要把不完整目录当成已安装 Skill。
+- 当前需求匹配已有 Skill 时，先调用 `read_skill` 读取完整 `SKILL.md`，再按文档使用 `run_shell`、文件工具、网络工具或其他可用工具执行。
+- Skill 中的 scripts、references 和 assets 都是普通文件；需要执行脚本时，根据 `SKILL.md` 使用通用 `run_shell`，不要寻找专用的 Skill 脚本执行工具。
+- 如果没有合适的 Skill，再自行完成任务；任务完成后可使用 `save_as_skill` 保存可复用流程。
 """
 
 
-def build_system_prompt(work_dir: str = "", project_prompt: str = "") -> str:
+def build_system_prompt(work_dir: str = "", auxiliary_dirs: list[str] | None = None) -> str:
     """根据当前项目/工作区配置，生成完整系统提示词。"""
     prompt = DEFAULT_SYSTEM_PROMPT.strip()
     if work_dir:
-        prompt += f"\n- 当前项目目录：{work_dir}\n"
+        prompt += f"\n- 当前项目主目录：{work_dir}\n"
+        if auxiliary_dirs:
+            prompt += "- 当前项目辅助目录：\n" + "\n".join(f"  - {path}" for path in auxiliary_dirs) + "\n"
+        prompt += "- 文件操作只能在当前项目的主目录和辅助目录内完成\n"
     else:
         prompt += "\n- 当前无固定项目目录，仅在用户需要的时候才访问文件系统（绝对禁止访问 selp-agent 目录）\n"
-    if project_prompt.strip():
-        prompt += f"\n项目上下文：\n{project_prompt.strip()}\n"
     return prompt
 
 
@@ -77,10 +86,8 @@ def build_context(
         system_sections.append("【可用skill】\n" + "\n".join(lines))
         system_sections.append(
             "【Skill 使用规则】\n"
-            "当当前需求与已有 skill 匹配时："
-            "1. 先调用 `read_skill_readme` 阅读 skill 说明文档；"
-            "2. 根据文档说明，调用 `run_skill_script` 逐步执行 Python 脚本；"
-            "3. 只有当 skill 完全不适用时，才自行重新规划。"
+            "当当前需求与已有 Skill 匹配时，先调用 `read_skill` 阅读完整 `SKILL.md`，"
+            "再按照文档使用通用工具执行；不要假设 Skill 必须提供 Python 脚本。"
         )
 
     messages = [{"role": "system", "content": "\n\n".join(system_sections)}]
@@ -141,21 +148,70 @@ def build_context(
 
         i += 1
 
-    # 验证：确保每条带 tool_calls 的 assistant 消息后都有对应的 tool 消息。
-    # 如果工具执行过程中断（用户停止、异常），数据库里可能只有 tool_call 没有 tool_result，
-    # 直接发给 API 会导致 400 Bad Request。
-    tool_ids = {
-        msg["tool_call_id"]
-        for msg in messages
-        if msg.get("role") == "tool" and msg.get("tool_call_id")
-    }
-    for msg in messages:
-        if msg.get("role") == "assistant" and "tool_calls" in msg:
-            valid = [tc for tc in msg["tool_calls"] if tc.get("id") and tc["id"] in tool_ids]
-            if valid:
-                msg["tool_calls"] = valid
+    # 清理不完整的工具调用。OpenAI 兼容接口要求 assistant.tool_calls 后面
+    # 紧接着出现对应的 tool 消息；停止任务、工具异常或历史压缩都可能留下孤立记录。
+    # 不能只按全局 ID 判断，否则其他轮次的 tool 消息会错误地“匹配”到当前调用。
+    sanitized: list[dict] = []
+    dropped_tool_calls = 0
+    dropped_tool_results = 0
+    i = 0
+    while i < len(messages):
+        message = messages[i]
+        calls = message.get("tool_calls") if message.get("role") == "assistant" else None
+        if calls is not None:
+            following: list[dict] = []
+            j = i + 1
+            while j < len(messages) and messages[j].get("role") == "tool":
+                following.append(messages[j])
+                j += 1
+
+            result_by_id = {
+                result.get("tool_call_id"): result
+                for result in following
+                if result.get("tool_call_id")
+            }
+            valid_calls = [
+                call for call in calls
+                if call.get("id") and call["id"] in result_by_id
+            ]
+            clean_assistant = dict(message)
+            if valid_calls:
+                clean_assistant["tool_calls"] = valid_calls
+                sanitized.append(clean_assistant)
+                valid_ids = {call["id"] for call in valid_calls}
+                emitted_ids: set[str] = set()
+                for result in following:
+                    result_id = result.get("tool_call_id")
+                    if result_id in valid_ids and result_id not in emitted_ids:
+                        sanitized.append(result)
+                        emitted_ids.add(result_id)
+                    else:
+                        dropped_tool_results += 1
+                dropped_tool_calls += len(calls) - len(valid_calls)
             else:
-                del msg["tool_calls"]
+                clean_assistant.pop("tool_calls", None)
+                sanitized.append(clean_assistant)
+                dropped_tool_calls += len(calls)
+                dropped_tool_results += len(following)
+            i = j
+            continue
+
+        if message.get("role") == "tool":
+            # 没有紧邻的 assistant.tool_calls，属于孤立结果，不能发送给 API。
+            dropped_tool_results += 1
+            i += 1
+            continue
+
+        sanitized.append(message)
+        i += 1
+
+    messages = sanitized
+    if dropped_tool_calls or dropped_tool_results:
+        logger.warning(
+            "清理不完整工具消息: tool_calls=%s tool_results=%s",
+            dropped_tool_calls,
+            dropped_tool_results,
+        )
 
     if user_input:
         messages.append({"role": "user", "content": user_input})

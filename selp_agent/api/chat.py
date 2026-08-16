@@ -19,6 +19,8 @@ from .._backend_ref import get_backend
 
 router = APIRouter()
 
+CONVERSATION_WARNING_TURN = 50
+
 
 class SendMessageReq(BaseModel):
     text: str
@@ -33,6 +35,7 @@ class _EventBridge:
 
     def __init__(self, event_queue: queue.Queue) -> None:
         self.q = event_queue
+        self.finished = False
 
     def _put(self, payload: dict) -> None:
         self.q.put(payload)
@@ -81,10 +84,8 @@ class _EventBridge:
     def cb_compact_end(self) -> None:
         self._put({"type": "compact_end"})
 
-    def cb_turn_warning(self, turn: int) -> None:
-        self._put({"type": "turn_warning", "turn": turn})
-
     def cb_finished(self, final_text: str) -> None:
+        self.finished = True
         self._put({"type": "finished", "text": final_text})
 
     def cb_error(self, err: str) -> None:
@@ -108,7 +109,6 @@ def _build_callbacks(bridge: _EventBridge) -> dict[str, Any]:
         "tool_result": bridge.cb_tool_result,
         "compact_start": bridge.cb_compact_start,
         "compact_end": bridge.cb_compact_end,
-        "turn_warning": bridge.cb_turn_warning,
         "finished": bridge.cb_finished,
         "error": bridge.cb_error,
         "_raw": bridge.cb_raw,
@@ -135,8 +135,6 @@ async def send_message(
 
     # 1. 保存用户消息到 DB
     msg_id = b.memory.record_user_message(session_id, text)
-    # 自动更新默认会话标题
-    b.maybe_update_session_title(session_id, text)
 
     # 2. 准备 event bridge + callback
     event_queue: queue.Queue = queue.Queue()
@@ -144,6 +142,7 @@ async def send_message(
 
     # 用户消息入库回执（先推让前端渲染气泡）
     event_queue.put({"type": "user_message", "message_id": msg_id, "text": text})
+    conversation_turn = b.memory.store.sessions.count_user_messages(session_id)
 
     # 3. 启动 agent
     runner: AgentRunner | None = None
@@ -172,6 +171,13 @@ async def send_message(
                 b._active_runners[session_id] = runner
             if runner._thread:
                 runner._thread.join()
+            if bridge.finished and conversation_turn == CONVERSATION_WARNING_TURN:
+                b.logger.info(
+                    "会话达到提示轮次: session_id=%s turn=%s",
+                    session_id,
+                    conversation_turn,
+                )
+                event_queue.put({"type": "turn_warning", "turn": conversation_turn})
         except Exception as exc:
             b.logger.exception("Agent 启动失败")
             event_queue.put({"type": "error", "error": str(exc)})

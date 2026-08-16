@@ -4,12 +4,14 @@ import { useAppStore } from '@/stores/appStore'
 import * as api from '@/services/api'
 import type { ModelConfig } from '@/types'
 
+const DEFAULT_MAX_TOKENS = 20481
+
 export default function ModelDialog() {
   const { modelDialogOpen, editingModel, closeModelDialog } = useUIStore()
   const { fetchModels, fetchStatus, models, activeModelId } = useAppStore()
   const [form, setForm] = useState<ModelConfig>({
     id: '', model: '', api_key: '', base_url: 'https://api.deepseek.com',
-    temperature: 0.7, max_tokens: 8192,
+    temperature: 0.7, max_tokens: DEFAULT_MAX_TOKENS,
   })
   const [advancedOpen, setAdvancedOpen] = useState(false)
 
@@ -20,7 +22,7 @@ export default function ModelDialog() {
       } else {
         setForm({
           id: '', model: '', api_key: '', base_url: 'https://api.deepseek.com',
-          temperature: 0.7, max_tokens: 8192,
+          temperature: 0.7, max_tokens: DEFAULT_MAX_TOKENS,
         })
       }
       setAdvancedOpen(false)
@@ -96,7 +98,7 @@ export default function ModelDialog() {
               <span className={`collapsible-header__arrow ${advancedOpen ? 'collapsible-header__arrow--open' : ''}`}>▸</span>
               <span>高级配置</span>
               <span className="collapsible-header__summary">
-                Temperature {form.temperature ?? 0.7} · Max Tokens {form.max_tokens ?? 8192}
+                Temperature {form.temperature ?? 0.7} · Max Tokens {form.max_tokens ?? DEFAULT_MAX_TOKENS}
               </span>
             </button>
             {advancedOpen && (
@@ -121,7 +123,7 @@ export default function ModelDialog() {
                     step="1024"
                     min="1"
                     max="65536"
-                    value={form.max_tokens ?? 8192}
+                    value={form.max_tokens ?? DEFAULT_MAX_TOKENS}
                     onChange={(e) => setForm({ ...form, max_tokens: parseInt(e.target.value) })}
                   />
                 </div>

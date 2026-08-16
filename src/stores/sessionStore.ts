@@ -9,6 +9,7 @@ interface SessionState {
   createSession: () => Promise<string>
   switchSession: (id: string) => Promise<void>
   deleteSession: (id: string) => Promise<void>
+  updateSessionTitle: (id: string, title: string) => void
   setSessions: (sessions: Session[], currentId: string) => void
 }
 
@@ -38,6 +39,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const result = await api.deleteSession(id)
     set({ sessions: result.sessions, currentSessionId: result.current_session_id })
   },
+
+  updateSessionTitle: (id, title) => set({
+    sessions: get().sessions.map((session) => session.id === id ? { ...session, title } : session),
+  }),
 
   setSessions: (sessions, currentId) => set({ sessions, currentSessionId: currentId }),
 }))

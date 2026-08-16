@@ -37,6 +37,7 @@ export interface Message {
   tool_result?: string
   tool_call_id?: string
   turn_id?: string
+  created_at?: number
 }
 
 // ─── SSE 事件 ─────────────────────────────────
@@ -81,6 +82,7 @@ export interface ChatBubble {
   final_text?: string
   thinking_content?: string
   children?: ChatBubble[]
+  created_at?: number
 }
 
 // ─── Model ────────────────────────────────────
@@ -97,7 +99,7 @@ export interface ModelConfig {
 export interface ProjectConfig {
   hash_id: string
   path: string
-  prompt: string
+  auxiliary_paths: string[]
 }
 
 // ─── Config ───────────────────────────────────
@@ -107,12 +109,51 @@ export interface AppConfig {
   current_project: string
 }
 
+// ─── Memory ──────────────────────────────────
+export type MemoryScope = 'global' | 'project'
+
+export interface MemoryDocument {
+  scope: MemoryScope
+  content: string
+  path: string
+  exists: boolean
+  chars: number
+}
+
+export interface MemoryOverview {
+  global: MemoryDocument
+  project: MemoryDocument
+  project_hash_id: string
+  project_name: string
+  max_chars: number
+}
+
 // ─── Skill ────────────────────────────────────
 export interface Skill {
   name: string
   description: string
-  readme?: string
-  scripts?: Record<string, string>
+  enabled: boolean
+  skill_md?: string
+}
+
+// ─── Runtime ─────────────────────────────────
+export type RuntimeComponentId = 'python' | 'node'
+export type RuntimeComponentState = 'not_installed' | 'installing' | 'ready' | 'error'
+
+export interface RuntimeComponentStatus {
+  id: RuntimeComponentId
+  name: string
+  status: RuntimeComponentState
+  phase: 'waiting' | 'preparing' | 'downloading' | 'extracting' | 'installing' | 'verifying' | null
+  version: string | null
+  path: string
+  error: string | null
+}
+
+export interface RuntimeStatus {
+  root: string
+  busy: boolean
+  components: RuntimeComponentStatus[]
 }
 
 // ─── Status ───────────────────────────────────

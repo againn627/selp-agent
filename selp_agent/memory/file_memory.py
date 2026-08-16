@@ -66,20 +66,35 @@ class MemoryFileStore:
 
     def read(self, scope: str, max_chars: int | None = None) -> str:
         """读取指定范围的记忆文件内容，超过字数限制时从尾部截断。"""
-        path = self._path_for(scope)
-        if not path.exists():
-            return ""
-        try:
-            content = path.read_text(encoding="utf-8")
-        except Exception:
-            return ""
+        content = self.read_full(scope)
         limit = max_chars if max_chars is not None else self.max_chars
         if len(content) > limit:
             truncated = content[-limit:]
             return f"...（记忆文件过长，已截断显示，保留最近 {limit} 字符）\n{truncated}"
         return content
 
-    def _path_for(self, scope: str) -> Path:
+    def read_full(self, scope: str) -> str:
+        """读取完整记忆文件，供设置页查看和编辑。"""
+        path = self.path_for(scope)
+        if not path.exists():
+            return ""
+        try:
+            return path.read_text(encoding="utf-8")
+        except Exception:
+            return ""
+
+    def write(self, scope: str, content: str) -> Path:
+        """写入可编辑记忆，并执行与上下文一致的字符数限制。"""
+        if scope not in {"global", "project"}:
+            raise ValueError(f"不可写入的记忆范围: {scope}")
+        if len(content) > self.max_chars:
+            raise ValueError(f"记忆内容不能超过 {self.max_chars} 个字符")
+        path = self.path_for(scope)
+        self._atomic_write(path, content)
+        return path
+
+    def path_for(self, scope: str) -> Path:
+        """返回指定范围的记忆文件路径。"""
         if scope == "rules":
             return RULES_PATH
         if scope == "global":
@@ -88,3 +103,7 @@ class MemoryFileStore:
             hash_id = get_current_project_hash()
             return get_project_dir(hash_id) / "project.md"
         raise ValueError(f"未知的记忆范围: {scope}")
+
+    def _path_for(self, scope: str) -> Path:
+        """兼容内部旧调用。"""
+        return self.path_for(scope)

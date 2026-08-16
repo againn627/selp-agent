@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { ChatBubble, SSEEvent, Message } from '@/types'
 import * as api from '@/services/api'
+import { useSessionStore } from '@/stores/sessionStore'
 
 // 模块级追踪变量（非响应式，不放入 store state）
 let abortController: AbortController | null = null
@@ -12,6 +13,78 @@ let subAgentContainerId: number | null = null
 
 function nextId(): number { return ++bubbleIdCounter }
 
+function stopBubble(bubble: ChatBubble): ChatBubble {
+  return {
+    ...bubble,
+    loading: false,
+    status: bubble.role === 'sub_agent' && bubble.loading ? 'stopped' : bubble.status,
+    children: bubble.children?.map(stopBubble),
+  }
+}
+
+function messagesToBubbles(messages: Message[]): ChatBubble[] {
+  const bubbles: ChatBubble[] = []
+  for (const msg of messages) {
+    const kind = msg.kind || msg.role
+    if (kind === 'user') {
+      bubbles.push({ id: nextId(), role: 'user', content: msg.content, message_id: msg.id, created_at: msg.created_at })
+    } else if (kind === 'thinking') {
+      bubbles.push({ id: nextId(), role: 'thinking', content: msg.content, message_id: msg.id, created_at: msg.created_at })
+    } else if (kind === 'assistant') {
+      bubbles.push({ id: nextId(), role: 'assistant', content: msg.content, message_id: msg.id, created_at: msg.created_at })
+    } else if (kind === 'tool_call' || kind === 'tool_result') {
+      const toolArgs = typeof msg.tool_args === 'string'
+        ? msg.tool_args
+        : JSON.stringify(msg.tool_args || {})
+      if (kind === 'tool_call') {
+        bubbles.push({
+          id: nextId(), role: 'tool', content: '', message_id: msg.id,
+          tool_name: msg.tool_name, tool_args: toolArgs, tool_call_id: msg.tool_call_id,
+          created_at: msg.created_at,
+        })
+      } else {
+        const target = bubbles
+          .slice()
+          .reverse()
+          .find((bubble) => bubble.role === 'tool' && bubble.tool_call_id && bubble.tool_call_id === msg.tool_call_id)
+        if (target) {
+          target.tool_result = msg.content
+          if (!target.tool_name) target.tool_name = msg.tool_name
+        } else {
+          bubbles.push({
+            id: nextId(), role: 'tool', content: '', message_id: msg.id,
+            tool_name: msg.tool_name, tool_args: toolArgs, tool_result: msg.content,
+            tool_call_id: msg.tool_call_id,
+            created_at: msg.created_at,
+          })
+        }
+      }
+    }
+  }
+  return bubbles
+}
+
+function mergeHistoricalBubbles(older: ChatBubble[], current: ChatBubble[]): ChatBubble[] {
+  const merged: ChatBubble[] = []
+  const toolsByCallId = new Map<string, ChatBubble>()
+
+  for (const source of [...older, ...current]) {
+    const bubble = { ...source }
+    if (bubble.role === 'tool' && bubble.tool_call_id) {
+      const existing = toolsByCallId.get(bubble.tool_call_id)
+      if (existing) {
+        existing.tool_name ||= bubble.tool_name
+        existing.tool_args ||= bubble.tool_args
+        existing.tool_result ||= bubble.tool_result
+        continue
+      }
+      toolsByCallId.set(bubble.tool_call_id, bubble)
+    }
+    merged.push(bubble)
+  }
+  return merged
+}
+
 // 子 Agent 内部事件追踪
 let subThinkingId: number | null = null
 let subAssistantId: number | null = null
@@ -20,9 +93,14 @@ const subToolMap = new Map<string, number>()
 interface ChatState {
   bubbles: ChatBubble[]
   loading: boolean
+  loadingOlderMessages: boolean
+  hasMoreMessages: boolean
+  oldestMessageId: number | null
+  messageSessionId: string
   statusText: string
 
   loadMessages: (sessionId: string) => Promise<void>
+  loadOlderMessages: (sessionId: string) => Promise<boolean>
   sendMessage: (sessionId: string, text: string) => Promise<void>
   stopMessage: (sessionId: string) => Promise<void>
   handleSSEEvent: (event: SSEEvent) => void
@@ -33,55 +111,47 @@ interface ChatState {
 export const useChatStore = create<ChatState>((set, get) => ({
   bubbles: [],
   loading: false,
+  loadingOlderMessages: false,
+  hasMoreMessages: false,
+  oldestMessageId: null,
+  messageSessionId: '',
   statusText: '就绪',
 
   loadMessages: async (sessionId: string) => {
-    const { messages } = await api.loadMessages(sessionId)
-    const bubbles: ChatBubble[] = []
-    for (const msg of messages) {
-      const kind = msg.kind || msg.role
-      if (kind === 'user') {
-        bubbles.push({ id: nextId(), role: 'user', content: msg.content, message_id: msg.id })
-      } else if (kind === 'thinking') {
-        bubbles.push({ id: nextId(), role: 'thinking', content: msg.content })
-      } else if (kind === 'assistant') {
-        const last = bubbles[bubbles.length - 1]
-        if (last && last.role === 'thinking') {
-          last.role = 'assistant'
-          last.thinking_content = last.content
-          last.content = msg.content
-        } else {
-          bubbles.push({ id: nextId(), role: 'assistant', content: msg.content })
-        }
-      } else if (kind === 'tool_call' || kind === 'tool_result') {
-        const toolArgs = typeof msg.tool_args === 'string'
-          ? msg.tool_args
-          : JSON.stringify(msg.tool_args || {})
-        if (kind === 'tool_call') {
-          bubbles.push({
-            id: nextId(), role: 'tool', content: '',
-            tool_name: msg.tool_name, tool_args: toolArgs, tool_call_id: msg.tool_call_id,
-          })
-        } else {
-          // tool_result：按 tool_call_id 匹配对应的 tool 气泡
-          const target = bubbles
-            .slice()
-            .reverse()
-            .find((b) => b.role === 'tool' && b.tool_call_id && b.tool_call_id === msg.tool_call_id)
-          if (target) {
-            target.tool_result = msg.content
-            if (!target.tool_name) target.tool_name = msg.tool_name
-          } else {
-            bubbles.push({
-              id: nextId(), role: 'tool', content: '',
-              tool_name: msg.tool_name, tool_args: toolArgs, tool_result: msg.content,
-              tool_call_id: msg.tool_call_id,
-            })
-          }
-        }
-      }
+    const { messages, has_more } = await api.loadMessages(sessionId)
+    set({
+      bubbles: messagesToBubbles(messages),
+      loadingOlderMessages: false,
+      hasMoreMessages: has_more,
+      oldestMessageId: messages[0]?.id ?? null,
+      messageSessionId: sessionId,
+    })
+  },
+
+  loadOlderMessages: async (sessionId: string) => {
+    const state = get()
+    if (
+      state.loading
+      || state.loadingOlderMessages
+      || !state.hasMoreMessages
+      || state.oldestMessageId === null
+      || state.messageSessionId !== sessionId
+    ) return false
+
+    const beforeId = state.oldestMessageId
+    set({ loadingOlderMessages: true })
+    try {
+      const { messages, has_more } = await api.loadMessages(sessionId, beforeId)
+      if (get().messageSessionId !== sessionId) return false
+      set((current) => ({
+        bubbles: mergeHistoricalBubbles(messagesToBubbles(messages), current.bubbles),
+        hasMoreMessages: has_more,
+        oldestMessageId: messages[0]?.id ?? current.oldestMessageId,
+      }))
+      return messages.length > 0
+    } finally {
+      if (get().messageSessionId === sessionId) set({ loadingOlderMessages: false })
     }
-    set({ bubbles })
   },
 
   sendMessage: async (sessionId: string, text: string) => {
@@ -92,6 +162,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
     subAgentContainerId = null
 
     set({ loading: true, statusText: '思考中...' })
+    const currentTitle = useSessionStore.getState().sessions.find((session) => session.id === sessionId)?.title || ''
+    const shouldGenerateTitle = ['默认会话', '新会话', ''].includes(currentTitle.trim())
+    let titleRequested = false
 
     const controller = new AbortController()
     abortController = controller
@@ -125,6 +198,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
           try {
             const event = JSON.parse(trimmed.slice(6)) as SSEEvent
             get().handleSSEEvent(event)
+            if (event.type === 'user_message' && shouldGenerateTitle && !titleRequested) {
+              titleRequested = true
+              void api.generateSessionTitle(sessionId, text)
+                .then(({ title }) => {
+                  if (title) useSessionStore.getState().updateSessionTitle(sessionId, title)
+                })
+                .catch(() => { /* title generation must not affect chat */ })
+            }
           } catch { /* skip malformed */ }
         }
       }
@@ -138,8 +219,19 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   stopMessage: async (sessionId: string) => {
     if (abortController) { abortController.abort(); abortController = null }
+    currentThinkingId = null
+    currentAssistantId = null
+    subThinkingId = null
+    subAssistantId = null
+    subAgentContainerId = null
+    toolBubbleMap.clear()
+    subToolMap.clear()
+    set({
+      loading: false,
+      statusText: '已停止',
+      bubbles: get().bubbles.map(stopBubble),
+    })
     try { await api.cancelMessage(sessionId) } catch { /* ignore */ }
-    set({ loading: false, statusText: '已停止' })
   },
 
   handleSSEEvent: (event: SSEEvent) => {
@@ -232,7 +324,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const bubbles = get().bubbles
     switch (event.type) {
       case 'user_message': {
-        set({ bubbles: [...bubbles, { id: nextId(), role: 'user', content: event.text || '', message_id: event.message_id }] })
+        set({ bubbles: [...bubbles, { id: nextId(), role: 'user', content: event.text || '', message_id: event.message_id, created_at: Date.now() / 1000 }] })
         break
       }
       case 'thinking_start': {
@@ -257,16 +349,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       case 'text_start': {
         const id = nextId()
         currentAssistantId = id
-        const last = bubbles[bubbles.length - 1]
-        let newBubbles: ChatBubble[]
-        let thinkingContent: string | undefined
-        if (last && last.role === 'thinking' && !last.loading) {
-          thinkingContent = last.content
-          newBubbles = bubbles.slice(0, -1)
-        } else {
-          newBubbles = bubbles
-        }
-        set({ bubbles: [...newBubbles, { id, role: 'assistant', content: '', loading: true, thinking_content: thinkingContent }] })
+        set({ bubbles: [...bubbles, { id, role: 'assistant', content: '', loading: true, created_at: Date.now() / 1000 }] })
         break
       }
       case 'text_delta': {
@@ -311,7 +394,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         break
       }
       case 'compact_start': {
-        set({ statusText: '压缩记忆中...' })
+        set({ statusText: '上下文压缩中' })
         break
       }
       case 'compact_end': {
@@ -351,7 +434,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
     currentAssistantId = null
     toolBubbleMap.clear()
     subAgentContainerId = null
-    set({ bubbles: [], statusText: '就绪' })
+    set({
+      bubbles: [],
+      loadingOlderMessages: false,
+      hasMoreMessages: false,
+      oldestMessageId: null,
+      messageSessionId: '',
+      statusText: '就绪',
+    })
   },
 
   setStatusText: (text: string) => set({ statusText: text }),

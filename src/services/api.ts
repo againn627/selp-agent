@@ -1,4 +1,4 @@
-import type { Session, ModelConfig, ProjectConfig, AppConfig, Skill, AppStatus, Message } from '@/types'
+import type { Session, ModelConfig, ProjectConfig, AppConfig, Skill, AppStatus, Message, MemoryOverview, MemoryScope, RuntimeComponentId, RuntimeStatus } from '@/types'
 
 let backendUrl = 'http://127.0.0.1:6790'
 
@@ -60,6 +60,9 @@ export function createSession(title = '新会话'): Promise<{ id: string; title:
 export function patchSession(id: string, title: string): Promise<{ status: string }> {
   return patch(`/api/sessions/${id}`, { title })
 }
+export function generateSessionTitle(id: string, text: string): Promise<{ updated: boolean; title: string }> {
+  return post(`/api/sessions/${id}/title/generate`, { text })
+}
 export function deleteSession(id: string): Promise<{ status: string; current_session_id: string; sessions: Session[] }> {
   return del(`/api/sessions/${id}`)
 }
@@ -68,8 +71,15 @@ export function switchSession(id: string): Promise<{ status: string; session_id:
 }
 
 // ─── 消息 ─────────────────────────────────────
-export function loadMessages(sessionId: string): Promise<{ session_id: string; messages: Message[] }> {
-  return get(`/api/sessions/${sessionId}/messages`)
+export interface MessagePage {
+  session_id: string
+  messages: Message[]
+  has_more: boolean
+}
+
+export function loadMessages(sessionId: string, beforeId?: number): Promise<MessagePage> {
+  const query = beforeId === undefined ? '' : `?before_id=${encodeURIComponent(beforeId)}`
+  return get(`/api/sessions/${sessionId}/messages${query}`)
 }
 export function cancelMessage(sessionId: string): Promise<{ status: string }> {
   return post(`/api/sessions/${sessionId}/cancel`)
@@ -93,7 +103,7 @@ export function switchModel(modelId: string): Promise<{ status: string }> {
 export function listProjects(): Promise<{ projects: ProjectConfig[]; current: string }> {
   return get('/api/projects')
 }
-export function saveProject(config: { hash_id?: string; path: string; prompt: string }): Promise<{ hash_id: string; status: string }> {
+export function saveProject(config: { hash_id?: string; path: string; auxiliary_paths: string[] }): Promise<{ hash_id: string; status: string }> {
   return put('/api/projects', config)
 }
 export function deleteProject(hashId: string): Promise<{ status: string }> {
@@ -111,6 +121,14 @@ export function saveConfig(config: Partial<AppConfig>): Promise<{ status: string
   return put('/api/config', config)
 }
 
+// ─── 记忆 ─────────────────────────────────────
+export function getMemories(): Promise<MemoryOverview> {
+  return get('/api/memories')
+}
+export function saveMemory(scope: MemoryScope, content: string): Promise<{ status: string; memory: MemoryOverview[MemoryScope] }> {
+  return put(`/api/memories/${scope}`, { content })
+}
+
 // ─── Skill ────────────────────────────────────
 export function listSkills(): Promise<{ skills: Skill[] }> {
   return get('/api/skills')
@@ -118,6 +136,17 @@ export function listSkills(): Promise<{ skills: Skill[] }> {
 export function getSkill(name: string): Promise<Skill> {
   return get(`/api/skills/${name}`)
 }
+export function setSkillEnabled(name: string, enabled: boolean): Promise<{ status: string; enabled: boolean }> {
+  return put(`/api/skills/${name}/enabled`, { enabled })
+}
 export function deleteSkill(name: string): Promise<{ status: string }> {
   return del(`/api/skills/${name}`)
+}
+
+// ─── 运行环境 ────────────────────────────────
+export function getRuntimeStatus(): Promise<RuntimeStatus> {
+  return get('/api/runtime')
+}
+export function installRuntime(component: RuntimeComponentId, force: boolean): Promise<RuntimeStatus & { accepted: boolean }> {
+  return post('/api/runtime/install', { component, force })
 }

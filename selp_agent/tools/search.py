@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 from .base import ToolDef, ToolRegistry
+from ..config import resolve_project_path
 
 # ripgrep 二进制路径（项目自带，无需用户安装）
 _VENDOR_DIR = Path(__file__).parent.parent / "vendor"
@@ -45,7 +46,10 @@ def _rg_bin() -> str:
 
 def _glob_files(pattern: str, path: str = ".") -> str:
     """通过 ripgrep --files + --glob 快速查找文件。"""
-    p = Path(path).expanduser().resolve()
+    try:
+        p = resolve_project_path(path)
+    except ValueError as exc:
+        return str(exc)
     if _is_restricted_path(p):
         return f"不允许搜索 selp-agent 项目目录: {p}"
     if not p.is_dir():
@@ -85,7 +89,10 @@ def _grep_files(
     head_limit: int = 50,
 ) -> str:
     """通过 ripgrep 按文件内容搜索。"""
-    p = Path(path).expanduser().resolve()
+    try:
+        p = resolve_project_path(path)
+    except ValueError as exc:
+        return str(exc)
     if _is_restricted_path(p):
         return f"不允许搜索 selp-agent 项目目录: {p}"
     if not p.exists():

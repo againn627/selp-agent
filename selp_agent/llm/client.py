@@ -15,7 +15,7 @@ class LLMClient:
         base_url: str,
         model: str,
         temperature: float = 0.7,
-        max_tokens: int = 8192,
+        max_tokens: int = 20481,
     ):
         self.model = model
         self.temperature = temperature

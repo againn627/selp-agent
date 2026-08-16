@@ -13,7 +13,7 @@
 .sidebar--collapsed { width: 0; border-right: none; }
 
 .sidebar__header {
-  padding: 8px 10px;
+  padding: 8px 6px 5px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -23,7 +23,8 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 10px;
+  height: 36px;
+  padding: 0 12px;
   border-radius: var(--radius-sm);
   background: var(--bg-surface0);
   font-size: var(--font-sm);
@@ -37,14 +38,16 @@
 .sidebar__list {
   flex: 1;
   overflow-y: auto;
-  padding: 0 6px;
+  padding: 3px 6px;
 }
 
 .sidebar__item {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 10px;
+  height: 34px;
+  margin-bottom: 3px;
+  padding: 0 12px;
   border-radius: var(--radius-sm);
   cursor: pointer;
   transition: background var(--transition);
@@ -59,19 +62,19 @@
 }
 
 .sidebar__item-title {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--font-sm);
   color: var(--text);
   line-height: 1.3;
 }
 
-.sidebar__item-time {
-  font-size: var(--font-xs);
-  color: var(--text-dim);
-  margin-top: 2px;
-}
-
 .sidebar__item-delete {
-  width: 20px; height: 20px;
+  width: 18px; height: 18px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -95,7 +98,8 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
+  height: 40px;
+  padding: 0 12px;
   border-radius: var(--radius-sm);
   font-size: var(--font-sm);
   color: var(--text-sub);
@@ -104,4 +108,8 @@
   text-align: left;
 }
 .sidebar__project-btn:hover { background: var(--bg-hover); color: var(--text); }
-.sidebar__project-icon { font-size: 13px; }
+.sidebar__project-icon {
+  flex-shrink: 0;
+  color: var(--text-dim);
+}
+.sidebar__project-btn:hover .sidebar__project-icon { color: var(--blue); }

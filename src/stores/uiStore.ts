@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { ModelConfig } from '@/types'
 
-export type SettingsTab = 'models' | 'projects' | 'skills'
+export type SettingsTab = 'models' | 'projects' | 'memory' | 'skills' | 'runtime'
 
 interface ConfirmConfig {
   message: string

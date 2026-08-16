@@ -3,10 +3,7 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
-import subprocess
-import sys
 import threading
 from pathlib import Path
 from typing import Any, Callable
@@ -32,66 +29,9 @@ SKILL_MAX_TOKENS = 2000
 # 幂等工具：同参数重复调用时只保留最后一次结果
 DEDUP_TOOLS = {
     "read_file",
-    "read_skill_readme",
+    "read_skill",
     "list_files",
 }
-
-
-class AsyncCompactThread(threading.Thread):
-    """后台异步压缩线程：调用 LLM 生成摘要，不阻塞主请求。"""
-
-    def __init__(
-        self,
-        session_id: str,
-        messages: list[dict[str, Any]],
-        manager: "MemoryManager",
-        llm: Any,
-        on_finished: Callable[[str, bool], None] | None = None,
-    ):
-        super().__init__(daemon=True)
-        self.session_id = session_id
-        self.messages = messages
-        self.manager = manager
-        self.llm = llm
-        self._on_finished = on_finished
-
-    def run(self) -> None:
-        success = False
-        try:
-            if getattr(self.manager, "_closed", False):
-                return
-            old_summary_row = self.manager.store.summaries.get_latest_summary(self.session_id)
-            existing_summary = old_summary_row["summary_text"] if old_summary_row else ""
-            summary_text = self.manager._summarize_messages(
-                self.messages, llm=self.llm, existing_summary=existing_summary
-            )
-            source_until_message_id = self.messages[-1]["id"]
-            if (
-                getattr(self.manager, "_closed", False)
-                or self.session_id not in self.manager._compressing_sessions
-            ):
-                return
-            self.manager.store.summaries.replace_summary(
-                session_id=self.session_id,
-                summary_text=summary_text,
-                open_tasks=None,
-                source_until_message_id=source_until_message_id,
-            )
-            self.manager.logger.info(
-                "异步压缩完成: session_id=%s compacted_messages=%s source_until=%s",
-                self.session_id,
-                len(self.messages),
-                source_until_message_id,
-            )
-            success = True
-        except Exception:
-            self.manager.logger.exception("异步压缩失败")
-        finally:
-            if self._on_finished:
-                try:
-                    self._on_finished(self.session_id, success)
-                except Exception:
-                    self.manager.logger.exception("异步压缩回调异常")
 
 
 class MemoryManager:
@@ -106,16 +46,10 @@ class MemoryManager:
         self.logger = get_logger("selp_agent.memory.manager")
         self.tool_registry = None
         self.current_session_id: str | None = None
-        # 正在异步压缩中的 session 集合，防止并发压缩
-        self._compressing_sessions: set[str] = set()
-        # 保存活跃异步压缩线程的引用，防止被 GC 提前回收
-        self._active_compact_threads: list[AsyncCompactThread] = []
-        self._threads_lock = threading.Lock()
-        # 压缩回调：供上层（SSE / UI）订阅
+        # 压缩回调：供上层（SSE / UI）订阅。压缩在当前请求中同步执行。
+        self._compact_lock = threading.Lock()
         self.on_compact_start: Callable[[], None] | None = None
         self.on_compact_end: Callable[[], None] | None = None
-        # 关闭标记，用于阻止后台线程继续使用已关闭的数据库
-        self._closed = False
 
     def create_session(self, title: str = "默认会话") -> str:
         return self.store.sessions.create_session(title=title)
@@ -233,16 +167,13 @@ class MemoryManager:
         )
         return message_id
 
-    def _trigger_async_compact(
+    def _compact_sync(
         self,
         session_id: str,
         all_messages: list[dict[str, Any]],
         llm: Any,
-    ) -> None:
-        """触发异步压缩任务，不阻塞当前请求。"""
-        if session_id in self._compressing_sessions:
-            return
-
+    ) -> bool:
+        """同步压缩历史，完成后才允许当前请求继续。"""
         keep_target = KEEP_TOKENS
         kept_tokens = 0
         split_idx = 0
@@ -259,67 +190,64 @@ class MemoryManager:
         # 至少保留最近 2 条消息作为兜底
         min_keep = 2
         if len(candidates) >= len(all_messages) - min_keep:
-            return
+            return False
 
         # 确保截取的是完整对话轮次
         while candidates and candidates[-1]["role"] == "user":
             candidates = candidates[:-1]
         if not candidates:
-            return
+            return False
 
-        self._compressing_sessions.add(session_id)
-        self.logger.info(
-            "启动异步压缩: session_id=%s candidate_messages=%s",
-            session_id,
-            len(candidates),
-        )
-        if self.on_compact_start:
+        with self._compact_lock:
+            self.logger.info(
+                "启动同步压缩: session_id=%s candidate_messages=%s",
+                session_id,
+                len(candidates),
+            )
+            if self.on_compact_start:
+                try:
+                    self.on_compact_start()
+                except Exception:
+                    self.logger.exception("on_compact_start 回调异常")
             try:
-                self.on_compact_start()
-            except Exception:
-                self.logger.exception("on_compact_start 回调异常")
+                old_summary_row = self.store.summaries.get_latest_summary(session_id)
+                existing_summary = old_summary_row["summary_text"] if old_summary_row else ""
+                summary_text = self._summarize_messages(
+                    candidates, llm=llm, existing_summary=existing_summary
+                )
+                source_until_message_id = candidates[-1]["id"]
+                self.store.summaries.replace_summary(
+                    session_id=session_id,
+                    summary_text=summary_text,
+                    open_tasks=None,
+                    source_until_message_id=source_until_message_id,
+                )
+                self.logger.info(
+                    "同步压缩完成: session_id=%s compacted_messages=%s source_until=%s",
+                    session_id,
+                    len(candidates),
+                    source_until_message_id,
+                )
+                return True
+            except Exception as exc:
+                self.logger.exception("同步压缩失败")
+                raise RuntimeError("上下文压缩失败，请稍后重试") from exc
+            finally:
+                if self.on_compact_end:
+                    try:
+                        self.on_compact_end()
+                    except Exception:
+                        self.logger.exception("on_compact_end 回调异常")
 
-        def on_done(sid: str, ok: bool) -> None:
-            self._on_compact_finished(sid, ok)
-
-        thread = AsyncCompactThread(
-            session_id=session_id,
-            messages=candidates,
-            manager=self,
-            llm=llm,
-            on_finished=on_done,
-        )
-        with self._threads_lock:
-            self._active_compact_threads.append(thread)
-        thread.start()
-
-    def _on_compact_finished(self, session_id: str, success: bool) -> None:
-        """异步压缩完成后的回调。"""
-        self._compressing_sessions.discard(session_id)
-        with self._threads_lock:
-            for t in self._active_compact_threads[:]:
-                if t.session_id == session_id:
-                    self._active_compact_threads.remove(t)
-                    break
-        if success:
-            self.logger.info("异步压缩成功: session_id=%s", session_id)
-        else:
-            self.logger.warning("异步压缩失败: session_id=%s", session_id)
-        if self.on_compact_end:
-            try:
-                self.on_compact_end()
-            except Exception:
-                self.logger.exception("on_compact_end 回调异常")
-
-    def check_and_compact_async(
+    def check_and_compact_sync(
         self,
         session_id: str,
         llm: Any,
         recent_dialogue: list[dict[str, Any]] | None = None,
-    ) -> None:
-        """检查 session 上下文大小，超过阈值则触发异步压缩。"""
-        if not llm or session_id in self._compressing_sessions:
-            return
+    ) -> bool:
+        """检查上下文大小，超过阈值时同步压缩并返回是否已压缩。"""
+        if not llm:
+            return False
 
         if recent_dialogue is None:
             latest_summary = self.store.summaries.get_latest_summary(session_id)
@@ -333,13 +261,16 @@ class MemoryManager:
 
         total_tokens = sum(self._estimate_message_tokens(m) for m in recent_dialogue)
         if total_tokens > COMPACT_THRESHOLD:
-            self._trigger_async_compact(session_id, recent_dialogue, llm)
+            compacted = self._compact_sync(session_id, recent_dialogue, llm)
             self.logger.info(
-                "触发异步压缩: session_id=%s total_tokens=%s threshold=%s",
+                "触发同步压缩: session_id=%s total_tokens=%s threshold=%s compacted=%s",
                 session_id,
                 total_tokens,
                 COMPACT_THRESHOLD,
+                compacted,
             )
+            return compacted
+        return False
 
     def build_prompt_messages(
         self,
@@ -362,15 +293,23 @@ class MemoryManager:
         # Layer 2: 清除非最近轮次的 compactable 工具结果内容
         recent_dialogue = self._clear_old_tool_results(recent_dialogue)
 
-        # 检查是否需要触发异步压缩
-        self.check_and_compact_async(session_id, llm, recent_dialogue=recent_dialogue)
+        # 检查并同步压缩；压缩完成后重新加载摘要和剩余对话再发给模型。
+        if self.check_and_compact_sync(session_id, llm, recent_dialogue=recent_dialogue):
+            latest_summary = self.store.summaries.get_latest_summary(session_id)
+            after_message_id = latest_summary["source_until_message_id"] if latest_summary else 0
+            combined_summary_text = latest_summary["summary_text"] if latest_summary else ""
+            recent_dialogue = self.store.sessions.get_messages_since(
+                session_id=session_id,
+                after_message_id=after_message_id,
+            )
+            recent_dialogue = self._clear_old_tool_results(recent_dialogue)
 
         # 读取文件化长期记忆
         global_memory = self.file_store.read("global")
         project_memory = self.file_store.read("project")
 
-        # 全量注入 skill，按 token 长度降级
-        skills = self.skill_store.list_all()
+        # 注入已启用的 Skill，按 token 长度降级
+        skills = self.skill_store.list_enabled()
         skill_text = "\n".join(f"- {s['name']}：{s['description']}" for s in skills)
         estimated_tokens = len(_tiktoken_enc.encode(skill_text))
         if estimated_tokens > SKILL_MAX_TOKENS:
@@ -450,63 +389,19 @@ class MemoryManager:
         return result
 
     def close(self) -> None:
-        self._closed = True
         self.store.close()
 
     def set_tool_registry(self, tool_registry) -> None:
         self.tool_registry = tool_registry
 
-    def run_skill_script(
-        self,
-        skill_name: str,
-        script_name: str,
-        args: dict[str, Any] | None = None,
-    ) -> str:
-        script_path = self.skill_store.get_script_path(skill_name, script_name)
-        if not script_path:
-            return f"脚本不存在或路径不合法: {skill_name}/{script_name}"
-
-        env = os.environ.copy()
-        env["SELP_SCRIPT_ARGS"] = json.dumps(args or {}, ensure_ascii=False)
-        env["PYTHONIOENCODING"] = "utf-8"
-
-        self.logger.info(
-            "执行 skill 脚本: skill=%s script=%s args=%s",
-            skill_name,
-            script_name,
-            json.dumps(args or {}, ensure_ascii=False),
-        )
-        try:
-            result = subprocess.run(
-                [sys.executable, str(script_path)],
-                capture_output=True,
-                timeout=60,
-                cwd=str(script_path.parent),
-                env=env,
-            )
-        except subprocess.TimeoutExpired:
-            return f"脚本执行超时 (60s): {script_name}"
-        except Exception as exc:
-            self.logger.exception("执行 skill 脚本异常")
-            return f"脚本执行失败: {exc}"
-
-        output = f"[exit_code={result.returncode}]"
-        stdout = result.stdout.decode("utf-8", errors="replace").strip()
-        if stdout:
-            output += f"\n{stdout}"
-        stderr = result.stderr.decode("utf-8", errors="replace").strip()
-        if stderr:
-            output += f"\n[stderr]\n{stderr}"
-        return output
-
     def list_sessions(self, limit: int = 10) -> list[dict[str, Any]]:
         return self.store.sessions.list_sessions(limit=limit)
 
-    def list_skills(self) -> list[dict[str, str]]:
+    def list_skills(self) -> list[dict[str, Any]]:
         return self.skill_store.list_all()
 
-    def get_skill_info(self, name: str) -> dict[str, Any] | None:
-        return self.skill_store.get_by_name(name)
+    def set_skill_enabled(self, name: str, enabled: bool) -> bool:
+        return self.skill_store.set_enabled(name, enabled)
 
     def delete_skill(self, name: str) -> bool:
         return self.skill_store.delete(name)
@@ -595,5 +490,3 @@ class MemoryManager:
         )
         self.logger.info("LLM 生成会话摘要: length=%s", len(summary))
         return f"以下是当前会话较早阶段的压缩摘要，请后续基于该摘要继续对话：\n{summary.strip()}"
-
-

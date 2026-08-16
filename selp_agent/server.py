@@ -13,11 +13,13 @@ import uvicorn
 from .agent.context import build_system_prompt
 from .config import (
     COMMON_PROJECT_DIR,
+    USER_DATA_DIR,
     delete_project,
     get_active_model,
     get_current_project_hash,
     get_models,
     get_project_dir,
+    get_project_roots,
     get_work_dir_str,
     list_projects,
     load_config_dict,
@@ -89,10 +91,6 @@ class BackendApp:
             self.session_id = self.memory.create_session("默认会话")
         self.memory.current_session_id = self.session_id
 
-        # 启动时异步压缩检查
-        if self.llm:
-            self.memory.check_and_compact_async(self.session_id, self.llm)
-
     def _init_memory(self, hash_id: str) -> None:
         """按项目 hash 初始化 MemoryManager（含 tool 注册）。"""
         if hash_id:
@@ -118,7 +116,7 @@ class BackendApp:
             base_url=model_cfg.get("base_url", ""),
             model=model_cfg.get("model", ""),
             temperature=model_cfg.get("temperature", 0.7),
-            max_tokens=model_cfg.get("max_tokens", 8192),
+            max_tokens=model_cfg.get("max_tokens", 20481),
         )
         self.model_name = model_cfg.get("model", "未知模型")
         self.logger.info("LLM 已初始化: model=%s", self.model_name)
@@ -161,25 +159,13 @@ class BackendApp:
 
     def build_system_prompt(self) -> str:
         hash_id = get_current_project_hash()
-        project_prompt = ""
         if hash_id:
             work_dir = get_work_dir_str()
-            project_prompt = load_project_config(hash_id).get("prompt", "")
+            auxiliary_dirs = [str(path) for path in get_project_roots(hash_id)[1:]]
         else:
             work_dir = ""
-        return build_system_prompt(work_dir, project_prompt)
-
-    # ------------------------------------------------------------------
-    # 会话标题
-    # ------------------------------------------------------------------
-
-    def maybe_update_session_title(self, session_id: str, first_text: str) -> None:
-        sessions = {s["id"]: s["title"] for s in self.memory.list_sessions(limit=10)}
-        title = sessions.get(session_id, "")
-        if title in ("默认会话", "新会话", ""):
-            new_title = first_text.strip().replace("\n", " ")[:12]
-            if new_title:
-                self.memory.update_session_title(session_id, new_title)
+            auxiliary_dirs = []
+        return build_system_prompt(work_dir, auxiliary_dirs)
 
     # ------------------------------------------------------------------
     # 项目档案辅助
@@ -205,6 +191,7 @@ class BackendApp:
 # BackendApp 单例存放在独立的 _backend_ref 模块中，由 api/* 从中读取，
 # 从而彻底打破 server ↔ api 循环导入。
 from ._backend_ref import set_backend  # noqa: E402
+from .runtime_manager import shared_runtime  # noqa: E402
 
 
 @asynccontextmanager
@@ -213,6 +200,7 @@ async def lifespan(app: FastAPI):
     b = BackendApp()
     b.init()
     set_backend(b)
+    shared_runtime.start_background_install()
     get_logger("selp_agent.server").info("后端服务启动完成")
     yield
     set_backend(None)
@@ -232,7 +220,7 @@ app.add_middleware(
 
 @app.get("/api/health")
 def health() -> dict[str, str]:
-    return {"status": "ok"}
+    return {"status": "ok", "user_data_dir": str(USER_DATA_DIR.resolve())}
 
 
 @app.get("/api/status")
@@ -251,9 +239,11 @@ def status() -> dict[str, Any]:
 
 from .api import (  # noqa: E402
     chat,
+    memories,
     messages,
     models,
     projects,
+    runtime,
     sessions,
     settings,
     skills,
@@ -262,8 +252,10 @@ from .api import (  # noqa: E402
 app.include_router(sessions.router)
 app.include_router(messages.router)
 app.include_router(chat.router)
+app.include_router(memories.router)
 app.include_router(models.router)
 app.include_router(projects.router)
+app.include_router(runtime.router)
 app.include_router(settings.router)
 app.include_router(skills.router)
 

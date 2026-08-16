@@ -2,89 +2,90 @@ import { useState } from 'react'
 import { marked } from 'marked'
 import type { ChatBubble as ChatBubbleType } from '@/types'
 
-marked.setOptions({ breaks: true, gfm: true, async: false })
+marked.setOptions({ breaks: false, gfm: true, async: false })
 
 const PLAN_TOOL_NAMES = ['plan']
 
 interface Props {
   bubble: ChatBubbleType
+  showMeta?: boolean
 }
 
-export default function ChatBubble({ bubble }: Props) {
-  const [expanded, setExpanded] = useState(false)
+function formatMessageTime(timestamp?: number): string {
+  const date = timestamp ? new Date(timestamp * 1000) : new Date()
+  return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+}
 
+function MessageMeta({ content, timestamp }: { content: string; timestamp?: number }) {
+  const [copied, setCopied] = useState(false)
+
+  const handleCopy = async () => {
+    await navigator.clipboard.writeText(content)
+    setCopied(true)
+    window.setTimeout(() => setCopied(false), 1600)
+  }
+
+  return (
+    <div className="message-meta">
+      <time>{formatMessageTime(timestamp)}</time>
+      <button className="message-meta__copy" onClick={handleCopy} title="复制内容" aria-label="复制内容">
+        <span className="message-meta__copy-icon" aria-hidden="true" />
+        <span>{copied ? '已复制' : '复制'}</span>
+      </button>
+    </div>
+  )
+}
+
+export default function ChatBubble({ bubble, showMeta = true }: Props) {
   if (bubble.role === 'user') {
     return (
       <div className="bubble bubble--user">
-        <div className="bubble__text">{bubble.content}</div>
+        <div className="bubble__surface">
+          <div className="bubble__text">{bubble.content}</div>
+        </div>
+        {showMeta && <MessageMeta content={bubble.content} timestamp={bubble.created_at} />}
       </div>
     )
   }
 
   if (bubble.role === 'assistant') {
+    const content = bubble.content || (bubble.loading ? '正在生成...' : '')
     return (
       <div className="bubble bubble--assistant">
-        <div className="bubble__role">助手</div>
-        {bubble.thinking_content && <ThinkingCard content={bubble.thinking_content} />}
         <div
-          className="bubble__text"
-          dangerouslySetInnerHTML={{ __html: marked.parse(bubble.content || (bubble.loading ? '...' : ''), { async: false }) as string }}
+          className="bubble__text markdown-body"
+          dangerouslySetInnerHTML={{ __html: marked.parse(content, { async: false }) as string }}
         />
+        {showMeta && !bubble.loading && <MessageMeta content={bubble.content} timestamp={bubble.created_at} />}
       </div>
     )
   }
 
-  if (bubble.role === 'thinking') {
-    return (
-      <div className="bubble bubble--thinking">
-        <ThinkingCard content={bubble.content} loading={bubble.loading} />
-      </div>
-    )
-  }
-
-  // Plan 工具 → PlanCard
-  if (bubble.role === 'tool' && bubble.tool_name && PLAN_TOOL_NAMES.includes(bubble.tool_name)) {
-    return <PlanCard bubble={bubble} />
-  }
-
-  if (bubble.role === 'tool') {
-    return <ToolCard bubble={bubble} />
-  }
-
-  // Sub Agent 容器
-  if (bubble.role === 'sub_agent') {
-    return <SubAgentCard bubble={bubble} />
-  }
-
+  if (bubble.role === 'thinking') return <ThinkingCard content={bubble.content} loading={bubble.loading} />
+  if (bubble.role === 'tool' && bubble.tool_name && PLAN_TOOL_NAMES.includes(bubble.tool_name)) return <PlanCard bubble={bubble} />
+  if (bubble.role === 'tool') return <ToolCard bubble={bubble} />
+  if (bubble.role === 'sub_agent') return <SubAgentCard bubble={bubble} />
   return null
 }
 
-// ─── ThinkingCard ──────────────────────────────
+function DisclosureIcon({ expanded }: { expanded: boolean }) {
+  return <span className={`disclosure-icon ${expanded ? 'disclosure-icon--open' : ''}`} aria-hidden="true" />
+}
+
 function ThinkingCard({ content, loading }: { content: string; loading?: boolean }) {
   const [expanded, setExpanded] = useState(false)
   return (
-    <div className="thinking-card">
-      <div className="thinking-card__header" onClick={() => setExpanded(!expanded)}>
-        <span className={`thinking-card__arrow ${expanded ? 'thinking-card__arrow--open' : ''}`}>▶</span>
-        {loading ? (
-          <>
-            <span className="thinking-card__spinner">◐</span>
-            <span>思考中...</span>
-          </>
-        ) : (
-          <span>思考完成</span>
-        )}
-      </div>
-      {expanded && content && (
-        <div className="thinking-card__body">{content}</div>
-      )}
+    <div className="process-item">
+      <button className="process-item__header" onClick={() => setExpanded(!expanded)}>
+        <DisclosureIcon expanded={expanded} />
+        <span>{loading ? '正在思考' : '思考完成'}</span>
+      </button>
+      {expanded && content && <div className="process-item__body">{content}</div>}
     </div>
   )
 }
 
-// ─── PlanCard ──────────────────────────────────
 function PlanCard({ bubble }: { bubble: ChatBubbleType }) {
-  const [expanded, setExpanded] = useState(true)
   let action = ''
   let planName = ''
   let steps: Array<{ id?: string; name?: string; status?: string }> = []
@@ -94,140 +95,128 @@ function PlanCard({ bubble }: { bubble: ChatBubbleType }) {
     action = args.action || ''
     planName = args.plan_name || ''
     if (args.steps) steps = args.steps
-  } catch { /* ignore */ }
+  } catch { /* ignore malformed tool arguments */ }
 
-  const actionLabels: Record<string, string> = {
-    create: '创建计划',
-    update: '更新步骤',
-    finish: '完成计划',
-    stop: '停止计划',
+  const result = bubble.tool_result || ''
+  if (!planName) {
+    const nameMatch = result.match(/计划(?:已创建|已更新|已完成|已停止):\s*([^\n]+)/)
+    if (nameMatch) planName = nameMatch[1].trim()
   }
-  const actionColors: Record<string, string> = {
-    create: 'var(--green)',
-    update: 'var(--peach)',
-    finish: 'var(--mauve)',
-    stop: 'var(--red)',
+
+  const [expanded, setExpanded] = useState(steps.length > 0)
+  const completedCount = steps.filter((step) => step.status === 'completed').length
+  const isError = result.startsWith('错误：') || result.startsWith('工具执行错误')
+  const state = isError
+    ? 'error'
+    : action === 'finish'
+      ? 'completed'
+      : action === 'stop'
+        ? 'stopped'
+        : 'active'
+  const stateLabels = {
+    active: bubble.loading ? '正在创建' : '执行中',
+    completed: '已完成',
+    stopped: '已停止',
+    error: '创建失败',
   }
+  const fallbackTitles: Record<string, string> = {
+    create: '新执行计划',
+    update: '执行计划已更新',
+    finish: '执行计划',
+    stop: '执行计划',
+  }
+  const progress = steps.length > 0 ? Math.round((completedCount / steps.length) * 100) : 0
+  const canExpand = steps.length > 0 || isError
 
   return (
-    <div className="bubble bubble--tool">
-      <div className="plan-card">
-        <div className="plan-card__header" onClick={() => setExpanded(!expanded)}>
-          <span className={`thinking-card__arrow ${expanded ? 'thinking-card__arrow--open' : ''}`}>▶</span>
-          <span className="plan-card__icon">📋</span>
-          <span className="plan-card__action" style={{ color: actionColors[action] || 'var(--text)' }}>
-            {actionLabels[action] || action}
-          </span>
-          {planName && <span className="plan-card__name">{planName}</span>}
-          {bubble.loading && <span className="tool-card__loading" />}
+    <section className={`plan-card plan-card--${state}`}>
+      <button
+        className="plan-card__header"
+        onClick={() => canExpand && setExpanded(!expanded)}
+        aria-expanded={canExpand ? expanded : undefined}
+      >
+        <span className="plan-card__icon" aria-hidden="true" />
+        <span className="plan-card__heading">
+          <span className="plan-card__eyebrow">执行计划</span>
+          <span className="plan-card__title">{planName || fallbackTitles[action] || '执行计划'}</span>
+        </span>
+        <span className={`plan-card__state plan-card__state--${state}`}>{stateLabels[state]}</span>
+        {steps.length > 0 && (
+          <span className="plan-card__count">{completedCount}/{steps.length}</span>
+        )}
+        {canExpand && <DisclosureIcon expanded={expanded} />}
+      </button>
+
+      {steps.length > 0 && (
+        <div className="plan-card__progress" aria-hidden="true">
+          <span style={{ width: `${progress}%` }} />
         </div>
-        {expanded && steps.length > 0 && (
-          <div className="plan-card__body">
-            <StepList steps={steps} />
-          </div>
-        )}
-        {expanded && bubble.tool_result && (
-          <div className="plan-card__result">{bubble.tool_result.slice(0, 500)}</div>
-        )}
-      </div>
-    </div>
+      )}
+
+      {expanded && canExpand && (
+        <div className="plan-card__body">
+          {steps.length > 0 && <StepList steps={steps} />}
+          {isError && <div className="plan-card__error">{result}</div>}
+        </div>
+      )}
+    </section>
   )
 }
 
 function StepList({ steps }: { steps: Array<{ id?: string; name?: string; status?: string }> }) {
-  const icons: Record<string, string> = { pending: '○', in_progress: '▶', completed: '✓' }
   return (
     <ul className="plan-steps">
-      {steps.map((s, i) => (
-        <li key={s.id || i} className={`plan-step plan-step--${s.status || 'pending'}`}>
-          <span className="plan-step__icon">{icons[s.status || 'pending']}</span>
-          <span className="plan-step__name">{s.name}</span>
-          {s.id && <code className="plan-step__id">{s.id}</code>}
+      {steps.map((step, index) => (
+        <li key={step.id || index} className={`plan-step plan-step--${step.status || 'pending'}`}>
+          <span className="plan-step__icon" aria-hidden="true" />
+          <span className="plan-step__name">{step.name}</span>
+          {step.status === 'in_progress' && <span className="plan-step__label">进行中</span>}
         </li>
       ))}
     </ul>
   )
 }
 
-// ─── ToolCard（原有工具卡片，抽离为组件） ─────────
 function ToolCard({ bubble }: { bubble: ChatBubbleType }) {
   const [expanded, setExpanded] = useState(false)
   const argsPreview = bubble.tool_args
-    ? bubble.tool_args.length > 80
-      ? bubble.tool_args.slice(0, 80) + '...'
-      : bubble.tool_args
+    ? bubble.tool_args.length > 96 ? `${bubble.tool_args.slice(0, 96)}...` : bubble.tool_args
     : ''
+
   return (
-    <div className="bubble bubble--tool">
-      <div className="tool-card">
-        <div className="tool-card__header" onClick={() => setExpanded(!expanded)}>
-          <span className={`thinking-card__arrow ${expanded ? 'thinking-card__arrow--open' : ''}`}>▶</span>
-          <span className="tool-card__icon">🔧</span>
-          <span className="tool-card__name">{bubble.tool_name || '工具'}</span>
-          <span className="tool-card__args">{argsPreview}</span>
-          {bubble.loading && <span className="tool-card__loading" />}
+    <div className="process-item">
+      <button className="process-item__header" onClick={() => setExpanded(!expanded)}>
+        <DisclosureIcon expanded={expanded} />
+        <span className="process-item__name">{bubble.tool_name || '工具调用'}</span>
+        <code className="process-item__preview">{argsPreview}</code>
+      </button>
+      {expanded && (bubble.tool_args || bubble.tool_result) && (
+        <div className="process-item__body process-item__body--tool">
+          {bubble.tool_args && <><span className="process-item__label">参数</span><pre>{bubble.tool_args}</pre></>}
+          {bubble.tool_result && <><span className="process-item__label">结果</span><pre>{bubble.tool_result.slice(0, 3000)}{bubble.tool_result.length > 3000 ? '\n...(已截断)' : ''}</pre></>}
         </div>
-        {expanded && (bubble.tool_args || bubble.tool_result) && (
-          <div className="tool-card__body">
-            {bubble.tool_args && (
-              <>
-                <div style={{ color: 'var(--text-dim)', fontSize: 'var(--font-xs)' }}>参数:</div>
-                <div style={{ marginBottom: '6px' }}>{bubble.tool_args}</div>
-              </>
-            )}
-            {bubble.tool_args && bubble.tool_result && <div className="tool-card__divider" />}
-            {bubble.tool_result && (
-              <>
-                <div style={{ color: 'var(--text-dim)', fontSize: 'var(--font-xs)' }}>结果:</div>
-                <div>{bubble.tool_result.slice(0, 2000)}{bubble.tool_result.length > 2000 ? '\n...(截断)' : ''}</div>
-              </>
-            )}
-          </div>
-        )}
-      </div>
+      )}
     </div>
   )
 }
 
-// ─── SubAgentCard ──────────────────────────────
 function SubAgentCard({ bubble }: { bubble: ChatBubbleType }) {
-  const [collapsed, setCollapsed] = useState(false)
-  const isExpanded = !collapsed || bubble.loading
-  const agentType = bubble.agent_type || 'explore'
-  const labels: Record<string, string> = { explore: '探索 Agent' }
-  const label = labels[agentType] || agentType
-
+  const [expanded, setExpanded] = useState(Boolean(bubble.loading))
   return (
-    <div className="bubble bubble--sub-agent">
-      <div className="sub-agent-card">
-        <div className="sub-agent-card__header" onClick={() => setCollapsed(!collapsed)}>
-          <span className={`thinking-card__arrow ${isExpanded ? 'thinking-card__arrow--open' : ''}`}>▶</span>
-          <span className="sub-agent-card__icon">🔍</span>
-          <span className="sub-agent-card__label">{label}</span>
-          {bubble.loading ? (
-            <span className="sub-agent-card__status sub-agent-card__status--running">运行中</span>
-          ) : bubble.status === 'success' ? (
-            <span className="sub-agent-card__status sub-agent-card__status--success">完成</span>
-          ) : (
-            <span className="sub-agent-card__status sub-agent-card__status--error">错误</span>
+    <div className="process-item process-item--agent">
+      <button className="process-item__header" onClick={() => setExpanded(!expanded)}>
+        <DisclosureIcon expanded={expanded} />
+        <span className="process-item__name">探索任务</span>
+        <span className="process-item__preview">{bubble.loading ? '运行中' : bubble.status === 'success' ? '已完成' : '执行失败'}</span>
+      </button>
+      {expanded && (
+        <div className="process-item__body process-item__children">
+          {bubble.children?.map((child, index) => <ChatBubble key={child.id || index} bubble={child} showMeta={false} />)}
+          {bubble.final_text && (
+            <div className="markdown-body" dangerouslySetInnerHTML={{ __html: marked.parse(bubble.final_text, { async: false }) as string }} />
           )}
         </div>
-        {isExpanded && bubble.children && bubble.children.length > 0 && (
-          <div className="sub-agent-card__body">
-            {bubble.children.map((child, i) => (
-              <ChatBubble key={child.id || i} bubble={child} />
-            ))}
-          </div>
-        )}
-        {isExpanded && !bubble.loading && bubble.final_text && (
-          <div className="sub-agent-card__result">
-            <div style={{ color: 'var(--text-dim)', fontSize: 'var(--font-xs)', marginBottom: '4px' }}>结果:</div>
-            <div
-              dangerouslySetInnerHTML={{ __html: marked.parse(bubble.final_text || '', { async: false }) as string }}
-            />
-          </div>
-        )}
-      </div>
+      )}
     </div>
   )
 }

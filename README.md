@@ -12,10 +12,11 @@ selp-agent 是一个本地运行的 AI 编码助手，采用 **FastAPI 后端 + 
 - **工具调用**：文件读写、目录浏览、Shell 执行、网页抓取、记忆管理、Skill 管理等。
 - **执行计划**：复杂任务自动拆解为多步骤计划，逐步推进，持久化到 SQLite。
 - **子 Agent**：探索型子 Agent（explore），只读检索项目代码，返回结构化分析报告。
-- **记忆系统**：自动维护短期对话记忆和长期记忆，支持异步压缩和语义检索。
-- **Skill 系统**：可将常用操作保存为 Skill 脚本，AI 在后续对话中自动识别并调用。
+- **记忆系统**：自动维护短期对话记忆和长期记忆，支持同步压缩和语义检索。
+- **Skill 系统**：支持安装和创建标准 `SKILL.md` 工作流程，AI 在后续对话中自动识别并按文档调用通用工具。
+- **共享运行时**：首次启动后自动准备供所有 Skill 共用的 Python、pip、Node.js、npm 和 npx，不污染后端开发环境。
 
-## 环境要求
+## 开发环境要求
 
 - Python >= 3.11
 - Node.js >= 18
@@ -88,6 +89,8 @@ npm run build
 - `SELPA_USER_DATA_DIR`：用户数据目录（覆盖默认的 `~/.selp-agent`）
 - `SELPA_PYTHON_PATH`：开发模式使用的 Python 解释器路径
 
+Skill 运行时位于 `~/.selp-agent/runtime/`。Python/Node 及其依赖缓存由所有 Skill 共用，`run_shell` 会自动使用该环境；开发项目所用的 Python 和 Node 仅负责启动应用本身。
+
 模型配置通过前端设置面板管理，包括 API Key、Base URL、模型名称、Temperature、Max Tokens。
 
 ## 项目结构
@@ -115,7 +118,7 @@ selp-agent/
 │   ├── llm/                  # LLM 客户端（OpenAI 兼容）
 │   ├── memory/               # 记忆系统
 │   │   ├── store.py          # SQLite 连接 + 表结构
-│   │   ├── manager.py        # 记忆管理 + 异步压缩
+│   │   ├── manager.py        # 记忆管理 + 同步压缩
 │   │   ├── session_store.py  # 会话表
 │   │   ├── summary_store.py  # 摘要表
 │   │   ├── plan_store.py     # 执行计划表
@@ -232,7 +235,7 @@ selp-agent/
 
 ### 记忆压缩
 
-当对话 token 超过 `COMPACT_THRESHOLD`（默认 300000）时，异步线程调 LLM 生成摘要，存入 `session_summaries` 表，下次构建上下文时用摘要替代原始消息。
+当对话 token 超过 `COMPACT_THRESHOLD`（默认 300000）时，当前请求会同步调用 LLM 生成摘要；前端显示“上下文压缩中”，压缩完成后再继续请求。摘要存入 `session_summaries` 表，后续上下文使用摘要替代原始消息。
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|

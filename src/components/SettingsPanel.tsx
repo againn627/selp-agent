@@ -1,31 +1,104 @@
-import { useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { useUIStore, type SettingsTab } from '@/stores/uiStore'
 import { useAppStore } from '@/stores/appStore'
 import * as api from '@/services/api'
-import type { Skill } from '@/types'
+import type { MemoryOverview, MemoryScope, RuntimeComponentId, RuntimeComponentStatus, RuntimeStatus, Skill } from '@/types'
 
 const TABS: { key: SettingsTab; label: string }[] = [
   { key: 'models', label: '模型' },
   { key: 'projects', label: '项目' },
+  { key: 'memory', label: '记忆' },
   { key: 'skills', label: '技能' },
+  { key: 'runtime', label: '运行环境' },
 ]
+
+const RUNTIME_PHASE_LABELS: Record<NonNullable<RuntimeComponentStatus['phase']>, string> = {
+  waiting: '等待安装',
+  preparing: '正在准备',
+  downloading: '正在下载',
+  extracting: '正在解压',
+  installing: '正在安装依赖',
+  verifying: '正在验证',
+}
 
 export default function SettingsPanel() {
   const { settingsOpen, settingsTab, closeSettings, setSettingsTab, openModelDialog, openProjectDialog, showConfirm } = useUIStore()
   const { models, activeModelId, projects, currentProjectHashId, skills, fetchModels, fetchProjects, fetchSkills, switchModel, switchProject } = useAppStore()
-
   const [selectedSkill, setSelectedSkill] = useState<Skill | null>(null)
+  const [skillQuery, setSkillQuery] = useState('')
+  const [memoryOverview, setMemoryOverview] = useState<MemoryOverview | null>(null)
+  const [memoryScope, setMemoryScope] = useState<MemoryScope>('global')
+  const [memoryDrafts, setMemoryDrafts] = useState<Record<MemoryScope, string>>({ global: '', project: '' })
+  const [memoryLoading, setMemoryLoading] = useState(false)
+  const [memorySaving, setMemorySaving] = useState<MemoryScope | null>(null)
+  const [memoryError, setMemoryError] = useState('')
+  const [memoryNotice, setMemoryNotice] = useState('')
+  const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatus | null>(null)
+  const [runtimeError, setRuntimeError] = useState('')
+  const [runtimeAction, setRuntimeAction] = useState<RuntimeComponentId | null>(null)
+
+  useEffect(() => {
+    if (settingsOpen && settingsTab === 'skills') {
+      void fetchSkills()
+    }
+  }, [settingsOpen, settingsTab, fetchSkills])
+
+  useEffect(() => {
+    if (!settingsOpen || settingsTab !== 'memory') return
+    let disposed = false
+    setMemoryLoading(true)
+    setMemoryError('')
+    setMemoryNotice('')
+    void api.getMemories()
+      .then((overview) => {
+        if (disposed) return
+        setMemoryOverview(overview)
+        setMemoryDrafts({ global: overview.global.content, project: overview.project.content })
+      })
+      .catch((error) => {
+        if (!disposed) setMemoryError(error instanceof Error ? error.message : '无法获取记忆')
+      })
+      .finally(() => {
+        if (!disposed) setMemoryLoading(false)
+      })
+    return () => { disposed = true }
+  }, [settingsOpen, settingsTab, currentProjectHashId])
+
+  useEffect(() => {
+    if (!settingsOpen || settingsTab !== 'runtime') return
+    let disposed = false
+    let fetching = false
+    const refresh = async () => {
+      if (fetching) return
+      fetching = true
+      try {
+        const status = await api.getRuntimeStatus()
+        if (!disposed) {
+          setRuntimeStatus(status)
+          setRuntimeError('')
+        }
+      } catch (error) {
+        if (!disposed) setRuntimeError(error instanceof Error ? error.message : '无法获取运行环境状态')
+      } finally {
+        fetching = false
+      }
+    }
+    void refresh()
+    const timer = window.setInterval(() => void refresh(), 1500)
+    return () => {
+      disposed = true
+      window.clearInterval(timer)
+    }
+  }, [settingsOpen, settingsTab])
 
   if (!settingsOpen) return null
 
   const handleDeleteModel = (id: string, name: string) => {
     if (models.length <= 1) return
     showConfirm({
-      message: `确定要删除模型"${name}"吗？`,
-      danger: true,
-      confirmText: '删除',
+      message: `确定要删除模型"${name}"吗？`, danger: true, confirmText: '删除',
       onConfirm: async () => {
-        const newModels = models.filter((m) => m.id !== id)
+        const newModels = models.filter((model) => model.id !== id)
         const newActive = activeModelId === id ? newModels[0]?.id : activeModelId
         await api.saveModels(newModels, newActive)
         await fetchModels()
@@ -33,39 +106,88 @@ export default function SettingsPanel() {
     })
   }
 
-  const handleSwitchProject = async (hashId: string) => {
-    await switchProject(hashId)
-  }
-
   const handleDeleteProject = (hashId: string, path: string) => {
     showConfirm({
-      message: `确定要删除项目"${path.split(/[\\/]/).pop()}"吗？`,
-      danger: true,
-      confirmText: '删除',
-      onConfirm: async () => {
-        await api.deleteProject(hashId)
-        await fetchProjects()
-      },
+      message: `确定要删除项目"${path.split(/[\\/]/).pop()}"吗？`, danger: true, confirmText: '删除',
+      onConfirm: async () => { await api.deleteProject(hashId); await fetchProjects() },
     })
   }
 
   const handleDeleteSkill = (name: string) => {
     showConfirm({
-      message: `确定要删除 Skill "${name}" 吗？此操作不可撤销。`,
-      danger: true,
-      confirmText: '删除',
-      onConfirm: async () => {
-        await api.deleteSkill(name)
-        await fetchSkills()
-        setSelectedSkill(null)
-      },
+      message: `确定要删除技能"${name}"吗？此操作不可撤销。`, danger: true, confirmText: '删除',
+      onConfirm: async () => { await api.deleteSkill(name); await fetchSkills(); setSelectedSkill(null) },
     })
   }
 
-  const handleViewSkill = async (name: string) => {
-    const detail = await api.getSkill(name)
-    setSelectedSkill(detail)
+  const handleSetSkillEnabled = async (name: string, enabled: boolean) => {
+    await api.setSkillEnabled(name, enabled)
+    await fetchSkills()
+    if (selectedSkill?.name === name) {
+      setSelectedSkill((skill) => skill ? { ...skill, enabled } : null)
+    }
   }
+
+  const handleViewSkill = async (name: string) => setSelectedSkill(await api.getSkill(name))
+  const handleReloadMemory = async (scope: MemoryScope) => {
+    setMemoryLoading(true)
+    setMemoryError('')
+    setMemoryNotice('')
+    try {
+      const overview = await api.getMemories()
+      setMemoryOverview(overview)
+      setMemoryDrafts((drafts) => ({ ...drafts, [scope]: overview[scope].content }))
+    } catch (error) {
+      setMemoryError(error instanceof Error ? error.message : '无法重新加载记忆')
+    } finally {
+      setMemoryLoading(false)
+    }
+  }
+
+  const handleSaveMemory = async (scope: MemoryScope) => {
+    setMemorySaving(scope)
+    setMemoryError('')
+    setMemoryNotice('')
+    try {
+      const result = await api.saveMemory(scope, memoryDrafts[scope])
+      setMemoryOverview((overview) => overview ? { ...overview, [scope]: result.memory } : overview)
+      setMemoryDrafts((drafts) => ({ ...drafts, [scope]: result.memory.content }))
+      setMemoryNotice(`${scope === 'global' ? '全局' : '项目'}记忆已保存`)
+    } catch (error) {
+      setMemoryError(error instanceof Error ? error.message : '无法保存记忆')
+    } finally {
+      setMemorySaving(null)
+    }
+  }
+
+  const handleInstallRuntime = async (component: RuntimeComponentId, force: boolean) => {
+    setRuntimeAction(component)
+    setRuntimeError('')
+    try {
+      const status = await api.installRuntime(component, force)
+      setRuntimeStatus(status)
+    } catch (error) {
+      setRuntimeError(error instanceof Error ? error.message : '无法启动运行环境安装')
+      try { setRuntimeStatus(await api.getRuntimeStatus()) } catch { /* 保留原状态 */ }
+    } finally {
+      setRuntimeAction(null)
+    }
+  }
+
+  const requestRuntimeInstall = (component: RuntimeComponentStatus) => {
+    const reinstall = component.status === 'ready'
+    if (!reinstall) {
+      void handleInstallRuntime(component.id, false)
+      return
+    }
+    showConfirm({
+      message: `确定要重新安装 ${component.name} 吗？安装期间相关命令将暂时不可用。`,
+      confirmText: '重新安装',
+      onConfirm: () => { void handleInstallRuntime(component.id, true) },
+    })
+  }
+  const query = skillQuery.trim().toLocaleLowerCase()
+  const filteredSkills = skills.filter((skill) => !query || `${skill.name} ${skill.description}`.toLocaleLowerCase().includes(query))
 
   return (
     <>
@@ -75,158 +197,295 @@ export default function SettingsPanel() {
           <span className="settings-panel__title">设置</span>
           <button className="dialog__close" onClick={closeSettings}>×</button>
         </div>
-
         <div className="settings-panel__tabs">
-          {TABS.map((t) => (
-            <button
-              key={t.key}
-              className={`settings-tab ${settingsTab === t.key ? 'settings-tab--active' : ''}`}
-              onClick={() => setSettingsTab(t.key)}
-            >
-              {t.label}
+          {TABS.map((tab) => (
+            <button key={tab.key} className={`settings-tab ${settingsTab === tab.key ? 'settings-tab--active' : ''}`} onClick={() => setSettingsTab(tab.key)}>
+              {tab.label}
             </button>
           ))}
         </div>
 
         <div className="settings-panel__body">
-          {/* ─── 模型 ─── */}
           {settingsTab === 'models' && (
-            <div>
-              <div className="section-header">
-                <span className="section-header__title">模型列表</span>
-                <button className="btn btn--secondary" onClick={() => openModelDialog()}>+ 添加</button>
-              </div>
-              {models.length === 0 ? (
-                <div className="empty-state">暂无模型，点击"添加"创建。</div>
-              ) : (
-                models.map((m) => (
-                  <div key={m.id} className="list-item">
-                    <span className={`list-item__dot ${m.id === activeModelId ? 'list-item__dot--active' : ''}`} />
-                    <div className="list-item__info">
-                      <div className="list-item__title">{m.model}</div>
-                      <div className="list-item__sub truncate">{m.base_url}</div>
-                    </div>
-                    <div className="list-item__actions">
-                      {m.id !== activeModelId && (
-                        <button className="list-item__btn" onClick={() => switchModel(m.id)} title="设为活跃">✓</button>
-                      )}
-                      <button className="list-item__btn" onClick={() => openModelDialog(m)} title="编辑">✎</button>
-                      <button
-                        className="list-item__btn list-item__btn--danger"
-                        onClick={() => handleDeleteModel(m.id, m.model)}
-                        disabled={models.length <= 1}
-                        title="删除"
-                      >×</button>
-                    </div>
-                  </div>
-                ))
+            <SettingsSection title="模型" count={models.length} onAdd={() => openModelDialog()}>
+              {models.length === 0 ? <EmptyState text="暂无模型，点击添加创建。" /> : (
+                <div className="settings-list">
+                  {models.map((model) => {
+                    const active = model.id === activeModelId
+                    return (
+                      <div key={model.id} className={`settings-list__item ${active ? 'settings-list__item--active' : ''}`}>
+                        <StatusDot active={active} />
+                        <ListInfo title={model.model} description={model.base_url} />
+                        <div className="settings-list__actions">
+                          {!active && <IconButton title="设为当前模型" onClick={() => switchModel(model.id)}><CheckIcon /></IconButton>}
+                          <IconButton title="编辑模型" onClick={() => openModelDialog(model)}><EditIcon /></IconButton>
+                          <IconButton title="删除模型" danger disabled={models.length <= 1} onClick={() => handleDeleteModel(model.id, model.model)}><TrashIcon /></IconButton>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
               )}
-            </div>
+            </SettingsSection>
           )}
 
-          {/* ─── 项目 ─── */}
           {settingsTab === 'projects' && (
-            <div>
-              <div className="section-header">
-                <span className="section-header__title">项目列表</span>
-                <button className="btn btn--secondary" onClick={() => openProjectDialog()}>+ 添加</button>
-              </div>
-              {/* 默认工作区 */}
-              <div className="list-item">
-                <span className={`list-item__dot ${!currentProjectHashId ? 'list-item__dot--active' : ''}`} />
-                <div className="list-item__info">
-                  <div className="list-item__title">默认工作区</div>
-                  <div className="list-item__sub">无项目绑定</div>
-                </div>
-                <div className="list-item__actions">
-                  {currentProjectHashId && (
-                    <button className="list-item__btn" onClick={() => handleSwitchProject('')} title="切换">✓</button>
-                  )}
-                </div>
-              </div>
-              {projects.map((p) => (
-                <div key={p.hash_id} className="list-item">
-                  <span className={`list-item__dot ${p.hash_id === currentProjectHashId ? 'list-item__dot--active' : ''}`} />
-                  <div className="list-item__info">
-                    <div className="list-item__title truncate">{p.path.split(/[\\/]/).pop()}</div>
-                    <div className="list-item__sub truncate">{p.path}</div>
-                  </div>
-                  <div className="list-item__actions">
-                    {p.hash_id !== currentProjectHashId && (
-                      <button className="list-item__btn" onClick={() => handleSwitchProject(p.hash_id)} title="切换">✓</button>
+            <SettingsSection title="项目" count={projects.length + 1} onAdd={() => openProjectDialog()}>
+              <div className="settings-list">
+                <div className={`settings-list__item ${currentProjectHashId === '' ? 'settings-list__item--active' : ''}`}>
+                  <StatusDot active={currentProjectHashId === ''} />
+                  <ListInfo title="默认工作区" description="未关联固定目录，可正常对话并按需访问文件" />
+                  <div className="settings-list__actions">
+                    {currentProjectHashId !== '' && (
+                      <IconButton title="切换到默认工作区" onClick={() => switchProject('')}><CheckIcon /></IconButton>
                     )}
-                    <button className="list-item__btn" onClick={() => openProjectDialog(p.hash_id)} title="编辑">✎</button>
-                    <button
-                      className="list-item__btn list-item__btn--danger"
-                      onClick={() => handleDeleteProject(p.hash_id, p.path)}
-                      title="删除"
-                    >×</button>
                   </div>
                 </div>
-              ))}
-            </div>
+                {projects.map((project) => {
+                  const active = project.hash_id === currentProjectHashId
+                  const auxiliaryCount = project.auxiliary_paths?.length || 0
+                  return (
+                    <div key={project.hash_id} className={`settings-list__item ${active ? 'settings-list__item--active' : ''}`}>
+                      <StatusDot active={active} />
+                      <ListInfo
+                        title={project.path.split(/[\\/]/).pop() || project.path}
+                        description={`${project.path}${auxiliaryCount ? ` · ${auxiliaryCount} 个辅助目录` : ''}`}
+                      />
+                      <div className="settings-list__actions">
+                        {!active && <IconButton title="切换到此项目" onClick={() => switchProject(project.hash_id)}><CheckIcon /></IconButton>}
+                        <IconButton title="管理项目目录" onClick={() => openProjectDialog(project.hash_id)}><EditIcon /></IconButton>
+                        <IconButton title="删除项目" danger onClick={() => handleDeleteProject(project.hash_id, project.path)}><TrashIcon /></IconButton>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </SettingsSection>
           )}
 
-          {/* ─── 技能 ─── */}
+          {settingsTab === 'memory' && (
+            <MemorySettings
+              overview={memoryOverview}
+              scope={memoryScope}
+              drafts={memoryDrafts}
+              loading={memoryLoading}
+              saving={memorySaving}
+              error={memoryError}
+              notice={memoryNotice}
+              onScopeChange={(scope) => { setMemoryScope(scope); setMemoryError(''); setMemoryNotice('') }}
+              onDraftChange={(scope, content) => setMemoryDrafts((drafts) => ({ ...drafts, [scope]: content }))}
+              onReload={(scope) => { void handleReloadMemory(scope) }}
+              onSave={(scope) => { void handleSaveMemory(scope) }}
+            />
+          )}
+
           {settingsTab === 'skills' && (
-            <div>
-              <div className="section-header">
-                <span className="section-header__title">Skill 列表</span>
+            <div className="settings-section">
+              <div className="section-header section-header--skills">
+                <SectionHeading title="技能" count={skills.length} />
+                <label className="skill-search">
+                  <SearchIcon />
+                  <input value={skillQuery} onChange={(event) => setSkillQuery(event.target.value)} placeholder="搜索技能" aria-label="搜索技能" />
+                </label>
               </div>
-              {skills.length === 0 ? (
-                <div className="empty-state">暂无 Skill。</div>
-              ) : (
+              {skills.length === 0 ? <EmptyState text="暂无技能。" /> : (
                 <>
-                  {skills.map((s) => (
-                    <div key={s.name} className="list-item">
-                      <div className="list-item__info">
-                        <div className="list-item__title">{s.name}</div>
-                        <div className="list-item__sub truncate">{s.description}</div>
+                  <div className="settings-list">
+                    {filteredSkills.map((skill) => (
+                      <div key={skill.name} className={`settings-list__item ${selectedSkill?.name === skill.name ? 'settings-list__item--active' : ''} ${skill.enabled ? '' : 'settings-list__item--disabled'}`}>
+                        <StatusDot active={skill.enabled} />
+                        <button className="settings-list__info settings-list__info--button" onClick={() => handleViewSkill(skill.name)}>
+                          <span className="settings-list__title">{skill.name}</span>
+                          <span className="settings-list__description settings-list__description--clamped">{skill.description}</span>
+                        </button>
+                        <div className="settings-list__actions">
+                          <IconButton title={skill.enabled ? '禁用技能' : '启用技能'} onClick={() => handleSetSkillEnabled(skill.name, !skill.enabled)}><PowerIcon /></IconButton>
+                          <IconButton title="查看详情" onClick={() => handleViewSkill(skill.name)}><EyeIcon /></IconButton>
+                          <IconButton title="卸载技能" danger onClick={() => handleDeleteSkill(skill.name)}><TrashIcon /></IconButton>
+                        </div>
                       </div>
-                      <div className="list-item__actions">
-                        <button className="list-item__btn" onClick={() => handleViewSkill(s.name)} title="查看">👁</button>
-                        <button
-                          className="list-item__btn list-item__btn--danger"
-                          onClick={() => handleDeleteSkill(s.name)}
-                          title="删除"
-                        >×</button>
-                      </div>
-                    </div>
-                  ))}
+                    ))}
+                    {filteredSkills.length === 0 && <div className="settings-list__empty">没有匹配的技能</div>}
+                  </div>
                   {selectedSkill && (
-                    <div style={{
-                      marginTop: '12px', padding: '12px',
-                      background: 'var(--bg-mantle)', border: '1px solid var(--border)',
-                      borderRadius: 'var(--radius-sm)',
-                    }}>
-                      <div style={{ fontWeight: 600, marginBottom: '6px', color: 'var(--blue)' }}>
-                        {selectedSkill.name}
+                    <section className="skill-detail">
+                      <div className="skill-detail__header">
+                        <div>
+                          <div className="skill-detail__title">{selectedSkill.name}</div>
+                          <div className="skill-detail__description">{selectedSkill.description}</div>
+                        </div>
+                        <IconButton title="关闭详情" onClick={() => setSelectedSkill(null)}><CloseIcon /></IconButton>
                       </div>
-                      <div style={{ fontSize: 'var(--font-sm)', color: 'var(--text-sub)', marginBottom: '8px' }}>
-                        {selectedSkill.description}
-                      </div>
-                      {selectedSkill.readme && (
-                        <pre style={{
-                          fontSize: 'var(--font-xs)', color: 'var(--text-dim)',
-                          whiteSpace: 'pre-wrap', maxHeight: '200px', overflow: 'auto',
-                          fontFamily: 'var(--font-mono)',
-                        }}>
-                          {selectedSkill.readme}
-                        </pre>
-                      )}
-                      <button
-                        className="btn btn--ghost"
-                        style={{ marginTop: '8px' }}
-                        onClick={() => setSelectedSkill(null)}
-                      >关闭</button>
-                    </div>
+                      {selectedSkill.skill_md && <pre className="skill-detail__readme">{selectedSkill.skill_md}</pre>}
+                    </section>
                   )}
                 </>
               )}
             </div>
+          )}
+
+          {settingsTab === 'runtime' && (
+            <RuntimeSettings
+              status={runtimeStatus}
+              error={runtimeError}
+              action={runtimeAction}
+              onInstall={requestRuntimeInstall}
+            />
           )}
         </div>
       </div>
     </>
   )
 }
+
+function MemorySettings({ overview, scope, drafts, loading, saving, error, notice, onScopeChange, onDraftChange, onReload, onSave }: {
+  overview: MemoryOverview | null
+  scope: MemoryScope
+  drafts: Record<MemoryScope, string>
+  loading: boolean
+  saving: MemoryScope | null
+  error: string
+  notice: string
+  onScopeChange: (scope: MemoryScope) => void
+  onDraftChange: (scope: MemoryScope, content: string) => void
+  onReload: (scope: MemoryScope) => void
+  onSave: (scope: MemoryScope) => void
+}) {
+  const document = overview?.[scope]
+  const content = drafts[scope]
+  const maxChars = overview?.max_chars || 2000
+  const tooLong = content.length > maxChars
+  const dirty = document ? content !== document.content : false
+  const savingCurrent = saving === scope
+  const scopeLabel = scope === 'global' ? '全局记忆' : '项目记忆'
+
+  return (
+    <div className="settings-section memory-settings">
+      <div className="section-header memory-header">
+        <SectionHeading title="记忆" count={2} />
+        <span className="memory-project" title={overview?.project_name || ''}>{overview?.project_name || '当前工作区'}</span>
+      </div>
+      <div className="memory-scope-tabs" role="tablist" aria-label="记忆范围">
+        <button className={`memory-scope-tab ${scope === 'global' ? 'memory-scope-tab--active' : ''}`} onClick={() => onScopeChange('global')} role="tab" aria-selected={scope === 'global'}>全局记忆</button>
+        <button className={`memory-scope-tab ${scope === 'project' ? 'memory-scope-tab--active' : ''}`} onClick={() => onScopeChange('project')} role="tab" aria-selected={scope === 'project'}>项目记忆</button>
+      </div>
+      {error && <div className="memory-message memory-message--error">{error}</div>}
+      {notice && <div className="memory-message memory-message--success">{notice}</div>}
+      {!overview && loading ? <div className="runtime-loading">正在加载记忆...</div> : (
+        <div className="memory-editor" role="tabpanel">
+          <div className="memory-editor__meta">
+            <div>
+              <div className="memory-editor__title">{scopeLabel}</div>
+              <div className="memory-editor__description">{scope === 'global' ? '适用于所有工作区' : `仅适用于 ${overview?.project_name || '当前工作区'}`}</div>
+            </div>
+            <IconButton title={`重新加载${scopeLabel}`} disabled={loading || savingCurrent} onClick={() => onReload(scope)}><RefreshIcon /></IconButton>
+          </div>
+          <div className="memory-editor__path" title={document?.path}>{document?.path || '尚未创建记忆文件'}</div>
+          <textarea
+            className="memory-editor__input"
+            value={content}
+            onChange={(event) => onDraftChange(scope, event.target.value)}
+            placeholder={`暂无${scopeLabel}`}
+            aria-label={scopeLabel}
+            spellCheck={false}
+          />
+          <div className="memory-editor__footer">
+            <span className={`memory-editor__count ${tooLong ? 'memory-editor__count--error' : ''}`}>{content.length} / {maxChars}</span>
+            <button className="btn btn--primary memory-save" disabled={!dirty || tooLong || loading || savingCurrent} onClick={() => onSave(scope)}>
+              <SaveIcon />
+              <span>{savingCurrent ? '保存中' : dirty ? '保存' : '已保存'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function RuntimeSettings({ status, error, action, onInstall }: {
+  status: RuntimeStatus | null
+  error: string
+  action: RuntimeComponentId | null
+  onInstall: (component: RuntimeComponentStatus) => void
+}) {
+  const readyCount = status?.components.filter((component) => component.status === 'ready').length || 0
+  return (
+    <div className="settings-section runtime-settings">
+      <div className="section-header">
+        <SectionHeading title="运行环境" count={readyCount} />
+        <span className={`runtime-summary ${readyCount === 2 ? 'runtime-summary--ready' : ''}`}>{readyCount}/2 已就绪</span>
+      </div>
+      {error && <div className="runtime-global-error">{error}</div>}
+      {!status ? <div className="runtime-loading">正在检测运行环境...</div> : (
+        <div className="settings-list">
+          {status.components.map((component) => {
+            const installing = component.status === 'installing'
+            const disabled = status.busy || action !== null
+            const statusText = getRuntimeStatusText(component)
+            return (
+              <div key={component.id} className="settings-list__item runtime-item">
+                <span className={`runtime-status-dot runtime-status-dot--${component.status}`} />
+                <div className="settings-list__info runtime-item__info">
+                  <div className="runtime-item__heading">
+                    <span className="settings-list__title">{component.name}</span>
+                    {component.version && <span className="runtime-version">v{component.version}</span>}
+                  </div>
+                  <div className={`runtime-item__state runtime-item__state--${component.status}`}>{statusText}</div>
+                  <div className="runtime-item__path" title={component.path}>{component.path}</div>
+                  {component.error && <div className="runtime-item__error" title={component.error}>{component.error}</div>}
+                </div>
+                <div className="settings-list__actions runtime-item__actions">
+                  <IconButton
+                    title={component.status === 'ready' ? `重新安装 ${component.name}` : `安装 ${component.name}`}
+                    disabled={disabled}
+                    onClick={() => onInstall(component)}
+                  >
+                    {component.status === 'ready' ? <RefreshIcon /> : <DownloadIcon spinning={installing} />}
+                  </IconButton>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
+      {status && <div className="runtime-root" title={status.root}>安装目录：{status.root}</div>}
+    </div>
+  )
+}
+
+function getRuntimeStatusText(component: RuntimeComponentStatus): string {
+  if (component.status === 'ready') return component.error ? '已就绪，上次重装失败' : '已就绪'
+  if (component.status === 'installing') return component.phase ? RUNTIME_PHASE_LABELS[component.phase] : '正在安装'
+  if (component.status === 'error') return '安装失败'
+  return '未安装'
+}
+
+function SettingsSection({ title, count, onAdd, children }: { title: string; count: number; onAdd: () => void; children: ReactNode }) {
+  return <div className="settings-section"><div className="section-header"><SectionHeading title={title} count={count} /><button className="btn btn--secondary" onClick={onAdd}>+ 添加</button></div>{children}</div>
+}
+
+function SectionHeading({ title, count }: { title: string; count: number }) {
+  return <div className="section-header__heading"><span className="section-header__title">{title}</span><span className="section-header__count">{count}</span></div>
+}
+
+function ListInfo({ title, description }: { title: string; description: string }) {
+  return <div className="settings-list__info"><div className="settings-list__title truncate">{title}</div><div className="settings-list__description truncate">{description}</div></div>
+}
+
+function EmptyState({ text }: { text: string }) { return <div className="empty-state">{text}</div> }
+function StatusDot({ active }: { active: boolean }) { return <span className={`settings-list__status ${active ? 'settings-list__status--active' : ''}`} /> }
+
+function IconButton({ title, onClick, danger, disabled, children }: { title: string; onClick: () => void; danger?: boolean; disabled?: boolean; children: ReactNode }) {
+  return <button className={`icon-action ${danger ? 'icon-action--danger' : ''}`} onClick={onClick} disabled={disabled} title={title} aria-label={title}>{children}</button>
+}
+
+const CheckIcon = () => <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M5 12.5l4.25 4.25L19 7" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
+const EditIcon = () => <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M13.5 5.5l5 5M4.75 19.25l3.1-.6L19 7.5a1.4 1.4 0 000-2l-.5-.5a1.4 1.4 0 00-2 0L5.35 16.15l-.6 3.1z" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg>
+const TrashIcon = () => <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M4 7h16M9 7V4.75h6V7M7 7l.75 12.25h8.5L17 7M10 10.5v5M14 10.5v5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg>
+const PowerIcon = () => <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M12 3v9M7.3 5.8a8 8 0 109.4 0" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
+const EyeIcon = () => <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M2.75 12s3.25-5.25 9.25-5.25S21.25 12 21.25 12 18 17.25 12 17.25 2.75 12 2.75 12z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" /><circle cx="12" cy="12" r="2.25" stroke="currentColor" strokeWidth="1.7" /></svg>
+const SearchIcon = () => <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><circle cx="11" cy="11" r="6.5" stroke="currentColor" strokeWidth="1.8" /><path d="M16 16l4 4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
+const CloseIcon = () => <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M2 2l10 10M12 2L2 12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
+const RefreshIcon = () => <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M20 7v5h-5M4 17v-5h5M6.1 8.5A7 7 0 0118.3 7L20 12M4 12l1.7 5A7 7 0 0017.9 15.5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg>
+const SaveIcon = () => <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M5 4h12l2 2v14H5V4zM8 4v6h8V4M8 20v-6h8v6" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" /></svg>
+const DownloadIcon = ({ spinning }: { spinning?: boolean }) => <svg className={spinning ? 'runtime-icon--spinning' : ''} width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M12 3v12M7.5 10.5L12 15l4.5-4.5M5 20h14" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg>

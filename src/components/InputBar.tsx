@@ -6,7 +6,7 @@ import { useUIStore } from '@/stores/uiStore'
 import type { ModelConfig } from '@/types'
 
 export default function InputBar() {
-  const { loading, sendMessage, stopMessage } = useChatStore()
+  const { loading, statusText, sendMessage, stopMessage } = useChatStore()
   const currentSessionId = useSessionStore((s) => s.currentSessionId)
   const { models, activeModelId, status, switchModel } = useAppStore()
   const { modelSelectorOpen, toggleModelSelector, closeModelSelector, openSettings } = useUIStore()
@@ -16,8 +16,8 @@ export default function InputBar() {
   const autoResize = useCallback(() => {
     const el = textareaRef.current
     if (!el) return
-    el.style.height = '88px'
-    el.style.height = Math.min(el.scrollHeight, 240) + 'px'
+    el.style.height = '76px'
+    el.style.height = Math.min(el.scrollHeight, 200) + 'px'
   }, [])
 
   useEffect(() => { autoResize() }, [autoResize])
@@ -58,17 +58,19 @@ export default function InputBar() {
     closeModelSelector()
   }
 
-  const disabled = !activeModelId
+  const disabled = !activeModelId || loading
+  const compacting = statusText === '上下文压缩中'
   const activeModel = models.find((m) => m.id === activeModelId)
   const modelLabel = activeModel?.model || status?.model_name || '无模型'
 
   return (
     <div className="input-bar">
       <div className="input-bar__container">
+        {loading && <div className="input-bar__status">{statusText}</div>}
         <textarea
           ref={textareaRef}
-          className="input-bar__textarea"
-          placeholder={disabled ? '请先配置模型...' : '输入你的问题... (Enter 发送, Shift+Enter 换行)'}
+          className={`input-bar__textarea ${loading ? 'input-bar__textarea--busy' : ''}`}
+          placeholder={disabled && !loading ? '请先配置模型...' : '输入你的问题... (Enter 发送, Shift+Enter 换行)'}
           rows={1}
           onInput={autoResize}
           onKeyDown={handleKeyDown}
@@ -76,14 +78,14 @@ export default function InputBar() {
         />
 
         <div className="input-bar__actions" ref={menuRef}>
-          <button className="input-bar__model-btn" onClick={toggleModelSelector}>
+          <button className="input-bar__model-btn" onClick={toggleModelSelector} disabled={loading}>
             <span className="model-selector__btn-dot" />
             <span className="truncate">{modelLabel}</span>
             <span className="model-selector__btn-arrow">▾</span>
           </button>
 
           {loading ? (
-            <button className="input-bar__send input-bar__send--stop" onClick={handleStop} title="停止">
+            <button className="input-bar__send input-bar__send--stop" onClick={handleStop} disabled={compacting} title={compacting ? '上下文压缩中' : '停止'}>
               <svg width="10" height="10" viewBox="0 0 10 10"><rect width="10" height="10" fill="currentColor"/></svg>
             </button>
           ) : (
@@ -93,8 +95,8 @@ export default function InputBar() {
               disabled={disabled}
               title="发送"
             >
-              <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-                <path d="M2 7h10M7 2l5 5-5 5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/>
+              <svg width="13" height="13" viewBox="0 0 14 14" fill="none">
+                <path d="M7 12V2M2 7l5-5 5 5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/>
               </svg>
             </button>
           )}

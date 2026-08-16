@@ -1,16 +1,22 @@
-"""Skill 纯文件存储。"""
+"""标准 Agent Skill 文件存储。"""
 
 from __future__ import annotations
 
-import json
-import os
+import re
+import shutil
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from ..config import USER_DATA_DIR
 from ..logging_utils import get_logger
+
+
+_NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
+_DISABLED_MARKER = ".disabled"
 
 
 @dataclass
@@ -18,187 +24,171 @@ class SkillMeta:
     name: str
     description: str
     path: Path
+    enabled: bool
 
 
 class SkillFileStore:
+    """读取、创建和安装包含 SKILL.md 的标准 Skill 目录。"""
+
     def __init__(self, root: str | None = None):
-        if root is None:
-            root = str(USER_DATA_DIR / "skills")
-        self.root = Path(root).expanduser().resolve()
+        self.root = Path(root or USER_DATA_DIR / "skills").expanduser().resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.logger = get_logger("selp_agent.memory.skill_store")
         self._meta: dict[str, SkillMeta] = {}
         self._load_meta()
 
     def _load_meta(self) -> None:
-        """启动时只读 skill.json，构建轻量索引。"""
+        self._meta.clear()
         for skill_dir in self.root.iterdir():
             if not skill_dir.is_dir():
                 continue
-            meta_path = skill_dir / "skill.json"
-            if not meta_path.exists():
+            skill_md = skill_dir / "SKILL.md"
+            if not skill_md.is_file():
                 continue
             try:
-                data = json.loads(meta_path.read_text(encoding="utf-8"))
-                name = str(data.get("name") or "").strip()
-                if not name:
-                    continue
-                self._meta[name] = SkillMeta(
-                    name=name,
-                    description=str(data.get("description") or "").strip(),
+                data = self._read_metadata(skill_md)
+                self._meta[data["name"]] = SkillMeta(
+                    name=data["name"],
+                    description=data["description"],
                     path=skill_dir,
+                    enabled=not (skill_dir / _DISABLED_MARKER).exists(),
                 )
-            except (json.JSONDecodeError, OSError) as exc:
-                self.logger.warning("加载 skill 元数据失败: %s error=%s", skill_dir, exc)
+            except (OSError, ValueError, yaml.YAMLError) as exc:
+                self.logger.warning("加载 Skill 失败: %s error=%s", skill_dir, exc)
 
-    def upsert(
-        self,
-        name: str,
-        description: str,
-        readme: str = "",
-        scripts: dict[str, str] | None = None,
-        old_name: str = "",
-    ) -> None:
-        """保存或更新 skill。old_name 有值时先删除旧目录。"""
-        if old_name and old_name != name and old_name in self._meta:
-            self.delete(old_name)
+    @staticmethod
+    def _read_metadata(skill_md: Path) -> dict[str, str]:
+        content = skill_md.read_text(encoding="utf-8")
+        if not content.startswith("---"):
+            raise ValueError("SKILL.md 必须以 YAML frontmatter 开始")
+        parts = content.split("---", 2)
+        if len(parts) != 3:
+            raise ValueError("SKILL.md 缺少完整 YAML frontmatter")
+        frontmatter = yaml.safe_load(parts[1]) or {}
+        if not isinstance(frontmatter, dict):
+            raise ValueError("SKILL.md frontmatter 必须是对象")
+        name = str(frontmatter.get("name") or "").strip()
+        description = str(frontmatter.get("description") or "").strip()
+        if not name:
+            raise ValueError("Skill 缺少 name")
+        if not _NAME_RE.fullmatch(name) or "--" in name:
+            raise ValueError("Skill name 只能使用小写字母、数字和单个连字符")
+        if len(name) > 64:
+            raise ValueError("Skill name 不能超过 64 个字符")
+        if not description:
+            raise ValueError("Skill 缺少 description")
+        if len(description) > 1024:
+            raise ValueError("Skill description 不能超过 1024 个字符")
+        return {"name": name, "description": description}
 
-        skill_dir = self.root / name
-        skill_dir.mkdir(parents=True, exist_ok=True)
-        scripts_dir = skill_dir / "scripts"
-        scripts_dir.mkdir(parents=True, exist_ok=True)
+    @staticmethod
+    def _safe_relative_path(name: str) -> Path:
+        path = Path(name)
+        if not name or path.is_absolute() or ".." in path.parts:
+            raise ValueError(f"Skill 文件路径不合法: {name}")
+        return path
 
-        meta = {"name": name, "description": description}
-        self._atomic_write(skill_dir / "skill.json", json.dumps(meta, ensure_ascii=False, indent=2))
-        self._atomic_write(skill_dir / "README.md", readme)
+    def _install_directory(self, source: Path) -> SkillMeta:
+        if not source.is_dir():
+            raise ValueError(f"Skill 源目录不存在: {source}")
+        skill_md = source / "SKILL.md"
+        if not skill_md.is_file():
+            raise ValueError("Skill 源目录缺少 SKILL.md")
+        data = self._read_metadata(skill_md)
+        destination = self.root / data["name"]
+        if source == destination:
+            (destination / _DISABLED_MARKER).unlink(missing_ok=True)
+            meta = SkillMeta(
+                name=data["name"], description=data["description"], path=destination, enabled=True
+            )
+            self._meta[meta.name] = meta
+            return meta
+        if destination.exists():
+            shutil.rmtree(destination)
+        shutil.copytree(source, destination)
+        (destination / _DISABLED_MARKER).unlink(missing_ok=True)
+        meta = SkillMeta(
+            name=data["name"], description=data["description"], path=destination, enabled=True
+        )
+        self._meta[meta.name] = meta
+        self.logger.info("Skill 已安装: name=%s source=%s", meta.name, source)
+        return meta
 
-        if scripts is not None:
-            for f in scripts_dir.iterdir():
-                if f.suffix == ".py":
-                    f.unlink(missing_ok=True)
-            for script_name, content in scripts.items():
-                safe_name = self._safe_script_name(script_name)
-                if safe_name:
-                    self._atomic_write(scripts_dir / safe_name, content)
+    def install(self, source_dir: str) -> dict[str, str]:
+        """安装一个已下载到本地的 Skill 目录。"""
+        return self._meta_result(self._install_directory(Path(source_dir).expanduser().resolve()))
 
-        self._meta[name] = SkillMeta(name=name, description=description, path=skill_dir)
-        self.logger.info("Skill 已保存: name=%s scripts=%s", name, len(scripts or {}))
+    def save(self, skill_md: str, files: dict[str, str] | None = None) -> dict[str, str]:
+        """保存对话生成的 Skill，并返回其元数据。"""
+        temp_dir = Path(tempfile.mkdtemp(prefix="skill-", dir=str(self.root)))
+        try:
+            (temp_dir / "SKILL.md").write_text(skill_md, encoding="utf-8")
+            for relative_name, content in (files or {}).items():
+                relative = self._safe_relative_path(relative_name)
+                if relative == Path("SKILL.md"):
+                    raise ValueError("files 不能覆盖根目录的 SKILL.md")
+                target = temp_dir / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+            return self._meta_result(self._install_directory(temp_dir))
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+    @staticmethod
+    def _meta_result(meta: SkillMeta) -> dict[str, str]:
+        return {"name": meta.name, "description": meta.description}
 
     def get_by_name(self, name: str) -> dict[str, Any] | None:
-        """返回完整 skill（含 readme 和 scripts）。支持模糊匹配。"""
         meta = self._meta.get(name)
         if meta is None:
-            name_lower = name.lower()
-            candidates = []
-            for skill_name, m in self._meta.items():
-                skill_lower = skill_name.lower()
-                if name_lower in skill_lower or skill_lower in name_lower:
-                    candidates.append((len(skill_name), m))
-            if candidates:
-                candidates.sort(key=lambda x: x[0])
-                meta = candidates[0][1]
-            else:
-                return None
-
+            lowered = name.lower()
+            matches = [m for m in self._meta.values() if lowered in m.name.lower()]
+            meta = sorted(matches, key=lambda item: len(item.name))[0] if matches else None
+        if meta is None:
+            return None
+        try:
+            skill_md = (meta.path / "SKILL.md").read_text(encoding="utf-8")
+        except OSError as exc:
+            self.logger.warning("读取 SKILL.md 失败: %s error=%s", meta.path, exc)
+            return None
         return {
             "name": meta.name,
             "description": meta.description,
-            "readme": self._load_readme(meta.name),
-            "scripts": self._load_scripts(meta.name),
+            "enabled": meta.enabled,
+            "skill_md": skill_md,
         }
 
-    def get_readme(self, name: str) -> str:
-        """读取指定 skill 的 README.md。"""
-        meta = self._meta.get(name)
-        if not meta:
-            return ""
-        return self._load_readme(meta.name)
-
-    def get_script_path(self, name: str, script_name: str) -> Path | None:
-        """安全获取脚本路径。返回 None 表示不合法或不存在。"""
-        meta = self._meta.get(name)
-        if not meta:
-            return None
-        safe = self._safe_script_name(script_name)
-        if not safe:
-            return None
-        script_path = (meta.path / "scripts" / safe).resolve()
-        expected_root = (meta.path / "scripts").resolve()
-        try:
-            script_path.relative_to(expected_root)
-        except ValueError:
-            return None
-        if not script_path.exists() or not script_path.is_file():
-            return None
-        return script_path
-
-    def _load_readme(self, name: str) -> str:
-        meta = self._meta.get(name)
-        if not meta:
-            return ""
-        readme_path = meta.path / "README.md"
-        if not readme_path.exists():
-            return ""
-        try:
-            return readme_path.read_text(encoding="utf-8")
-        except OSError as exc:
-            self.logger.warning("加载 README 失败: %s error=%s", readme_path, exc)
-            return ""
-
-    def _load_scripts(self, name: str) -> dict[str, str]:
-        meta = self._meta.get(name)
-        if not meta:
-            return {}
-        scripts_dir = meta.path / "scripts"
-        if not scripts_dir.exists():
-            return {}
-        result = {}
-        for f in scripts_dir.iterdir():
-            if f.suffix == ".py" and f.is_file():
-                try:
-                    result[f.name] = f.read_text(encoding="utf-8")
-                except OSError as exc:
-                    self.logger.warning("加载脚本失败: %s error=%s", f, exc)
-        return result
-
-    @staticmethod
-    def _safe_script_name(name: str) -> str:
-        """只允许 .py 结尾的纯文件名，禁止路径字符。"""
-        if not name or not name.endswith(".py"):
-            return ""
-        base = name[:-3]
-        if not base or ".." in name or "/" in name or "\\" in name or "|" in name:
-            return ""
-        return name
-
-    def list_all(self) -> list[dict[str, str]]:
-        """返回所有 skill 的 name + description。"""
+    def list_all(self) -> list[dict[str, Any]]:
         return [
-            {"name": m.name, "description": m.description}
+            {"name": m.name, "description": m.description, "enabled": m.enabled}
             for m in self._meta.values()
         ]
 
-    def delete(self, name: str) -> bool:
-        """删除 skill 目录及其所有内容。"""
+    def list_enabled(self) -> list[dict[str, str]]:
+        return [
+            {"name": m.name, "description": m.description}
+            for m in self._meta.values()
+            if m.enabled
+        ]
+
+    def set_enabled(self, name: str, enabled: bool) -> bool:
         meta = self._meta.get(name)
         if meta is None:
             return False
-        import shutil
+        marker = meta.path / _DISABLED_MARKER
+        if enabled:
+            marker.unlink(missing_ok=True)
+        else:
+            marker.touch()
+        meta.enabled = enabled
+        self.logger.info("Skill 状态已更新: name=%s enabled=%s", name, enabled)
+        return True
 
+    def delete(self, name: str) -> bool:
+        meta = self._meta.get(name)
+        if meta is None:
+            return False
         shutil.rmtree(meta.path, ignore_errors=True)
         del self._meta[name]
         self.logger.info("Skill 已删除: name=%s", name)
         return True
-
-    @staticmethod
-    def _atomic_write(path: Path, content: str) -> None:
-        """原子写文件：先写临时文件再重命名，防止写一半。"""
-        fd, tmp_path = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(content)
-            os.replace(tmp_path, path)
-        except Exception:
-            if os.path.exists(tmp_path):
-                os.unlink(tmp_path)
-            raise

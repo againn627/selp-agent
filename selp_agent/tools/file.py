@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 from .base import ToolDef, ToolRegistry
+from ..config import resolve_project_path
 from ..memory.file_memory import RULES_PATH
 
 
@@ -42,7 +43,14 @@ def _is_memory_rules_path(p: Path) -> bool:
 
 
 def _read_file(path: str, lines: int | None = None, offset: int = 1) -> str:
-    p = Path(path).expanduser().resolve()
+    requested = Path(path).expanduser().resolve()
+    if _is_memory_rules_path(requested):
+        p = requested
+    else:
+        try:
+            p = resolve_project_path(path)
+        except ValueError as exc:
+            return str(exc)
     if _is_restricted_path(p):
         return f"不允许访问 selp-agent 项目目录: {p}"
     if not p.exists():
@@ -62,7 +70,10 @@ def _read_file(path: str, lines: int | None = None, offset: int = 1) -> str:
 
 
 def _write_file(path: str, content: str) -> str:
-    p = Path(path).expanduser().resolve()
+    try:
+        p = resolve_project_path(path)
+    except ValueError as exc:
+        return str(exc)
     if _is_restricted_path(p):
         return f"不允许访问 selp-agent 项目目录: {p}"
     if _is_memory_rules_path(p):
@@ -77,7 +88,10 @@ def _write_file(path: str, content: str) -> str:
 
 
 def _edit_file(path: str, old_string: str, new_string: str, replace_all: bool = False) -> str:
-    p = Path(path).expanduser().resolve()
+    try:
+        p = resolve_project_path(path)
+    except ValueError as exc:
+        return str(exc)
     if _is_restricted_path(p):
         return f"不允许访问 selp-agent 项目目录: {p}"
     if _is_memory_rules_path(p):
@@ -141,7 +155,10 @@ def _edit_file(path: str, old_string: str, new_string: str, replace_all: bool = 
 
 
 def _list_files(path: str = ".") -> str:
-    p = Path(path).expanduser().resolve()
+    try:
+        p = resolve_project_path(path)
+    except ValueError as exc:
+        return str(exc)
     if _is_restricted_path(p):
         return f"不允许访问 selp-agent 项目目录: {p}"
     if not p.is_dir():

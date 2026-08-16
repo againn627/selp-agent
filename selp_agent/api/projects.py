@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ..config import (
     delete_project as _delete_project,
@@ -26,7 +26,7 @@ router = APIRouter()
 class UpsertProjectReq(BaseModel):
     hash_id: str | None = None
     path: str
-    prompt: str = ""
+    auxiliary_paths: list[str] = Field(default_factory=list)
 
 
 class SwitchProjectReq(BaseModel):
@@ -50,7 +50,7 @@ def get_current() -> dict[str, Any]:
     hash_id = get_current_project_hash()
     return {
         "hash_id": hash_id,
-        "config": load_project_config(hash_id) if hash_id else {"path": "", "prompt": ""},
+        "config": load_project_config(hash_id) if hash_id else {"path": "", "auxiliary_paths": []},
         "work_dir": get_work_dir_str(),
     }
 
@@ -66,8 +66,25 @@ def get_one(hash_id: str) -> dict[str, Any]:
 
 @router.put("/api/projects")
 def upsert(req: UpsertProjectReq) -> dict[str, Any]:
-    hash_id = req.hash_id or _hash_path(req.path)
-    save_project_config(hash_id, {"path": req.path, "prompt": req.prompt})
+    from pathlib import Path
+
+    paths = [req.path, *req.auxiliary_paths]
+    normalized: list[str] = []
+    for item in paths:
+        value = item.strip()
+        if not value:
+            continue
+        resolved = Path(value).expanduser().resolve()
+        if not resolved.is_dir():
+            raise HTTPException(400, f"项目目录不存在: {resolved}")
+        resolved_value = str(resolved)
+        if resolved_value not in normalized:
+            normalized.append(resolved_value)
+    if not normalized:
+        raise HTTPException(400, "至少需要一个项目目录")
+
+    hash_id = req.hash_id or _hash_path(normalized[0])
+    save_project_config(hash_id, {"path": normalized[0], "auxiliary_paths": normalized[1:]})
     return {"hash_id": hash_id, "status": "ok"}
 
 

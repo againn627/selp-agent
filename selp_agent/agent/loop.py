@@ -12,7 +12,6 @@
   tool_result(name: str, result: str, tool_call_id: str)
   compact_start()
   compact_end()
-  turn_warning(turn: int)
   finished(final_text: str)
   error(err: str)
 """
@@ -26,8 +25,6 @@ from ..llm.client import LLMClient
 from ..tools.base import ToolRegistry
 
 
-# 到达此轮次时向用户发送提示（不中断循环）
-WARNING_TURN = 50
 # 安全上限，防止异常情况下无限循环
 SAFETY_MAX_TURNS = 200
 
@@ -85,7 +82,6 @@ def run_agent_sync(
     """同步执行 ReAct 循环（在当前线程跑，用于 threading.Thread 包装或测试）。
 
     返回最终助手文本；过程中通过 callbacks 推送增量事件。
-    到达 WARNING_TURN 时推送 turn_warning 提示，但不中断循环。
     """
     cb = callbacks or {}
     logger = get_logger("selp_agent.agent.loop")
@@ -117,17 +113,10 @@ def run_agent_sync(
         return ""
 
     final_text = ""
-    warning_emitted = False
-
     try:
         for turn in range(max_turns):
             if cancelled["value"]:
                 return final_text
-            # 到达提示轮次，推送一次提示（不中断）
-            if not warning_emitted and (turn + 1) >= WARNING_TURN:
-                warning_emitted = True
-                logger.info("Agent 到达提示轮次: turn=%s", turn + 1)
-                _emit(cb.get("turn_warning"), turn + 1)
             logger.info("Agent 开始新一轮执行: turn=%s", turn + 1)
             try:
                 turn_final = _execute_turn(
@@ -221,6 +210,21 @@ def _execute_turn(
             reason = event["reason"]
             tool_calls = event.get("tool_calls", [])
 
+            if reason == "length":
+                final = "".join(text_buffer)
+                _persist_thinking()
+                _persist_assistant(final)
+                if text_started:
+                    _emit(cb.get("text_end"))
+                limit = getattr(llm, "max_tokens", None)
+                limit_text = str(limit) if limit else "当前设置"
+                _emit(
+                    cb.get("error"),
+                    f"模型输出达到 Max Tokens 上限（{limit_text}），本轮内容可能未完成。"
+                    "请提高 Max Tokens，或将任务拆分后重试。",
+                )
+                raise _StopLoop
+
             if reason == "tool_calls" and tool_calls:
                 full_text = "".join(text_buffer)
                 # 持久化 thinking + assistant 文本到 DB（顺序：thinking → assistant → tool_call → tool_result）
@@ -256,6 +260,7 @@ def _execute_turn(
                     tool_context: dict[str, Any] = {
                         "session_id": session_id,
                         "cancelled": cancelled,
+                        "plan_store": memory.store.plans,
                     }
                     if name == "call_agent":
                         # 子 Agent 需要事件转发和 LLM/tools/memory 引用
@@ -265,7 +270,13 @@ def _execute_turn(
                         tool_context["tools"] = tools
                         tool_context["memory"] = memory
 
-                    result = tools.execute(name, context=tool_context, **args)
+                    try:
+                        result = tools.execute(name, context=tool_context, **args)
+                    except Exception as exc:
+                        # 工具失败也必须写入 tool_result，否则下一轮上下文会留下
+                        # assistant.tool_calls 但没有对应响应，API 会直接拒绝请求。
+                        logger.exception("工具执行异常: name=%s tool_call_id=%s", name, tool_call_id)
+                        result = f"工具执行失败（{type(exc).__name__}）: {exc}"
                     raw_result = str(result)
                     display_result = memory.format_large_tool_result(
                         session_id, tool_call_id, raw_result,

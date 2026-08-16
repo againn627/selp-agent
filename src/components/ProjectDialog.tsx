@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useUIStore } from '@/stores/uiStore'
 import { useAppStore } from '@/stores/appStore'
 import * as api from '@/services/api'
@@ -6,30 +6,37 @@ import * as api from '@/services/api'
 export default function ProjectDialog() {
   const { projectDialogOpen, editingProjectHashId, closeProjectDialog } = useUIStore()
   const { projects, fetchProjects, switchProject } = useAppStore()
-  const [path, setPath] = useState('')
-  const [prompt, setPrompt] = useState('')
+  const [paths, setPaths] = useState<string[]>([])
 
   useEffect(() => {
     if (!projectDialogOpen) return
-    if (editingProjectHashId) {
-      const proj = projects.find((p) => p.hash_id === editingProjectHashId)
-      if (proj) { setPath(proj.path); setPrompt(proj.prompt || '') }
-    } else {
-      setPath(''); setPrompt('')
-    }
+    const project = projects.find((item) => item.hash_id === editingProjectHashId)
+    setPaths(project ? [project.path, ...(project.auxiliary_paths || [])].filter(Boolean) : [])
   }, [projectDialogOpen, editingProjectHashId, projects])
 
   if (!projectDialogOpen) return null
-  const isEdit = !!editingProjectHashId
+  const isEdit = Boolean(editingProjectHashId)
 
-  const handleSelectDir = async () => {
-    const dir = await window.electronAPI?.selectDirectory()
-    if (dir) setPath(dir)
+  const handleAddDirectory = async () => {
+    const directory = await window.electronAPI?.selectDirectory()
+    if (directory && !paths.includes(directory)) setPaths((current) => [...current, directory])
+  }
+
+  const handleSetMain = (index: number) => {
+    setPaths((current) => [current[index], ...current.filter((_, itemIndex) => itemIndex !== index)])
+  }
+
+  const handleRemove = (index: number) => {
+    setPaths((current) => current.filter((_, itemIndex) => itemIndex !== index))
   }
 
   const handleSave = async () => {
-    if (!path.trim()) return
-    const result = await api.saveProject({ hash_id: editingProjectHashId || undefined, path, prompt })
+    if (paths.length === 0) return
+    const result = await api.saveProject({
+      hash_id: editingProjectHashId || undefined,
+      path: paths[0],
+      auxiliary_paths: paths.slice(1),
+    })
     await fetchProjects()
     if (!isEdit) await switchProject(result.hash_id)
     closeProjectDialog()
@@ -37,48 +44,56 @@ export default function ProjectDialog() {
 
   return (
     <div className="dialog-overlay" onClick={closeProjectDialog}>
-      <div className="dialog" onClick={(e) => e.stopPropagation()}>
+      <div className="dialog project-dialog" onClick={(event) => event.stopPropagation()}>
         <div className="dialog__header">
-          <span className="dialog__title">{isEdit ? '编辑项目' : '新建项目'}</span>
+          <span className="dialog__title">{isEdit ? '管理项目目录' : '新建项目'}</span>
           <button className="dialog__close" onClick={closeProjectDialog}>×</button>
         </div>
         <div className="dialog__body">
-          <div className="form-group">
-            <label className="form-label">项目路径 {!isEdit && '*'}</label>
-            <div style={{ display: 'flex', gap: '8px' }}>
-              <input
-                className="form-input"
-                value={path}
-                onChange={(e) => setPath(e.target.value)}
-                placeholder="选择或输入项目目录..."
-                readOnly={isEdit}
-                style={{ flex: 1 }}
-              />
-              {!isEdit && (
-                <button className="btn btn--secondary" onClick={handleSelectDir}>选择...</button>
-              )}
-            </div>
+          <div className="project-dialog__intro">
+            第一个目录为主目录，命令默认在主目录执行；其它目录用于参考和跨项目文件操作。
           </div>
-          <div className="form-group">
-            <label className="form-label">项目规范</label>
-            <textarea
-              className="form-textarea"
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              placeholder="描述项目结构、编码规范、常用命令等..."
-            />
+
+          <div className="project-directory-list">
+            {paths.map((path, index) => (
+              <div className="project-directory" key={path}>
+                <svg className="project-directory__icon" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path d="M3.75 6.75A1.75 1.75 0 015.5 5h4l2 2h7A1.75 1.75 0 0120.25 8.75v8.75a1.75 1.75 0 01-1.75 1.75h-13a1.75 1.75 0 01-1.75-1.75V6.75z" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                <div className="project-directory__info">
+                  <div className="project-directory__name">{path.split(/[\\/]/).pop()}</div>
+                  <div className="project-directory__path">{path}</div>
+                </div>
+                {index === 0 ? (
+                  <span className="project-directory__badge">主目录</span>
+                ) : (
+                  <button className="project-directory__main" onClick={() => handleSetMain(index)}>设为主目录</button>
+                )}
+                <button className="icon-action icon-action--danger" onClick={() => handleRemove(index)} title="移除目录" aria-label="移除目录">
+                  <TrashIcon />
+                </button>
+              </div>
+            ))}
+            {paths.length === 0 && <div className="project-directory-list__empty">尚未选择目录</div>}
           </div>
-          {!isEdit && (
-            <div className="form-hint">保存后将自动切换到此项目。</div>
-          )}
+
+          <button className="project-dialog__add" onClick={handleAddDirectory}>
+            <span>+</span> 添加目录
+          </button>
         </div>
         <div className="dialog__footer">
           <button className="btn btn--ghost" onClick={closeProjectDialog}>取消</button>
-          <button className="btn btn--primary" onClick={handleSave} disabled={!path.trim()}>
-            {isEdit ? '保存' : '创建'}
-          </button>
+          <button className="btn btn--primary" onClick={handleSave} disabled={paths.length === 0}>保存</button>
         </div>
       </div>
     </div>
+  )
+}
+
+function TrashIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M4 7h16M9 7V4.75h6V7M7 7l.75 12.25h8.5L17 7M10 10.5v5M14 10.5v5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
   )
 }

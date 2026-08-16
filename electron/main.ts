@@ -13,24 +13,59 @@ app.commandLine.appendSwitch('log-level', '3')
 
 // ─── 后端进程管理 ─────────────────────────────
 
-async function waitForBackend(maxSeconds = 30): Promise<void> {
+interface BackendHealth {
+  status?: string
+  user_data_dir?: string
+}
+
+function expectedUserDataDir(): string {
+  return path.resolve(process.env.SELPA_USER_DATA_DIR || path.join(app.getPath('home'), '.selp-agent'))
+}
+
+function isSamePath(left: string | undefined, right: string): boolean {
+  if (!left) return false
+  const normalize = (value: string) => path.resolve(value).replace(/[\\/]+$/, '').toLocaleLowerCase()
+  return normalize(left) === normalize(right)
+}
+
+async function probeBackend(): Promise<BackendHealth | null> {
+  try {
+    const res = await fetch(`${BACKEND_URL}/api/health`)
+    if (!res.ok) return null
+    return await res.json() as BackendHealth
+  } catch {
+    return null
+  }
+}
+
+async function waitForBackend(expectedDir: string, maxSeconds = 30): Promise<void> {
   const start = Date.now()
   return new Promise((resolve, reject) => {
     const interval = setInterval(async () => {
-      try {
-        const res = await fetch(`${BACKEND_URL}/api/health`)
-        if (res.ok) { clearInterval(interval); resolve() }
-      } catch {
-        if (Date.now() - start > maxSeconds * 1000) {
-          clearInterval(interval)
-          reject(new Error(`后端服务 ${maxSeconds} 秒内未就绪`))
-        }
+      const health = await probeBackend()
+      if (health?.status === 'ok') {
+        clearInterval(interval)
+        if (isSamePath(health.user_data_dir, expectedDir)) resolve()
+        else reject(new Error(`端口 ${BACKEND_PORT} 上的后端使用了其他用户数据目录：${health.user_data_dir || '未知'}`))
+      } else if (Date.now() - start > maxSeconds * 1000) {
+        clearInterval(interval)
+        reject(new Error(`后端服务 ${maxSeconds} 秒内未就绪`))
       }
     }, 500)
   })
 }
 
-function startBackend(): Promise<void> {
+async function startBackend(): Promise<void> {
+  const expectedDir = expectedUserDataDir()
+  const existing = await probeBackend()
+  if (existing?.status === 'ok') {
+    if (!isSamePath(existing.user_data_dir, expectedDir)) {
+      throw new Error(`端口 ${BACKEND_PORT} 已被另一套 Selp Agent 后端占用，其用户数据目录为：${existing.user_data_dir || '未知'}`)
+    }
+    console.log(`[electron] 复用已有后端: ${expectedDir}`)
+    return
+  }
+
   return new Promise((resolve, reject) => {
     const pythonPath = process.env.SELPA_PYTHON_PATH || 'python'
     console.log(`[electron] 使用 Python: ${pythonPath}`)
@@ -45,7 +80,7 @@ function startBackend(): Promise<void> {
       if (code !== 0 && code !== null) console.error(`[electron] 后端异常退出: ${code}`)
       backendProcess = null
     })
-    waitForBackend().then(() => { console.log('[electron] 后端已就绪'); resolve() }).catch(reject)
+    waitForBackend(expectedDir).then(() => { console.log('[electron] 后端已就绪'); resolve() }).catch(reject)
   })
 }
 
