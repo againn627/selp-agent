@@ -9,7 +9,7 @@ from selp_agent.runtime_manager import SharedRuntimeManager
 
 class RuntimeVerificationTests(TestCase):
     def test_node_verification_bypasses_cmd_for_paths_with_spaces(self) -> None:
-        node_dir = Path(r"C:\Users\gan jie\.selp-agent\runtime\node")
+        node_dir = Path(r"C:\Users\Test User\.selp-agent\runtime\node")
 
         commands = SharedRuntimeManager._node_verification_commands(node_dir)
 
@@ -47,5 +47,5 @@ class RuntimeVerificationTests(TestCase):
         with patch("selp_agent.runtime_manager.subprocess.run", return_value=completed):
             with self.assertRaisesRegex(RuntimeError, error):
                 SharedRuntimeManager._verify_commands(
-                    [("npm.cmd", [r"C:\Users\gan jie\runtime\node.exe", "npm-cli.js"])]
+                    [("npm.cmd", [r"C:\Users\Test User\runtime\node.exe", "npm-cli.js"])]
                 )
