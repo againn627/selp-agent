@@ -6,11 +6,17 @@ __pycache__/
 build/
 dist-backend/
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
 .coverage
+coverage/
 htmlcov/
 
 # Node / Electron build output
 node_modules/
+.vite/
 dist/
 dist-electron/
 release/
