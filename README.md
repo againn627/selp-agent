@@ -4,7 +4,7 @@ Selp Agent 是一个本地运行的 Agent 助手，支持多轮对话、工具�
 
 ## 界面示例
 
-![Selp Agent 设置界面](https://github.com/againn627/selp-agent/blob/main/docs/assets/selp-agent-settings.png?raw=true)
+<img src="https://cdn.jsdelivr.net/gh/againn627/selp-agent@main/docs/assets/selp-agent-settings.png" alt="Selp Agent 设置界面" width="900">
 
 ## 下载安装
 
