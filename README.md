@@ -10,10 +10,9 @@ Selp Agent 是一个本地运行的 Agent 助手，支持多轮对话、工具�
 
 Windows x64 用户可以直接下载：
 
-- [Selp Agent 安装包 0.1.0](downloads/Selp-Agent-Setup-0.1.0-x64.exe)
-- [查看 GitHub Releases 中的最新版本](https://github.com/againn627/selp-agent/releases/latest)
+- [下载 GitHub Releases 中的最新版本](https://github.com/againn627/selp-agent/releases/latest)
 
-安装包放在仓库的 `downloads/` 目录，与源码目录分离。安装包通过 Git LFS 管理，下载仓库时请确保本机已安装 Git LFS；普通用户直接下载 Release 安装包即可。
+安装包只作为 GitHub Release 附件发布，不放在源码仓库目录中。普通用户无需下载源码或安装 Git LFS，直接打开 Release 页面下载安装包即可。
 
 ## 使用说明
 
