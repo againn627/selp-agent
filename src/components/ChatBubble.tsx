@@ -10,10 +10,10 @@ import {
   FolderSearch,
   Globe,
   History,
+  Lightbulb,
   PackagePlus,
   Save,
   Search,
-  Sparkles,
   Terminal,
   Wrench,
   type LucideIcon,
@@ -194,7 +194,7 @@ function ThinkingCard({ content, loading }: { content: string; loading?: boolean
     <div className="process-item">
       <button className="process-item__header" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
         <span className="process-item__tool-icon" aria-hidden="true">
-          <Sparkles size={16} strokeWidth={1.8} />
+          <Lightbulb size={16} strokeWidth={1.8} />
         </span>
         <span>{loading ? '正在思考' : '思考完成'}</span>
       </button>
