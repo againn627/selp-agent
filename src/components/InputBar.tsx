@@ -16,7 +16,7 @@ export default function InputBar() {
   const autoResize = useCallback(() => {
     const el = textareaRef.current
     if (!el) return
-    el.style.height = '76px'
+    el.style.height = '40px'
     el.style.height = Math.min(el.scrollHeight, 200) + 'px'
   }, [])
 
@@ -66,10 +66,9 @@ export default function InputBar() {
   return (
     <div className="input-bar">
       <div className="input-bar__container">
-        {loading && <div className="input-bar__status">{statusText}</div>}
         <textarea
           ref={textareaRef}
-          className={`input-bar__textarea ${loading ? 'input-bar__textarea--busy' : ''}`}
+          className="input-bar__textarea"
           placeholder={disabled && !loading ? '请先配置模型...' : '输入你的问题... (Enter 发送, Shift+Enter 换行)'}
           rows={1}
           onInput={autoResize}

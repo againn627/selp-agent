@@ -21,13 +21,9 @@
 .titlebar__icon {
   width: 16px; height: 16px;
   border-radius: 4px;
-  background: var(--blue);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 10px;
-  color: var(--bg-crust);
-  font-weight: 700;
+  display: block;
+  object-fit: contain;
+  user-select: none;
 }
 
 .titlebar__title {

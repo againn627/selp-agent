@@ -1,5 +1,6 @@
 import { app, BrowserWindow, ipcMain, dialog } from 'electron'
 import path from 'path'
+import { existsSync } from 'fs'
 import { spawn, ChildProcess } from 'child_process'
 
 let mainWindow: BrowserWindow | null = null
@@ -67,13 +68,24 @@ async function startBackend(): Promise<void> {
   }
 
   return new Promise((resolve, reject) => {
-    const pythonPath = process.env.SELPA_PYTHON_PATH || 'python'
-    console.log(`[electron] 使用 Python: ${pythonPath}`)
-    backendProcess = spawn(pythonPath, ['-m', 'selp_agent.server'], {
-      cwd: app.getAppPath(),
+    const packagedBackend = path.join(process.resourcesPath, 'backend', 'selp-agent-backend.exe')
+    const command = isDev ? (process.env.SELPA_PYTHON_PATH || 'python') : packagedBackend
+    const args = isDev ? ['-m', 'selp_agent.server'] : []
+    const cwd = isDev ? app.getAppPath() : path.dirname(packagedBackend)
+    if (!isDev && !existsSync(packagedBackend)) {
+      reject(new Error(`安装包缺少后端文件：${packagedBackend}`))
+      return
+    }
+    console.log(`[electron] 启动后端: ${command}`)
+    backendProcess = spawn(command, args, {
+      cwd,
       stdio: 'inherit',
       windowsHide: true,
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
+      env: {
+        ...process.env,
+        SELPA_USER_DATA_DIR: expectedDir,
+        PYTHONIOENCODING: 'utf-8',
+      },
     })
     backendProcess.on('error', (err) => reject(new Error(`启动后端失败: ${err.message}`)))
     backendProcess.on('exit', (code) => {

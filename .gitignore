@@ -14,6 +14,7 @@ node_modules/
 dist/
 dist-electron/
 release/
+.packaging/
 
 # Local application data. Real user data belongs in ~/.selp-agent.
 .selp-agent-data/

@@ -1,10 +1,126 @@
 import { useState } from 'react'
 import { marked } from 'marked'
+import {
+  Bot,
+  BookOpen,
+  FilePenLine,
+  FilePlus2,
+  FileText,
+  FolderOpen,
+  FolderSearch,
+  Globe,
+  History,
+  PackagePlus,
+  Save,
+  Search,
+  Sparkles,
+  Terminal,
+  Wrench,
+  type LucideIcon,
+} from 'lucide-react'
 import type { ChatBubble as ChatBubbleType } from '@/types'
 
 marked.setOptions({ breaks: false, gfm: true, async: false })
 
 const PLAN_TOOL_NAMES = ['plan']
+
+interface ToolDisplayConfig {
+  label: string
+  icon: LucideIcon
+}
+
+const TOOL_DISPLAY: Record<string, ToolDisplayConfig> = {
+  run_shell: { label: '执行命令', icon: Terminal },
+  read_file: { label: '读取文件', icon: FileText },
+  write_file: { label: '写入文件', icon: FilePlus2 },
+  edit_file: { label: '编辑文件', icon: FilePenLine },
+  list_files: { label: '浏览目录', icon: FolderOpen },
+  glob_files: { label: '查找文件', icon: FolderSearch },
+  grep_files: { label: '搜索内容', icon: Search },
+  web_fetch: { label: '获取网页', icon: Globe },
+  call_agent: { label: '探索项目', icon: Bot },
+  install_skill: { label: '安装技能', icon: PackagePlus },
+  save_as_skill: { label: '保存技能', icon: Save },
+  read_skill: { label: '读取技能', icon: BookOpen },
+  get_tool_results: { label: '查看历史结果', icon: History },
+}
+
+type ToolArgs = Record<string, unknown>
+
+function previewValue(value: unknown): string {
+  if (typeof value === 'string') return value.replace(/\s+/g, ' ').trim()
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  if (Array.isArray(value)) return value.map(previewValue).filter(Boolean).join(', ')
+  if (value && typeof value === 'object') return JSON.stringify(value)
+  return ''
+}
+
+function joinPreview(...values: unknown[]): string {
+  return values.map(previewValue).filter(Boolean).join(' · ')
+}
+
+function formatToolArgsPreview(toolName: string, rawArgs?: string): string {
+  if (!rawArgs) return ''
+
+  let args: ToolArgs
+  try {
+    const parsed = JSON.parse(rawArgs)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return ''
+    args = parsed as ToolArgs
+  } catch {
+    return ''
+  }
+
+  let preview = ''
+  switch (toolName) {
+    case 'run_shell':
+      preview = previewValue(args.command)
+      break
+    case 'read_file': {
+      const path = previewValue(args.path)
+      const offset = typeof args.offset === 'number' ? args.offset : 1
+      const lines = typeof args.lines === 'number' ? args.lines : 0
+      const range = lines > 0 ? `第 ${offset}-${offset + lines - 1} 行` : ''
+      preview = joinPreview(path, range)
+      break
+    }
+    case 'write_file':
+    case 'edit_file':
+    case 'list_files':
+      preview = previewValue(args.path)
+      break
+    case 'glob_files':
+      preview = joinPreview(args.pattern, args.path)
+      break
+    case 'grep_files':
+      preview = joinPreview(args.pattern, args.path, args.file_type)
+      break
+    case 'web_fetch':
+      preview = previewValue(args.url)
+      break
+    case 'call_agent':
+      preview = previewValue(args.task)
+      break
+    case 'install_skill':
+      preview = previewValue(args.source_dir)
+      break
+    case 'save_as_skill': {
+      const skillMd = typeof args.skill_md === 'string' ? args.skill_md : ''
+      preview = skillMd.match(/^name:\s*(.+)$/m)?.[1]?.trim() || ''
+      break
+    }
+    case 'read_skill':
+      preview = previewValue(args.skill_name)
+      break
+    case 'get_tool_results':
+      preview = previewValue(args.message_ids)
+      break
+    default:
+      preview = Object.values(args).slice(0, 2).map(previewValue).filter(Boolean).join(' · ')
+  }
+
+  return preview.length > 120 ? `${preview.slice(0, 120)}...` : preview
+}
 
 interface Props {
   bubble: ChatBubbleType
@@ -76,8 +192,10 @@ function ThinkingCard({ content, loading }: { content: string; loading?: boolean
   const [expanded, setExpanded] = useState(false)
   return (
     <div className="process-item">
-      <button className="process-item__header" onClick={() => setExpanded(!expanded)}>
-        <DisclosureIcon expanded={expanded} />
+      <button className="process-item__header" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
+        <span className="process-item__tool-icon" aria-hidden="true">
+          <Sparkles size={16} strokeWidth={1.8} />
+        </span>
         <span>{loading ? '正在思考' : '思考完成'}</span>
       </button>
       {expanded && content && <div className="process-item__body">{content}</div>}
@@ -179,16 +297,17 @@ function StepList({ steps }: { steps: Array<{ id?: string; name?: string; status
 
 function ToolCard({ bubble }: { bubble: ChatBubbleType }) {
   const [expanded, setExpanded] = useState(false)
-  const argsPreview = bubble.tool_args
-    ? bubble.tool_args.length > 96 ? `${bubble.tool_args.slice(0, 96)}...` : bubble.tool_args
-    : ''
+  const toolName = bubble.tool_name || ''
+  const display = TOOL_DISPLAY[toolName] || { label: toolName || '工具调用', icon: Wrench }
+  const ToolIcon = display.icon
+  const argsPreview = formatToolArgsPreview(toolName, bubble.tool_args)
 
   return (
     <div className="process-item">
-      <button className="process-item__header" onClick={() => setExpanded(!expanded)}>
-        <DisclosureIcon expanded={expanded} />
-        <span className="process-item__name">{bubble.tool_name || '工具调用'}</span>
-        <code className="process-item__preview">{argsPreview}</code>
+      <button className="process-item__header" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
+        <span className="process-item__tool-icon" aria-hidden="true"><ToolIcon size={16} strokeWidth={1.8} /></span>
+        <span className="process-item__name">{display.label}</span>
+        {argsPreview && <code className="process-item__preview" title={argsPreview}>{argsPreview}</code>}
       </button>
       {expanded && (bubble.tool_args || bubble.tool_result) && (
         <div className="process-item__body process-item__body--tool">
@@ -204,8 +323,10 @@ function SubAgentCard({ bubble }: { bubble: ChatBubbleType }) {
   const [expanded, setExpanded] = useState(Boolean(bubble.loading))
   return (
     <div className="process-item process-item--agent">
-      <button className="process-item__header" onClick={() => setExpanded(!expanded)}>
-        <DisclosureIcon expanded={expanded} />
+      <button className="process-item__header" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
+        <span className="process-item__tool-icon process-item__tool-icon--agent" aria-hidden="true">
+          <Bot size={16} strokeWidth={1.8} />
+        </span>
         <span className="process-item__name">探索任务</span>
         <span className="process-item__preview">{bubble.loading ? '运行中' : bubble.status === 'success' ? '已完成' : '执行失败'}</span>
       </button>

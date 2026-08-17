@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import locale
 import os
 import platform
 import re
@@ -30,6 +31,7 @@ _NODE_COMMAND_RE = re.compile(r"(?i)(?:^|[\s;&|])(node|npm|npx)(?:\.exe|\.cmd)?(
 
 RuntimeComponent = Literal["python", "node"]
 RUNTIME_COMPONENTS: tuple[RuntimeComponent, ...] = ("python", "node")
+VerificationCommand = tuple[str, list[str]]
 
 
 class SharedRuntimeManager:
@@ -268,8 +270,8 @@ class SharedRuntimeManager:
                 raise RuntimeError(f"安装 pip 失败: {detail[-1000:]}")
             self._set_phase("python", "verifying")
             self._verify_commands([
-                [str(python), "--version"],
-                [str(staged / "Scripts" / "pip.exe"), "--version"],
+                ("python.exe", [str(python), "--version"]),
+                ("pip.exe", [str(staged / "Scripts" / "pip.exe"), "--version"]),
             ])
             self._replace_directory(staged, self.python_dir)
         self.logger.info("共享 Python 已安装: path=%s", self.python_executable)
@@ -296,11 +298,7 @@ class SharedRuntimeManager:
                 raise RuntimeError("Node.js 压缩包结构不符合预期")
             staged = candidates[0]
             self._set_phase("node", "verifying")
-            self._verify_commands([
-                [str(staged / "node.exe"), "--version"],
-                [str(staged / "npm.cmd"), "--version"],
-                [str(staged / "npx.cmd"), "--version"],
-            ])
+            self._verify_commands(self._node_verification_commands(staged))
             self._replace_directory(staged, self.node_dir)
         self.logger.info("共享 Node.js 已安装: path=%s", self.node_executable)
 
@@ -335,22 +333,38 @@ class SharedRuntimeManager:
         path_file.write_text(content, encoding="utf-8")
 
     @staticmethod
-    def _verify_commands(commands: list[list[str]]) -> None:
-        for command in commands:
-            executable = command[0]
-            if os.name == "nt" and executable.lower().endswith(".cmd"):
-                command = [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/s", "/c", *command]
+    def _node_verification_commands(node_dir: Path) -> list[VerificationCommand]:
+        node = node_dir / "node.exe"
+        npm_bin = node_dir / "node_modules" / "npm" / "bin"
+        return [
+            ("node.exe", [str(node), "--version"]),
+            ("npm.cmd", [str(node), str(npm_bin / "npm-cli.js"), "--version"]),
+            ("npx.cmd", [str(node), str(npm_bin / "npx-cli.js"), "--version"]),
+        ]
+
+    @staticmethod
+    def _decode_process_output(data: bytes) -> str:
+        if not data:
+            return ""
+        encodings = ["utf-8", locale.getpreferredencoding(False)]
+        for encoding in dict.fromkeys(encodings):
+            try:
+                return data.decode(encoding).strip()
+            except (UnicodeDecodeError, LookupError):
+                continue
+        return data.decode("utf-8", errors="replace").strip()
+
+    @classmethod
+    def _verify_commands(cls, commands: list[VerificationCommand]) -> None:
+        for display_name, command in commands:
             result = subprocess.run(
                 command,
                 capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
                 timeout=30,
             )
             if result.returncode != 0:
-                detail = (result.stderr or result.stdout).strip()
-                raise RuntimeError(f"运行时验证失败: {Path(executable).name}: {detail[-500:]}")
+                detail = cls._decode_process_output(result.stderr or result.stdout)
+                raise RuntimeError(f"运行时验证失败: {display_name}: {detail[-500:]}")
 
     @staticmethod
     def _replace_directory(source: Path, destination: Path) -> None:

@@ -10,6 +10,7 @@ from ..config import resolve_project_path
 # ripgrep 二进制路径（项目自带，无需用户安装）
 _VENDOR_DIR = Path(__file__).parent.parent / "vendor"
 _RG_PATH = _VENDOR_DIR / "rg.exe"
+_SUBPROCESS_CREATION_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 # selp-agent 自身代码目录（禁止搜索）
 _APP_ROOT = None
@@ -60,6 +61,7 @@ def _glob_files(pattern: str, path: str = ".") -> str:
             [_rg_bin(), "--files", "--glob", pattern, "--sort", "modified", str(p)],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=60,
+            creationflags=_SUBPROCESS_CREATION_FLAGS,
         )
     except FileNotFoundError:
         return "ripgrep (rg) 未找到，请确保 rg.exe 在 vendor/ 目录或系统 PATH 中"
@@ -130,6 +132,7 @@ def _grep_files(
         result = subprocess.run(
             args, capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=60,
+            creationflags=_SUBPROCESS_CREATION_FLAGS,
         )
     except FileNotFoundError:
         return "ripgrep (rg) 未找到，请确保 rg.exe 在 vendor/ 目录或系统 PATH 中"

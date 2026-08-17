@@ -2,27 +2,85 @@
   "name": "selp-agent",
   "version": "0.1.0",
   "description": "Selp Agent - AI 编码助手",
+  "author": "Selp Agent",
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "dev:web": "cross-env VITE_ELECTRON=false vite",
-    "build": "vite build"
+    "build": "vite build",
+    "build:backend": "python -m PyInstaller --noconfirm --clean --distpath dist-backend --workpath build/backend selp-agent-backend.spec",
+    "build:app": "npm run build && npm run build:backend",
+    "prepare:pack": "node scripts/prepare-package.mjs",
+    "pack:win": "npm run prepare:pack && electron-builder --win nsis --x64",
+    "dist:win": "npm run build:app && npm run pack:win"
   },
   "dependencies": {
+    "lucide-react": "^0.468.0",
+    "marked": "^15.0.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "zustand": "^5.0.0",
-    "marked": "^15.0.0"
+    "zustand": "^5.0.0"
   },
   "devDependencies": {
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.0",
-    "electron": "^34.0.0",
     "cross-env": "^7.0.3",
+    "electron": "^34.0.0",
+    "electron-builder": "^26.0.12",
     "typescript": "^5.7.0",
     "vite": "^6.0.0",
     "vite-plugin-electron": "^0.28.7",
     "vite-plugin-electron-renderer": "^0.14.0"
+  },
+  "build": {
+    "appId": "com.selp.agent",
+    "productName": "Selp Agent",
+    "asar": true,
+    "compression": "maximum",
+    "directories": {
+      "app": ".packaging/app",
+      "output": "release",
+      "buildResources": "public"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json",
+      "!.pytest_cache",
+      "!.pytest_cache/**/*",
+      "!node_modules/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "dist-backend/selp-agent-backend",
+        "to": "backend",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "icon.ico",
+      "artifactName": "${productName}-Setup-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "Selp Agent",
+      "deleteAppDataOnUninstall": false
+    }
   }
 }

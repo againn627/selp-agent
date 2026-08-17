@@ -147,27 +147,19 @@ def get_project_roots(hash_id: str | None = None) -> list[Path]:
 
 
 def resolve_project_path(path: str) -> Path:
-    """默认工作区按用户目录解析；项目模式限制在项目目录集合内。"""
+    """相对路径按当前项目解析，绝对路径允许直接访问。"""
     candidate = Path(path).expanduser()
+    if candidate.is_absolute():
+        return candidate.resolve()
+
     project_hash = get_current_project_hash()
     if not project_hash:
-        if not candidate.is_absolute():
-            candidate = Path.home() / candidate
-        return candidate.resolve()
+        return (Path.home() / candidate).resolve()
 
     roots = get_project_roots(project_hash)
     if not roots:
         raise ValueError("当前项目没有可用目录")
-    if not candidate.is_absolute():
-        candidate = roots[0] / candidate
-    resolved = candidate.resolve()
-    for root in roots:
-        try:
-            resolved.relative_to(root)
-            return resolved
-        except ValueError:
-            continue
-    raise ValueError(f"路径不在当前项目目录内: {resolved}")
+    return (roots[0] / candidate).resolve()
 
 
 def load_config_dict() -> dict[str, Any]:

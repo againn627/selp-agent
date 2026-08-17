@@ -245,6 +245,20 @@
   font-weight: 500;
 }
 
+.process-item__tool-icon {
+  display: inline-flex;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  align-items: center;
+  justify-content: center;
+  color: var(--blue);
+}
+
+.process-item__tool-icon svg { display: block; }
+
+.process-item__tool-icon--agent { color: var(--green); }
+
 .process-item__preview {
   min-width: 0;
   overflow: hidden;

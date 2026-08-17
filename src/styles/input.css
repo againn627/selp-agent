@@ -11,27 +11,18 @@
   background: var(--bg-surface0);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  padding: 11px 13px;
+  padding: 11px 8px 7px 13px;
   transition: border-color var(--transition);
 }
 .input-bar__container:focus-within { border-color: var(--blue); }
-
-.input-bar__status {
-  position: absolute;
-  top: 11px;
-  left: 13px;
-  color: var(--blue);
-  font-size: var(--font-sm);
-  line-height: 1.5;
-}
 
 .input-bar__textarea {
   display: block;
   width: 100%;
   resize: none;
-  min-height: 76px;
+  min-height: 40px;
   max-height: 200px;
-  padding: 0 0 40px 0;
+  padding: 0;
   font-size: var(--font-base);
   line-height: 1.5;
   color: var(--text);
@@ -39,24 +30,23 @@
   border: none;
   outline: none;
 }
-.input-bar__textarea--busy { padding-top: 24px; }
 .input-bar__textarea::placeholder { color: var(--text-placeholder); }
 
 /* 右下角：模型选择 + 发送 */
 .input-bar__actions {
-  position: absolute;
-  right: 14px;
-  bottom: 12px;
+  position: relative;
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
+  margin-top: 4px;
 }
 
 .input-bar__model-btn {
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 36px;
+  height: 30px;
   padding: 0 10px;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -78,7 +68,7 @@
 }
 
 .input-bar__send {
-  width: 32px; height: 32px;
+  width: 30px; height: 30px;
   display: flex;
   align-items: center;
   justify-content: center;

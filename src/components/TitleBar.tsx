@@ -7,7 +7,7 @@ export default function TitleBar() {
   return (
     <div className="titlebar">
       <div className="titlebar__left">
-        <div className="titlebar__icon">S</div>
+        <img className="titlebar__icon" src="icon.png" alt="" draggable={false} />
         <span className="titlebar__title">Selp Agent</span>
       </div>
 

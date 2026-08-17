@@ -74,7 +74,32 @@ python -m selp_agent.server
 npm run build
 ```
 
-当前阶段只生成 `dist/` 和 `dist-electron/`；桌面安装包会在界面与功能稳定后再统一配置。
+该命令只生成 `dist/` 和 `dist-electron/`，适合检查前端生产构建。
+
+### 生成 Windows 安装包
+
+打包环境需要 Windows x64、Node.js/npm、Python 3.11+，以及当前项目的前后端依赖。首次准备打包环境时安装：
+
+```bash
+npm install
+python -m pip install -e . pyinstaller
+```
+
+生成完整的 Windows x64 NSIS 安装程序：
+
+```bash
+npm run dist:win
+```
+
+也可以直接双击项目根目录下的 `build-installer.bat`。脚本会检查环境、安装构建依赖、生成安装包，并在成功后打开产物目录。
+
+该命令会依次构建 React/Electron、将 Python 后端冻结为独立目录，并生成：
+
+```text
+release/Selp Agent-Setup-<版本>-x64.exe
+```
+
+最终安装包不要求目标电脑预装 Python 或 Node.js。供 Skill 使用的共享 Python/Node 运行时仍会在应用首次启动时下载到 `~/.selp-agent/runtime/`。
 
 ## 配置说明
 
