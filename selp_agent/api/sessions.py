@@ -135,7 +135,7 @@ def generate_session_title(session_id: str, req: GenerateTitleReq) -> dict[str, 
                     {"role": "user", "content": prompt},
                 ],
                 temperature=0.2,
-                max_tokens=30,
+                max_tokens=None,
             )
             title = _clean_generated_title(generated, fallback)
         except Exception:

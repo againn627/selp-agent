@@ -24,6 +24,27 @@ function stopBubble(bubble: ChatBubble): ChatBubble {
 
 function messagesToBubbles(messages: Message[]): ChatBubble[] {
   const bubbles: ChatBubble[] = []
+  const appendSubAgent = (message: Message, toolBubble: ChatBubble) => {
+    if (!message.sub_agent_messages) return
+    const children = messagesToBubbles(message.sub_agent_messages)
+    const alreadyAdded = bubbles.some(
+      (bubble) => bubble.role === 'sub_agent' && bubble.tool_call_id === message.tool_call_id,
+    )
+    if (!alreadyAdded) {
+      bubbles.push({
+        id: nextId(),
+        role: 'sub_agent',
+        content: 'explore',
+        loading: false,
+        status: 'success',
+        agent_type: 'explore',
+        tool_call_id: message.tool_call_id,
+        children,
+      })
+    }
+    toolBubble.children = undefined
+  }
+
   for (const msg of messages) {
     const kind = msg.kind || msg.role
     if (kind === 'user') {
@@ -37,26 +58,32 @@ function messagesToBubbles(messages: Message[]): ChatBubble[] {
         ? msg.tool_args
         : JSON.stringify(msg.tool_args || {})
       if (kind === 'tool_call') {
-        bubbles.push({
+        const toolBubble: ChatBubble = {
           id: nextId(), role: 'tool', content: '', message_id: msg.id,
-          tool_name: msg.tool_name, tool_args: toolArgs, tool_call_id: msg.tool_call_id,
+          tool_name: msg.tool_name, tool_args: toolArgs, tool_result: msg.tool_result,
+          tool_call_id: msg.tool_call_id,
           created_at: msg.created_at,
-        })
+        }
+        bubbles.push(toolBubble)
+        appendSubAgent(msg, toolBubble)
       } else {
         const target = bubbles
           .slice()
           .reverse()
           .find((bubble) => bubble.role === 'tool' && bubble.tool_call_id && bubble.tool_call_id === msg.tool_call_id)
         if (target) {
-          target.tool_result = msg.content
+          target.tool_result = msg.tool_result || msg.content
           if (!target.tool_name) target.tool_name = msg.tool_name
+          appendSubAgent(msg, target)
         } else {
-          bubbles.push({
+          const toolBubble: ChatBubble = {
             id: nextId(), role: 'tool', content: '', message_id: msg.id,
-            tool_name: msg.tool_name, tool_args: toolArgs, tool_result: msg.content,
+            tool_name: msg.tool_name, tool_args: toolArgs, tool_result: msg.tool_result || msg.content,
             tool_call_id: msg.tool_call_id,
             created_at: msg.created_at,
-          })
+          }
+          bubbles.push(toolBubble)
+          appendSubAgent(msg, toolBubble)
         }
       }
     }
@@ -164,7 +191,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set({ loading: true, statusText: '思考中...' })
     const currentTitle = useSessionStore.getState().sessions.find((session) => session.id === sessionId)?.title || ''
     const shouldGenerateTitle = ['默认会话', '新会话', ''].includes(currentTitle.trim())
-    let titleRequested = false
 
     const controller = new AbortController()
     abortController = controller
@@ -181,6 +207,17 @@ export const useChatStore = create<ChatState>((set, get) => ({
         get().handleSSEEvent({ type: 'error', error: `请求失败: ${res.status} ${errText}` })
         return
       }
+
+      // 标题请求独立于 SSE 流。消息接口返回成功时后端已经完成首条消息入库，
+      // 此时发起标题接口不会依赖某个流事件是否被前端解析到。
+      if (shouldGenerateTitle) {
+        void api.generateSessionTitle(sessionId, text)
+          .then(({ title }) => {
+            if (title) useSessionStore.getState().updateSessionTitle(sessionId, title)
+          })
+          .catch(() => { /* title generation must not affect chat */ })
+      }
+
       const reader = res.body?.getReader()
       if (!reader) { get().handleSSEEvent({ type: 'error', error: '无法读取响应流' }); return }
 
@@ -198,14 +235,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
           try {
             const event = JSON.parse(trimmed.slice(6)) as SSEEvent
             get().handleSSEEvent(event)
-            if (event.type === 'user_message' && shouldGenerateTitle && !titleRequested) {
-              titleRequested = true
-              void api.generateSessionTitle(sessionId, text)
-                .then(({ title }) => {
-                  if (title) useSessionStore.getState().updateSessionTitle(sessionId, title)
-                })
-                .catch(() => { /* title generation must not affect chat */ })
-            }
           } catch { /* skip malformed */ }
         }
       }
@@ -235,6 +264,21 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   handleSSEEvent: (event: SSEEvent) => {
+    if (event.type === 'sub_agent_start') {
+      const bubbles = get().bubbles
+      const id = nextId()
+      subAgentContainerId = id
+      set({ bubbles: [...bubbles, {
+        id,
+        role: 'sub_agent',
+        content: event.agent_type || 'explore',
+        loading: true,
+        agent_type: event.agent_type,
+        children: [],
+      }] })
+      return
+    }
+
     // ── 子 Agent 事件路由 ──
     if (event.source === 'sub_agent') {
       // finished/error 由 sub_agent_end 处理，忽略
@@ -385,12 +429,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
         if (bid !== null && bid !== undefined) {
           set({ bubbles: bubbles.map(b => b.id === bid ? { ...b, tool_result: event.result, loading: false, tool_name: event.name || b.tool_name } : b) })
         }
-        break
-      }
-      case 'sub_agent_start': {
-        const id = nextId()
-        subAgentContainerId = id
-        set({ bubbles: [...bubbles, { id, role: 'sub_agent', content: event.agent_type || 'explore', loading: true, agent_type: event.agent_type, children: [] }] })
         break
       }
       case 'compact_start': {

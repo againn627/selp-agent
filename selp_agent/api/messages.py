@@ -5,9 +5,66 @@ from __future__ import annotations
 from fastapi import APIRouter, Query
 
 from .._backend_ref import get_backend
+from ..memory.sub_manager import SubMemory
 
 
 router = APIRouter()
+
+
+def _enrich_sub_agent(messages: list[dict], sub_memory: SubMemory) -> None:
+    import json
+    for item in messages:
+        sub_session_id = item.get("sub_session_id")
+        if not sub_session_id or item.get("tool_name") != "call_agent":
+            continue
+        children: list[dict] = []
+        pending: dict[str, dict] = {}
+        for message in sub_memory.get_messages_since(sub_session_id):
+            kind = message.get("kind") or message.get("role")
+            if kind == "thinking":
+                children.append({
+                    "id": message.get("id"),
+                    "role": "thinking",
+                    "kind": "thinking",
+                    "content": message.get("content", ""),
+                    "created_at": message.get("created_at"),
+                })
+            elif kind == "assistant":
+                children.append({
+                    "id": message.get("id"),
+                    "role": "assistant",
+                    "kind": "assistant",
+                    "content": message.get("content", ""),
+                    "created_at": message.get("created_at"),
+                })
+            elif kind == "tool_call":
+                child = {
+                    "id": message.get("id"),
+                    "role": "tool",
+                    "kind": "tool_call",
+                    "content": "",
+                    "tool_name": message.get("tool_name", ""),
+                    "tool_args": json.dumps(message.get("tool_args") or {}, ensure_ascii=False),
+                    "tool_call_id": message.get("tool_call_id", ""),
+                    "created_at": message.get("created_at"),
+                }
+                pending[child["tool_call_id"] or child["tool_name"]] = child
+                children.append(child)
+            elif kind == "tool_result":
+                key = message.get("tool_call_id", "") or message.get("tool_name", "")
+                if key in pending:
+                    pending[key]["tool_result"] = message.get("content", "")
+                else:
+                    children.append({
+                        "id": message.get("id"),
+                        "role": "tool_result",
+                        "kind": "tool_result",
+                        "content": message.get("content", ""),
+                        "tool_name": message.get("tool_name", ""),
+                        "tool_call_id": message.get("tool_call_id", ""),
+                        "created_at": message.get("created_at"),
+                    })
+        item["sub_agent_messages"] = children
 
 
 @router.get("/api/sessions/{session_id}/messages")
@@ -25,6 +82,18 @@ def get_messages(
     has_more = len(messages) > limit
     if has_more:
         messages = messages[-limit:]
+    tool_calls = {
+        message.get("tool_call_id"): message
+        for message in messages
+        if message.get("kind") == "tool_call" and message.get("tool_call_id")
+    }
+    for message in messages:
+        sub_session_id = message.get("sub_session_id")
+        if sub_session_id and message.get("kind") == "tool_result":
+            call = tool_calls.get(message.get("tool_call_id"))
+            if call is not None:
+                call["sub_session_id"] = sub_session_id
+    _enrich_sub_agent(messages, SubMemory(b.memory.store))
     return {
         "session_id": session_id,
         "messages": messages,

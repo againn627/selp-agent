@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from ..logging_utils import get_logger
+from ..memory.sub_manager import SubMemory
 from .loop import run_agent_sync
 
 logger = get_logger("selp_agent.agent.explore")
@@ -22,9 +23,6 @@ EXPLORE_PROMPT = """\
 """
 
 ALLOWED_TOOLS = ["read_file", "list_files", "glob_files", "grep_files"]
-MAX_TURNS = 20
-
-
 def run_explore_agent(
     task: str,
     llm,
@@ -40,7 +38,12 @@ def run_explore_agent(
     cancelled: 共享的取消标志。
     """
     sub_tools = tools.subset(ALLOWED_TOOLS)
-    sub_session_id = memory.create_session("explore-sub")
+    sub_memory = SubMemory(memory.store)
+    sub_session_id = sub_memory.create_session(
+        parent_session_id=session_id,
+        agent_type="explore",
+    )
+    sub_memory.record_user_message(sub_session_id, task)
     result_buffer: list[str] = []
 
     def emit(event: dict) -> None:
@@ -71,11 +74,11 @@ def run_explore_agent(
         run_agent_sync(
             llm=llm,
             tools=sub_tools,
-            memory=memory,
+            memory=sub_memory,
             session_id=sub_session_id,
             system_prompt=EXPLORE_PROMPT,
-            user_input=task,
-            max_turns=MAX_TURNS,
+            user_input="",
+            max_turns=None,
             callbacks=make_callbacks(),
             cancelled=cancelled,
         )
@@ -85,6 +88,7 @@ def run_explore_agent(
 
     status = "success" if result_buffer else "error"
     final_text = result_buffer[-1] if result_buffer else ""
+    sub_memory.update_status(sub_session_id, status)
 
     emit({
         "type": "sub_agent_end",

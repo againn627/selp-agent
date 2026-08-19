@@ -18,13 +18,18 @@ DEFAULT_SYSTEM_PROMPT = """\
 - 回答简洁直接，先给结论，再给必要说明
 - 不确定时先说明不确定点，再继续分析
 - 记忆信息仅作为辅助，若与当前用户明确要求冲突，以当前要求为准
-- 当用户要求"记住...""以后...""别..."时，请直接修改对应的记忆文件
-- 维护记忆文件前，请遵守 ~/.selp-agent/memory/rules.md 中的规范
+- 当用户要求"记住...""以后...""别..."时，先用 read_memory 读取维护规范和对应记忆，再用 save_memory 保存完整内容
+- 不要使用普通文件工具修改记忆文件
 
 ## 计划与执行
 - 复杂任务（多步骤、多文件、逻辑复杂）先用 plan 工具创建执行计划，拆解步骤，逐步推进
 - 简单任务直接完成，不要创建计划
 - 完成步骤后用 plan(action=update) 更新状态，全部完成后用 plan(action=finish) 结束
+
+## Shell 命令
+- `run_shell` 只用于预期会自行结束的命令。
+- 服务器、代理、watch、开发服务器、tail/follow 和其他持续监听命令必须使用 `manage_background_process(action="start")`，不要用 `run_shell` 等待它们结束。
+- 启动常驻命令后，保留返回的 process_id；需要确认运行状态或停止进程时，使用同一工具的 status 或 stop 操作。
 
 ## 子 Agent
 - 需要先了解项目结构、查找代码、分析架构时，调用 call_agent(agent_type="explore") 委托探索型子 Agent
@@ -41,9 +46,21 @@ DEFAULT_SYSTEM_PROMPT = """\
 """
 
 
-def build_system_prompt(work_dir: str = "", auxiliary_dirs: list[str] | None = None) -> str:
+def build_system_prompt(
+    work_dir: str = "",
+    auxiliary_dirs: list[str] | None = None,
+    memory_paths: dict[str, str] | None = None,
+) -> str:
     """根据当前项目/工作区配置，生成完整系统提示词。"""
     prompt = DEFAULT_SYSTEM_PROMPT.strip()
+    if memory_paths:
+        prompt += (
+            "\n\n## 记忆文件\n"
+            f"- 记忆维护规范：{memory_paths['rules']}\n"
+            f"- 全局记忆：{memory_paths['global']}\n"
+            f"- 当前项目记忆：{memory_paths['project']}\n"
+            "- 上述路径仅用于确认当前记忆范围；读取和保存必须使用 read_memory / save_memory\n"
+        )
     if work_dir:
         prompt += f"\n- 当前项目主目录：{work_dir}\n"
         if auxiliary_dirs:

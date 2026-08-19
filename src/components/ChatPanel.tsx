@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ArrowDown, MessagesSquare } from 'lucide-react'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import type { ChatBubble as ChatBubbleType } from '@/types'
@@ -66,12 +67,37 @@ export default function ChatPanel() {
   const loadingOlderMessages = useChatStore((state) => state.loadingOlderMessages)
   const hasMoreMessages = useChatStore((state) => state.hasMoreMessages)
   const loadOlderMessages = useChatStore((state) => state.loadOlderMessages)
+  const messageSessionId = useChatStore((state) => state.messageSessionId)
   const currentSessionId = useSessionStore((state) => state.currentSessionId)
   const sessions = useSessionStore((state) => state.sessions)
   const scrollRef = useRef<HTMLDivElement>(null)
   const atBottomRef = useRef(true)
   const prependScrollRef = useRef<{ height: number; top: number } | null>(null)
+  const turnRefs = useRef(new Map<number, HTMLElement>())
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false)
+  const [activeTurnId, setActiveTurnId] = useState<number | null>(null)
+  const [hoveredTurn, setHoveredTurn] = useState<{ text: string; top: number; left: number } | null>(null)
   const turns = useMemo(() => groupIntoTurns(bubbles), [bubbles])
+
+  const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
+    const element = scrollRef.current
+    if (!element) return
+    atBottomRef.current = true
+    setShowScrollToBottom(false)
+    element.scrollTo({ top: element.scrollHeight, behavior })
+  }
+
+  const updateActiveTurn = () => {
+    const element = scrollRef.current
+    if (!element || turns.length === 0) return
+    const top = element.getBoundingClientRect().top + 120
+    let visibleId = turns[0].id
+    for (const turn of turns) {
+      const node = turnRefs.current.get(turn.id)
+      if (node && node.getBoundingClientRect().top <= top) visibleId = turn.id
+    }
+    setActiveTurnId((current) => current === visibleId ? current : visibleId)
+  }
 
   useLayoutEffect(() => {
     const pending = prependScrollRef.current
@@ -85,12 +111,28 @@ export default function ChatPanel() {
     if (atBottomRef.current && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight
     }
+    updateActiveTurn()
   }, [bubbles])
+
+  // 发送新消息时无论之前停留在哪一轮，都回到底部查看最新回复。
+  useEffect(() => {
+    if (loading) scrollToBottom()
+  }, [loading])
+
+  // 切换会话并完成消息加载后，从底部开始浏览最新内容。
+  useEffect(() => {
+    if (!messageSessionId || messageSessionId !== currentSessionId) return
+    atBottomRef.current = true
+    setShowScrollToBottom(false)
+    requestAnimationFrame(() => scrollToBottom('auto'))
+  }, [messageSessionId, currentSessionId])
 
   const handleScroll = () => {
     if (!scrollRef.current) return
     const element = scrollRef.current
     atBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 30
+    setShowScrollToBottom(!atBottomRef.current)
+    updateActiveTurn()
     if (
       element.scrollTop < 80
       && hasMoreMessages
@@ -109,34 +151,106 @@ export default function ChatPanel() {
   }
 
   const currentSession = sessions.find((session) => session.id === currentSessionId)
+  const getTurnLabel = (turn: ChatTurn, index: number) => (
+    `第 ${index + 1} 轮${turn.user?.content ? `：${turn.user.content.slice(0, 60)}` : ''}`
+  )
+
+  const showTurnTooltip = (event: React.MouseEvent<HTMLButtonElement>, label: string) => {
+    const shell = event.currentTarget.closest('.chat-scroll-shell')
+    if (!shell) return
+    const buttonRect = event.currentTarget.getBoundingClientRect()
+    const shellRect = shell.getBoundingClientRect()
+    setHoveredTurn({
+      text: label,
+      top: buttonRect.top - shellRect.top + buttonRect.height / 2,
+      left: buttonRect.right - shellRect.left + 10,
+    })
+  }
+
+  const jumpToTurn = (turn: ChatTurn) => {
+    const node = turnRefs.current.get(turn.id)
+    if (!node) return
+    node.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    setActiveTurnId(turn.id)
+  }
 
   return (
     <div className="chat-area">
       <div className="chat-header">
+        <MessagesSquare className="chat-header__icon" size={16} strokeWidth={1.8} aria-hidden="true" />
         <span className="chat-header__title" title={currentSession?.title || 'Selp Agent'}>
           {currentSession?.title || 'Selp Agent'}
         </span>
       </div>
 
-      <div className="chat-panel" ref={scrollRef} onScroll={handleScroll}>
-        {turns.length === 0 && !loading && <div className="chat-empty">开始与 AI 对话</div>}
-        {loadingOlderMessages && <div className="chat-history-loading">正在加载更早消息...</div>}
-        <div className="chat-thread">
-          {turns.map((turn, index) => {
-            const active = loading && index === turns.length - 1
-            const lastItem = turn.items[turn.items.length - 1]
-            const answer = !active && lastItem?.role === 'assistant' ? lastItem : undefined
-            const process = answer ? turn.items.slice(0, -1) : turn.items
+      <div className="chat-scroll-shell">
+        {turns.length > 1 && (
+          <nav className="chat-turn-nav" aria-label="会话轮次导航">
+            {turns.map((turn, index) => (
+              <button
+                key={turn.id}
+                className={`chat-turn-nav__item ${activeTurnId === turn.id ? 'chat-turn-nav__item--active' : ''}`}
+                onClick={() => jumpToTurn(turn)}
+                onMouseEnter={(event) => showTurnTooltip(event, getTurnLabel(turn, index))}
+                onFocus={(event) => showTurnTooltip(event, getTurnLabel(turn, index))}
+                onMouseLeave={() => setHoveredTurn(null)}
+                onBlur={() => setHoveredTurn(null)}
+                aria-label={getTurnLabel(turn, index)}
+              >
+                <span aria-hidden="true" />
+              </button>
+            ))}
+          </nav>
+        )}
 
-            return (
-              <section className="chat-turn" key={turn.id}>
-                {turn.user && <ChatBubble bubble={turn.user} />}
-                <ProcessGroup items={process} active={active} answerComplete={Boolean(answer)} />
-                {answer && <ChatBubble bubble={answer} />}
-              </section>
-            )
-          })}
+        {hoveredTurn && (
+          <div
+            className="chat-turn-tooltip"
+            style={{ top: hoveredTurn.top, left: hoveredTurn.left }}
+            role="status"
+          >
+            {hoveredTurn.text}
+          </div>
+        )}
+
+        <div className="chat-panel" ref={scrollRef} onScroll={handleScroll}>
+          {turns.length === 0 && !loading && <div className="chat-empty">开始与 AI 对话</div>}
+          {loadingOlderMessages && <div className="chat-history-loading">正在加载更早消息...</div>}
+          <div className="chat-thread">
+            {turns.map((turn, index) => {
+              const active = loading && index === turns.length - 1
+              const lastItem = turn.items[turn.items.length - 1]
+              const answer = !active && lastItem?.role === 'assistant' ? lastItem : undefined
+              const process = answer ? turn.items.slice(0, -1) : turn.items
+
+              return (
+                <section
+                  className="chat-turn"
+                  key={turn.id}
+                  ref={(node) => {
+                    if (node) turnRefs.current.set(turn.id, node)
+                    else turnRefs.current.delete(turn.id)
+                  }}
+                >
+                  {turn.user && <ChatBubble bubble={turn.user} />}
+                  <ProcessGroup items={process} active={active} answerComplete={Boolean(answer)} />
+                  {answer && <ChatBubble bubble={answer} />}
+                </section>
+              )
+            })}
+          </div>
         </div>
+
+        {showScrollToBottom && (
+          <button
+            className="chat-scroll-bottom"
+            onClick={() => scrollToBottom()}
+            title="回到底部"
+            aria-label="回到底部"
+          >
+            <ArrowDown size={18} strokeWidth={1.8} />
+          </button>
+        )}
       </div>
 
       <InputBar />

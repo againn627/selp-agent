@@ -16,7 +16,7 @@ export default function InputBar() {
   const autoResize = useCallback(() => {
     const el = textareaRef.current
     if (!el) return
-    el.style.height = '40px'
+    el.style.height = '48px'
     el.style.height = Math.min(el.scrollHeight, 200) + 'px'
   }, [])
 

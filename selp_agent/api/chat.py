@@ -165,6 +165,7 @@ async def send_message(
                 system_prompt=system_prompt,
                 user_input=text,
                 callbacks=_build_callbacks(bridge),
+                max_turns=None,
             )
             # 注册 runner，供 cancel 接口使用
             with b._runners_lock:

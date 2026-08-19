@@ -1,18 +1,39 @@
-"""shell: 命令执行工具"""
+"""Shell commands and managed background processes."""
 
+from __future__ import annotations
+
+import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import tempfile
+import threading
+import time
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, BinaryIO
 
 from .base import ToolDef, ToolRegistry
-from ..config import get_work_dir
+from ..config import USER_DATA_DIR, get_work_dir
 from ..runtime_manager import shared_runtime
 
 
+def _safe_decode(data: bytes) -> str:
+    if not data:
+        return ""
+    for encoding in ("gbk", "utf-8"):
+        try:
+            return data.decode(encoding).strip()
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return data.decode("utf-8", errors="replace").strip()
+
+
 def _resolve_python(command: str) -> str:
-    """让命令开头的 python/python3 明确使用共享解释器。"""
+    """Resolve leading python/python3 to the shared runtime."""
     cmd = command.strip()
     match = re.match(r"(?i)^python(?:3(?:\.\d+)?)?(?:\.exe)?(?=\s|$)", cmd)
     if match:
@@ -22,82 +43,328 @@ def _resolve_python(command: str) -> str:
     return cmd
 
 
-def _run_shell(command: str, timeout: int = 30) -> str:
+def _prepare_command(command: str) -> tuple[str, str | None]:
+    """Prepare the shared runtime and multiline python -c commands."""
+    shared_runtime.prepare_for_command(command)
     tmp_path = None
+    stripped = command.strip()
+    python_c = re.match(r"(?is)^python(?:3(?:\.\d+)?)?(?:\.exe)?\s+-c\s+", stripped)
+    python_command = re.match(
+        r"(?i)^python(?:3(?:\.\d+)?)?(?:\.exe)?(?=\s|$)", stripped
+    )
+    if python_c and "\n" in stripped:
+        code = stripped[python_c.end():].strip()
+        if (code.startswith('"') and code.endswith('"')) or (
+            code.startswith("'") and code.endswith("'")
+        ):
+            code = code[1:-1]
+        fd, tmp_path = tempfile.mkstemp(suffix=".py")
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            file.write(code)
+        python = str(shared_runtime.python_executable)
+        if os.name == "nt":
+            command = subprocess.list2cmdline([python, tmp_path])
+        else:
+            command = f"{shlex.quote(python)} {shlex.quote(tmp_path)}"
+    elif python_command:
+        command = command.replace("\r\n", " ").replace("\n", " ")
+        command = _resolve_python(command)
+    return command, tmp_path
+
+
+def _popen_group_options() -> dict[str, Any]:
+    if os.name == "nt":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
+def _terminate_process_tree(process: subprocess.Popen, wait_seconds: float = 3.0) -> None:
+    """Terminate the shell and its complete child process tree."""
+    if process.poll() is not None:
+        return
+
+    if os.name == "nt":
+        try:
+            result = subprocess.run(
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                capture_output=True,
+                timeout=wait_seconds,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            if result.returncode != 0 and process.poll() is None:
+                process.kill()
+        except Exception:
+            process.kill()
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+            process.wait(timeout=wait_seconds)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            process.kill()
+
+    try:
+        process.wait(timeout=wait_seconds)
+    except subprocess.TimeoutExpired:
+        process.kill()
+
+
+def _communicate_after_stop(process: subprocess.Popen) -> tuple[bytes, bytes]:
+    """Collect any remaining output without allowing cleanup to block forever."""
+    try:
+        return process.communicate(timeout=1.0)
+    except subprocess.TimeoutExpired:
+        for stream in (process.stdout, process.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        return b"", b""
+
+
+def _run_shell(
+    command: str,
+    timeout: int = 30,
+    context: dict[str, Any] | None = None,
+) -> str:
+    """Run a foreground command that is expected to exit."""
+    tmp_path = None
+    process: subprocess.Popen | None = None
     try:
         try:
-            shared_runtime.prepare_for_command(command)
+            command, tmp_path = _prepare_command(command)
         except Exception as exc:
             return f"运行环境准备失败: {exc}"
 
-        # 对 python -c 的多行代码：提取代码写入临时 .py 文件执行，避免 cmd.exe 截断
-        # 也避免把换行替换成空格后破坏 Python 缩进。
-        stripped = command.strip()
-        python_c = re.match(r"(?is)^python(?:3(?:\.\d+)?)?(?:\.exe)?\s+-c\s+", stripped)
-        python_command = re.match(
-            r"(?i)^python(?:3(?:\.\d+)?)?(?:\.exe)?(?=\s|$)", stripped
-        )
-        if python_c and "\n" in stripped:
-            code = stripped[python_c.end():].strip()
-            # 去掉 Agent 可能包裹的外层引号
-            if (code.startswith('"') and code.endswith('"')) or (code.startswith("'") and code.endswith("'")):
-                code = code[1:-1]
-            fd, tmp_path = tempfile.mkstemp(suffix=".py")
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(code)
-            python = str(shared_runtime.python_executable)
-            if os.name == "nt":
-                command = subprocess.list2cmdline([python, tmp_path])
-            else:
-                command = f"{shlex.quote(python)} {shlex.quote(tmp_path)}"
-        elif python_command:
-            # 其他 python 命令（非 -c）：简单替换换行为空格，通常无缩进问题
-            command = command.replace("\r\n", " ").replace("\n", " ")
-            command = _resolve_python(command)
-
-        result = subprocess.run(
+        timeout = max(1, int(timeout))
+        process = subprocess.Popen(
             command,
             shell=True,
-            capture_output=True,
-            timeout=timeout,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             cwd=str(get_work_dir()),
             env=shared_runtime.build_env(),
+            **_popen_group_options(),
         )
-        # 安全解码：Windows 中文环境优先 GBK，其次 UTF-8
-        def _safe_decode(data: bytes) -> str:
-            if not data:
-                return ""
-            for enc in ("gbk", "utf-8"):
-                try:
-                    return data.decode(enc).strip()
-                except (UnicodeDecodeError, LookupError):
-                    continue
-            return data.decode("utf-8", errors="replace").strip()
+        deadline = time.monotonic() + timeout
+        cancelled = (context or {}).get("cancelled") or {}
 
-        stdout = _safe_decode(result.stdout or b"")
-        stderr = _safe_decode(result.stderr or b"")
-        if stdout:
-            return stdout
-        if stderr:
-            return stderr
+        while True:
+            if cancelled.get("value"):
+                _terminate_process_tree(process)
+                stdout, stderr = _communicate_after_stop(process)
+                output = _safe_decode(stdout or b"") or _safe_decode(stderr or b"")
+                return "命令已停止。" + (f"\n{output}" if output else "")
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                _terminate_process_tree(process)
+                _communicate_after_stop(process)
+                return f"命令超时 ({timeout}s)，已终止进程树: {command[:100]}"
+
+            try:
+                stdout, stderr = process.communicate(timeout=min(0.25, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                continue
+
+        stdout_text = _safe_decode(stdout or b"")
+        stderr_text = _safe_decode(stderr or b"")
+        if stdout_text:
+            return stdout_text
+        if stderr_text:
+            return stderr_text
         return "命令执行完成，无输出。"
-    except subprocess.TimeoutExpired:
-        return f"命令超时 ({timeout}s): {command[:100]}"
-    except Exception as e:
-        return f"执行失败: {e}"
+    except Exception as exc:
+        if process is not None and process.poll() is None:
+            _terminate_process_tree(process)
+        return f"执行失败: {exc}"
     finally:
         if tmp_path:
             try:
                 os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+@dataclass
+class _ManagedProcess:
+    process_id: str
+    owner_session_id: str
+    command: str
+    process: subprocess.Popen
+    log_path: Path
+    log_file: BinaryIO
+    started_at: float
+    tmp_path: str | None = None
+    log_closed: bool = False
+
+
+class BackgroundProcessManager:
+    """Manage long-running processes started by the agent."""
+
+    def __init__(self) -> None:
+        self._items: dict[str, _ManagedProcess] = {}
+        self._lock = threading.Lock()
+        self._log_dir = USER_DATA_DIR / "background_processes"
+
+    def _close_resources(self, item: _ManagedProcess) -> None:
+        if not item.log_closed:
+            try:
+                item.log_file.close()
+            except OSError:
+                pass
+            item.log_closed = True
+        if item.tmp_path:
+            try:
+                os.unlink(item.tmp_path)
+            except OSError:
+                pass
+            item.tmp_path = None
+
+    def _get_owned(self, process_id: str, session_id: str) -> _ManagedProcess:
+        with self._lock:
+            item = self._items.get(process_id)
+        if item is None:
+            raise ValueError(f"未找到后台进程: {process_id}")
+        if item.owner_session_id != session_id:
+            raise ValueError("不能管理其他会话启动的后台进程")
+        return item
+
+    @staticmethod
+    def _recent_output(path: Path, max_bytes: int = 8000) -> str:
+        try:
+            with open(path, "rb") as file:
+                file.seek(0, os.SEEK_END)
+                size = file.tell()
+                file.seek(max(0, size - max_bytes))
+                return _safe_decode(file.read())
+        except OSError:
+            return ""
+
+    def start(self, command: str, session_id: str) -> dict[str, Any]:
+        prepared_command, tmp_path = _prepare_command(command)
+        self._log_dir.mkdir(parents=True, exist_ok=True)
+        process_id = f"proc_{uuid.uuid4().hex[:12]}"
+        log_path = self._log_dir / f"{process_id}.log"
+        log_file = open(log_path, "ab", buffering=0)
+        try:
+            process = subprocess.Popen(
+                prepared_command,
+                shell=True,
+                stdin=subprocess.DEVNULL,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                cwd=str(get_work_dir()),
+                env=shared_runtime.build_env(),
+                **_popen_group_options(),
+            )
+        except Exception:
+            log_file.close()
+            if tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+            raise
+
+        item = _ManagedProcess(
+            process_id=process_id,
+            owner_session_id=session_id,
+            command=command,
+            process=process,
+            log_path=log_path,
+            log_file=log_file,
+            started_at=time.time(),
+            tmp_path=tmp_path,
+        )
+        with self._lock:
+            self._items[process_id] = item
+
+        time.sleep(0.15)
+        return self.status(process_id, session_id)
+
+    def status(self, process_id: str, session_id: str) -> dict[str, Any]:
+        item = self._get_owned(process_id, session_id)
+        exit_code = item.process.poll()
+        if exit_code is not None:
+            self._close_resources(item)
+        return {
+            "process_id": item.process_id,
+            "pid": item.process.pid,
+            "status": "running" if exit_code is None else "exited",
+            "exit_code": exit_code,
+            "command": item.command,
+            "started_at": item.started_at,
+            "log_file": str(item.log_path),
+            "recent_output": self._recent_output(item.log_path),
+        }
+
+    def stop(self, process_id: str, session_id: str) -> dict[str, Any]:
+        item = self._get_owned(process_id, session_id)
+        _terminate_process_tree(item.process)
+        exit_code = item.process.poll()
+        self._close_resources(item)
+        return {
+            "process_id": item.process_id,
+            "pid": item.process.pid,
+            "status": "stopped",
+            "exit_code": exit_code,
+            "recent_output": self._recent_output(item.log_path),
+        }
+
+    def stop_all(self) -> None:
+        with self._lock:
+            items = list(self._items.values())
+        for item in items:
+            try:
+                if item.process.poll() is None:
+                    _terminate_process_tree(item.process)
             except Exception:
                 pass
+            finally:
+                self._close_resources(item)
+
+
+shared_background_processes = BackgroundProcessManager()
+
+
+def _manage_background_process(
+    action: str,
+    command: str = "",
+    process_id: str = "",
+    context: dict[str, Any] | None = None,
+) -> str:
+    session_id = str((context or {}).get("session_id") or "")
+    try:
+        if action == "start":
+            if not command.strip():
+                return "启动后台进程时必须提供 command"
+            result = shared_background_processes.start(command, session_id)
+        elif action == "status":
+            if not process_id:
+                return "查询后台进程时必须提供 process_id"
+            result = shared_background_processes.status(process_id, session_id)
+        elif action == "stop":
+            if not process_id:
+                return "停止后台进程时必须提供 process_id"
+            result = shared_background_processes.stop(process_id, session_id)
+        else:
+            return f"不支持的 action: {action}"
+        return json.dumps(result, ensure_ascii=False, indent=2)
+    except Exception as exc:
+        return f"后台进程管理失败: {exc}"
 
 
 def register_shell_tools(registry: ToolRegistry) -> None:
     registry.register(ToolDef(
         name="run_shell",
         description=(
-            "执行 shell 命令。command 为要执行的命令，timeout 为超时秒数(默认30)。"
+            "执行预期会自行结束的前台 shell 命令，timeout 为超时秒数(默认30)。"
+            "超时或用户停止任务时会终止完整进程树。服务器、代理、watch、"
+            "开发服务器和持续监听程序必须使用 manage_background_process。"
             "\nPython、pip、Node.js、npm 和 npx 会自动使用所有 Skill 共用的运行环境；"
             "首次使用对应运行时时会自动下载，无需手动指定解释器路径。"
         ),
@@ -110,4 +377,31 @@ def register_shell_tools(registry: ToolRegistry) -> None:
             "required": ["command"],
         },
         handler=_run_shell,
+    ))
+    registry.register(ToolDef(
+        name="manage_background_process",
+        description=(
+            "管理不会自行结束的常驻命令。action=start 时提供 command，启动后立即返回 process_id；"
+            "action=status 或 stop 时提供 process_id。适用于服务器、代理、watch、开发服务器和持续监听程序。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["start", "status", "stop"],
+                    "description": "启动、查询或停止后台进程",
+                },
+                "command": {
+                    "type": "string",
+                    "description": "action=start 时要启动的命令",
+                },
+                "process_id": {
+                    "type": "string",
+                    "description": "action=status/stop 时使用 start 返回的进程 ID",
+                },
+            },
+            "required": ["action"],
+        },
+        handler=_manage_background_process,
     ))

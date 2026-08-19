@@ -26,7 +26,7 @@ export interface Session {
 }
 
 // ─── Message ──────────────────────────────────
-export type MessageRole = 'user' | 'assistant' | 'tool' | 'tool_result' | 'thinking'
+export type MessageRole = 'user' | 'assistant' | 'tool' | 'tool_result' | 'thinking' | 'sub_agent'
 export interface Message {
   id: number
   role: MessageRole
@@ -38,6 +38,8 @@ export interface Message {
   tool_call_id?: string
   turn_id?: string
   created_at?: number
+  sub_session_id?: string
+  sub_agent_messages?: Message[]
 }
 
 // ─── SSE 事件 ─────────────────────────────────

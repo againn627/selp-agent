@@ -38,7 +38,7 @@ from .tools.file import register_file_tools
 from .tools.memory import register_memory_tools
 from .tools.plan import register_plan_tools
 from .tools.search import register_search_tools
-from .tools.shell import register_shell_tools
+from .tools.shell import register_shell_tools, shared_background_processes
 from .tools.skill import register_skill_tools
 from .tools.web import register_web_tools
 
@@ -165,7 +165,11 @@ class BackendApp:
         else:
             work_dir = ""
             auxiliary_dirs = []
-        return build_system_prompt(work_dir, auxiliary_dirs)
+        memory_paths = {
+            scope: str(self.memory.file_store.path_for(scope).resolve())
+            for scope in ("rules", "global", "project")
+        }
+        return build_system_prompt(work_dir, auxiliary_dirs, memory_paths)
 
     # ------------------------------------------------------------------
     # 项目档案辅助
@@ -203,6 +207,7 @@ async def lifespan(app: FastAPI):
     shared_runtime.start_background_install()
     get_logger("selp_agent.server").info("后端服务启动完成")
     yield
+    shared_background_processes.stop_all()
     set_backend(None)
     b.memory.close()
     get_logger("selp_agent.server").info("后端服务已关闭")

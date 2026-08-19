@@ -136,7 +136,7 @@ class LLMClient:
         self,
         messages: list[dict],
         temperature: float = 0.2,
-        max_tokens: int = 4000,
+        max_tokens: int | None = 4000,
         response_format: dict | None = None,
     ) -> str:
         """非流式调用，适合做后处理和结构化分析。"""
@@ -150,9 +150,10 @@ class LLMClient:
             "model": self.model,
             "messages": messages,
             "temperature": temperature,
-            "max_tokens": max_tokens,
             "stream": False,
         }
+        if max_tokens is not None:
+            kwargs["max_tokens"] = max_tokens
         if response_format:
             kwargs["response_format"] = response_format
         response = self.client.chat.completions.create(**kwargs)

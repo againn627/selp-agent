@@ -57,10 +57,39 @@ class MemoryStore:
                     tool_name TEXT,
                     tool_args_json TEXT,
                     tool_call_id TEXT,
+                    sub_session_id TEXT,
                     created_at REAL NOT NULL,
                     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
                 );
                 CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id);
+
+                CREATE TABLE IF NOT EXISTS sub_sessions (
+                    id TEXT PRIMARY KEY,
+                    parent_session_id TEXT NOT NULL,
+                    agent_type TEXT NOT NULL,
+                    title TEXT,
+                    status TEXT,
+                    input_file TEXT,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_sub_sessions_parent_id
+                    ON sub_sessions(parent_session_id);
+
+                CREATE TABLE IF NOT EXISTS sub_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    sub_session_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    content TEXT,
+                    tool_name TEXT,
+                    tool_args_json TEXT,
+                    tool_call_id TEXT,
+                    created_at REAL NOT NULL,
+                    FOREIGN KEY (sub_session_id) REFERENCES sub_sessions(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_sub_messages_session_id
+                    ON sub_messages(sub_session_id);
 
                 CREATE TABLE IF NOT EXISTS session_summaries (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -76,7 +105,47 @@ class MemoryStore:
 
                 """
             )
+            self._migrate_tables()
             self._conn.commit()
+
+    def _migrate_tables(self) -> None:
+        """为已有数据库补充子 Agent 关联字段和表。"""
+        message_columns = {
+            row[1] for row in self._conn.execute("PRAGMA table_info(messages)").fetchall()
+        }
+        if "sub_session_id" not in message_columns:
+            self._conn.execute("ALTER TABLE messages ADD COLUMN sub_session_id TEXT")
+
+        self._conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS sub_sessions (
+                id TEXT PRIMARY KEY,
+                parent_session_id TEXT NOT NULL,
+                agent_type TEXT NOT NULL,
+                title TEXT,
+                status TEXT,
+                input_file TEXT,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_sub_sessions_parent_id
+                ON sub_sessions(parent_session_id);
+            CREATE TABLE IF NOT EXISTS sub_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                sub_session_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                content TEXT,
+                tool_name TEXT,
+                tool_args_json TEXT,
+                tool_call_id TEXT,
+                created_at REAL NOT NULL,
+                FOREIGN KEY (sub_session_id) REFERENCES sub_sessions(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_sub_messages_session_id
+                ON sub_messages(sub_session_id);
+            """
+        )
 
     def execute(self, sql: str, params: tuple[Any, ...] = ()):
         with self._lock:

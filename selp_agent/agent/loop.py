@@ -26,9 +26,6 @@ from ..tools.base import ToolRegistry
 
 
 # 安全上限，防止异常情况下无限循环
-SAFETY_MAX_TURNS = 200
-
-
 class _StopLoop(Exception):
     """内部哨兵：正常结束循环"""
     pass
@@ -75,7 +72,7 @@ def run_agent_sync(
     session_id: str,
     system_prompt: str,
     user_input: str,
-    max_turns: int = SAFETY_MAX_TURNS,
+    max_turns: int | None = None,
     callbacks: dict[str, Callable] | None = None,
     cancelled: dict[str, bool] | None = None,
 ) -> str:
@@ -87,13 +84,6 @@ def run_agent_sync(
     logger = get_logger("selp_agent.agent.loop")
     if cancelled is None:
         cancelled = {"value": False}
-
-    def cancel():
-        cancelled["value"] = True
-        llm.cancel_current()
-
-    # 给外部一个取消入口（通过闭包属性暴露，方便 chat API 的取消逻辑使用）
-    run_agent_sync._cancel = cancel  # type: ignore[attr-defined]
 
     messages: list[dict] = []
 
@@ -114,10 +104,12 @@ def run_agent_sync(
 
     final_text = ""
     try:
-        for turn in range(max_turns):
+        turn = 0
+        while max_turns is None or turn < max_turns:
+            turn += 1
             if cancelled["value"]:
                 return final_text
-            logger.info("Agent 开始新一轮执行: turn=%s", turn + 1)
+            logger.info("Agent 开始新一轮执行: turn=%s", turn)
             try:
                 turn_final = _execute_turn(
                     llm, tools, memory, session_id, messages, cb, cancelled, logger
@@ -130,10 +122,10 @@ def run_agent_sync(
             except Exception as e:
                 if cancelled["value"]:
                     return final_text
-                logger.exception("Agent 第 %s 轮执行异常", turn + 1)
+                logger.exception("Agent 第 %s 轮执行异常", turn)
                 _emit(cb.get("error"), _format_error(e))
                 return final_text
-        else:
+        if max_turns is not None and turn >= max_turns and not final_text:
             final_text = "[已达到最大轮次限制]"
             _emit(cb.get("finished"), final_text)
     except BaseException:
@@ -262,10 +254,18 @@ def _execute_turn(
                         "cancelled": cancelled,
                         "plan_store": memory.store.plans,
                     }
+                    sub_session_id: str | None = None
                     if name == "call_agent":
                         # 子 Agent 需要事件转发和 LLM/tools/memory 引用
                         raw_cb = cb.get("_raw")
-                        tool_context["on_event"] = raw_cb
+                        def on_sub_event(event: dict) -> None:
+                            nonlocal sub_session_id
+                            if event.get("type") == "sub_agent_start":
+                                sub_session_id = event.get("sub_session_id")
+                            if raw_cb:
+                                raw_cb(event)
+
+                        tool_context["on_event"] = on_sub_event
                         tool_context["llm"] = llm
                         tool_context["tools"] = tools
                         tool_context["memory"] = memory
@@ -289,8 +289,15 @@ def _execute_turn(
                     _emit(cb.get("tool_result"), name, raw_result, tool_call_id)
                     # 持久化 tool_result
                     try:
+                        result_kwargs: dict[str, Any] = {
+                            "tool_call_id": tool_call_id,
+                        }
+                        # 只有主 Agent 的 call_agent 结果需要关联子会话。
+                        # 子 Agent 自身的普通工具结果只写入 sub_messages。
+                        if name == "call_agent" and sub_session_id:
+                            result_kwargs["sub_session_id"] = sub_session_id
                         memory.record_tool_result(
-                            session_id, name, raw_result, tool_call_id=tool_call_id,
+                            session_id, name, raw_result, **result_kwargs,
                         )
                     except Exception:
                         logger.exception("持久化 tool_result 失败")
@@ -328,7 +335,7 @@ class AgentRunner:
         session_id: str,
         system_prompt: str,
         user_input: str,
-        max_turns: int = SAFETY_MAX_TURNS,
+        max_turns: int | None = None,
         callbacks: dict[str, Callable] | None = None,
     ):
         self.llm = llm
@@ -340,7 +347,7 @@ class AgentRunner:
         self.max_turns = max_turns
         self.callbacks = callbacks or {}
         self._thread: threading.Thread | None = None
-        self._cancelled = False
+        self._cancelled = {"value": False}
         self.logger = get_logger("selp_agent.agent.loop")
 
     def start(self) -> None:
@@ -354,21 +361,18 @@ class AgentRunner:
                 user_input=self.user_input,
                 max_turns=self.max_turns,
                 callbacks=self.callbacks,
+                cancelled=self._cancelled,
             )
 
         self._thread = threading.Thread(target=_target, daemon=True)
         self._thread.start()
 
     def cancel(self, timeout: float = 2.0) -> None:
-        self._cancelled = True
-        # 先让 run_agent_sync 里的 llm.cancel_current 生效
-        # 通过 monkey-patch 的 _cancel 入口
-        cancel_fn = getattr(run_agent_sync, "_cancel", None)
-        if callable(cancel_fn):
-            try:
-                cancel_fn()
-            except Exception:
-                pass
+        self._cancelled["value"] = True
+        try:
+            self.llm.cancel_current()
+        except Exception:
+            pass
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=timeout)
 
@@ -383,7 +387,7 @@ def run_agent_in_thread(
     session_id: str,
     system_prompt: str,
     user_input: str,
-    max_turns: int = SAFETY_MAX_TURNS,
+    max_turns: int | None = None,
     callbacks: dict[str, Callable] | None = None,
 ) -> AgentRunner:
     """创建并启动 Agent 线程（向后兼容的命名）。"""

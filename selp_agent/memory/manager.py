@@ -155,6 +155,7 @@ class MemoryManager:
         result: str,
         llm: Any | None = None,
         tool_call_id: str | None = None,
+        sub_session_id: str | None = None,
     ) -> int:
         content = self.format_large_tool_result(session_id, tool_call_id, result)
         message_id = self.store.sessions.add_message(
@@ -164,6 +165,7 @@ class MemoryManager:
             content=content,
             tool_name=name,
             tool_call_id=tool_call_id,
+            sub_session_id=sub_session_id,
         )
         return message_id
 

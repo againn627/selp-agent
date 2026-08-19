@@ -31,6 +31,7 @@ interface ToolDisplayConfig {
 
 const TOOL_DISPLAY: Record<string, ToolDisplayConfig> = {
   run_shell: { label: '执行命令', icon: Terminal },
+  manage_background_process: { label: '管理后台进程', icon: Terminal },
   read_file: { label: '读取文件', icon: FileText },
   write_file: { label: '写入文件', icon: FilePlus2 },
   edit_file: { label: '编辑文件', icon: FilePenLine },
@@ -42,6 +43,8 @@ const TOOL_DISPLAY: Record<string, ToolDisplayConfig> = {
   install_skill: { label: '安装技能', icon: PackagePlus },
   save_as_skill: { label: '保存技能', icon: Save },
   read_skill: { label: '读取技能', icon: BookOpen },
+  read_memory: { label: '读取记忆', icon: BookOpen },
+  save_memory: { label: '保存记忆', icon: Save },
   get_tool_results: { label: '查看历史结果', icon: History },
 }
 
@@ -57,6 +60,13 @@ function previewValue(value: unknown): string {
 
 function joinPreview(...values: unknown[]): string {
   return values.map(previewValue).filter(Boolean).join(' · ')
+}
+
+function formatMemoryScope(scope: unknown): string {
+  if (scope === 'rules') return '维护规范'
+  if (scope === 'global') return '全局记忆'
+  if (scope === 'project') return '项目记忆'
+  return previewValue(scope)
 }
 
 function formatToolArgsPreview(toolName: string, rawArgs?: string): string {
@@ -75,6 +85,9 @@ function formatToolArgsPreview(toolName: string, rawArgs?: string): string {
   switch (toolName) {
     case 'run_shell':
       preview = previewValue(args.command)
+      break
+    case 'manage_background_process':
+      preview = joinPreview(args.action, args.command, args.process_id)
       break
     case 'read_file': {
       const path = previewValue(args.path)
@@ -112,6 +125,14 @@ function formatToolArgsPreview(toolName: string, rawArgs?: string): string {
     case 'read_skill':
       preview = previewValue(args.skill_name)
       break
+    case 'read_memory':
+      preview = formatMemoryScope(args.scope)
+      break
+    case 'save_memory': {
+      const contentLength = typeof args.content === 'string' ? `${args.content.length} 字符` : ''
+      preview = joinPreview(formatMemoryScope(args.scope), contentLength)
+      break
+    }
     case 'get_tool_results':
       preview = previewValue(args.message_ids)
       break
@@ -320,14 +341,14 @@ function ToolCard({ bubble }: { bubble: ChatBubbleType }) {
 }
 
 function SubAgentCard({ bubble }: { bubble: ChatBubbleType }) {
-  const [expanded, setExpanded] = useState(Boolean(bubble.loading))
+  const [expanded, setExpanded] = useState(Boolean(bubble.loading || bubble.status === 'success'))
   return (
     <div className="process-item process-item--agent">
       <button className="process-item__header" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
         <span className="process-item__tool-icon process-item__tool-icon--agent" aria-hidden="true">
           <Bot size={16} strokeWidth={1.8} />
         </span>
-        <span className="process-item__name">探索任务</span>
+        <span className="process-item__name">探索Agent</span>
         <span className="process-item__preview">{bubble.loading ? '运行中' : bubble.status === 'success' ? '已完成' : '执行失败'}</span>
       </button>
       {expanded && (
