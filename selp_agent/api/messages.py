@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 
 from .._backend_ref import get_backend
 from ..memory.sub_manager import SubMemory
 
 
 router = APIRouter()
+RETRYABLE_TOOLS = {
+    "read_file",
+    "list_files",
+    "glob_files",
+    "grep_files",
+    "web_fetch",
+    "read_memory",
+    "read_skill",
+    "call_agent",
+}
 
 
 def _enrich_sub_agent(messages: list[dict], sub_memory: SubMemory) -> None:
@@ -74,7 +84,7 @@ def get_messages(
     before_id: int | None = Query(None, ge=1),
 ) -> dict:
     b = get_backend()
-    messages = b.memory.store.sessions.get_recent_messages(
+    messages = b.store.sessions.get_recent_messages(
         session_id=session_id,
         limit=limit + 1,
         before_message_id=before_id,
@@ -93,9 +103,27 @@ def get_messages(
             call = tool_calls.get(message.get("tool_call_id"))
             if call is not None:
                 call["sub_session_id"] = sub_session_id
-    _enrich_sub_agent(messages, SubMemory(b.memory.store))
+    _enrich_sub_agent(messages, SubMemory(b.store))
     return {
         "session_id": session_id,
         "messages": messages,
         "has_more": has_more,
     }
+
+
+@router.post("/api/sessions/{session_id}/messages/{message_id}/rewind")
+def rewind_message(session_id: str, message_id: int) -> dict[str, str]:
+    backend = get_backend()
+    if backend.run_manager.is_running(session_id):
+        raise HTTPException(409, "任务运行中，不能重新编辑")
+    if not backend.store.sessions.get_session(session_id):
+        raise HTTPException(404, "会话不存在")
+    try:
+        text = backend.store.sessions.rewind_latest_user_message(
+            session_id,
+            message_id,
+            RETRYABLE_TOOLS,
+        )
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"status": "ok", "text": text}

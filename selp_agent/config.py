@@ -16,6 +16,7 @@ USER_DATA_DIR = Path(os.environ.get("SELPA_USER_DATA_DIR", str(Path.home() / ".s
 CONFIG_PATH = USER_DATA_DIR / "config.yaml"
 PROJECTS_DIR = USER_DATA_DIR / "projects"
 COMMON_PROJECT_DIR = PROJECTS_DIR / "common"
+DATABASE_PATH = USER_DATA_DIR / "data" / "selp-agent.db"
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "llm": {
@@ -24,9 +25,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "agent": {},
     "memory": {
-        "db_path": str(COMMON_PROJECT_DIR / "memory.db"),
+        "db_path": str(DATABASE_PATH),
     },
-    "current_project": "",  # 空字符串 = 默认工作区
 }
 
 
@@ -41,125 +41,24 @@ def get_project_dir(hash_id: str) -> Path:
     return PROJECTS_DIR / hash_id
 
 
-def _project_config_path(hash_id: str) -> Path:
-    return get_project_dir(hash_id) / "project.yaml"
-
-
-def _normalize_project_config(data: dict[str, Any] | None = None) -> dict[str, Any]:
-    """兼容旧项目配置，并规范化主目录和辅助目录。"""
-    raw = data or {}
-    main_path = str(raw.get("path", "") or "")
-    auxiliary_paths = []
-    for item in raw.get("auxiliary_paths", []) or []:
-        value = str(item or "")
-        if value and value != main_path and value not in auxiliary_paths:
-            auxiliary_paths.append(value)
-    return {"path": main_path, "auxiliary_paths": auxiliary_paths}
-
-
-def list_projects() -> list[dict[str, Any]]:
-    """列出所有已保存的项目档案。"""
-    result = []
-    if PROJECTS_DIR.is_dir():
-        for d in sorted(PROJECTS_DIR.iterdir()):
-            if not d.is_dir():
-                continue
-            project_yaml = d / "project.yaml"
-            if project_yaml.exists():
-                with open(project_yaml, encoding="utf-8") as f:
-                    data = yaml.safe_load(f) or {}
-                normalized = _normalize_project_config(data)
-                result.append({
-                    "hash_id": d.name,
-                    **normalized,
-                })
-    return result
-
-
-def load_project_config(hash_id: str) -> dict[str, Any]:
-    path = _project_config_path(hash_id)
-    if path.exists():
-        with open(path, encoding="utf-8") as f:
-            return _normalize_project_config(yaml.safe_load(f) or {})
-    return _normalize_project_config()
-
-
-def save_project_config(hash_id: str, cfg: dict[str, Any]) -> None:
-    """保存项目档案中的主目录和辅助目录。"""
-    project_dir = get_project_dir(hash_id)
-    project_dir.mkdir(parents=True, exist_ok=True)
-    with open(_project_config_path(hash_id), "w", encoding="utf-8") as f:
-        yaml.dump(_normalize_project_config(cfg), f, allow_unicode=True, default_flow_style=False, sort_keys=False)
-
-
-def delete_project(hash_id: str) -> None:
-    """删除项目档案（目录与文件）。"""
-    import shutil
-    project_dir = get_project_dir(hash_id)
-    if project_dir.exists():
-        shutil.rmtree(project_dir)
-
-
 # 压缩与上下文配置
-COMPACT_THRESHOLD = 300000
+COMPACT_THRESHOLD = 200000
 """超过此 token 数触发历史压缩。"""
 
-KEEP_TOKENS = 80000
+KEEP_TOKENS = 100000
 """压缩时保留的最近 token 数。"""
 
 
-def get_current_project_hash() -> str:
-    """返回当前项目哈希，空字符串 = 默认工作区。"""
-    cfg = load_config_dict()
-    return cfg.get("current_project", "")
+def get_work_dir(project: Any | None = None) -> Path:
+    """Return the immutable run's working directory."""
+    root = getattr(project, "root_path", "") or ""
+    return Path(root).resolve() if root else Path.home()
 
 
-def get_work_dir() -> Path:
-    """返回当前工作目录：项目路径或用户主目录（默认模式）。"""
-    hash_id = get_current_project_hash()
-    if hash_id:
-        cfg = load_project_config(hash_id)
-        project_path = cfg.get("path", "")
-        if project_path:
-            return Path(project_path).resolve()
-    return Path.home()
-
-
-def get_work_dir_str() -> str:
-    return str(get_work_dir())
-
-
-def get_project_roots(hash_id: str | None = None) -> list[Path]:
-    """返回指定项目档案的目录白名单，主目录排在第一位。"""
-    project_hash = get_current_project_hash() if hash_id is None else hash_id
-    if not project_hash:
-        return []
-    cfg = load_project_config(project_hash)
-    paths = [cfg.get("path", ""), *(cfg.get("auxiliary_paths", []) or [])]
-    roots: list[Path] = []
-    for item in paths:
-        if not item:
-            continue
-        root = Path(item).expanduser().resolve()
-        if root not in roots:
-            roots.append(root)
-    return roots
-
-
-def resolve_project_path(path: str) -> Path:
-    """相对路径按当前项目解析，绝对路径允许直接访问。"""
+def resolve_project_path(path: str, project: Any | None = None) -> Path:
+    """Resolve relative paths against the immutable project context."""
     candidate = Path(path).expanduser()
-    if candidate.is_absolute():
-        return candidate.resolve()
-
-    project_hash = get_current_project_hash()
-    if not project_hash:
-        return (Path.home() / candidate).resolve()
-
-    roots = get_project_roots(project_hash)
-    if not roots:
-        raise ValueError("当前项目没有可用目录")
-    return (roots[0] / candidate).resolve()
+    return candidate.resolve() if candidate.is_absolute() else (get_work_dir(project) / candidate).resolve()
 
 
 def load_config_dict() -> dict[str, Any]:

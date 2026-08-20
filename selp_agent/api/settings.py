@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from ..config import load_config_dict, save_config_dict
+from ..config import DATABASE_PATH
 from .._backend_ref import get_backend
 
 
@@ -17,7 +18,6 @@ router = APIRouter()
 class SaveConfigReq(BaseModel):
     agent: dict[str, Any] | None = None
     memory: dict[str, Any] | None = None
-    current_project: str | None = None
 
 
 @router.get("/api/config")
@@ -25,14 +25,14 @@ def get_config() -> dict[str, Any]:
     cfg = load_config_dict()
     return {
         "agent": cfg.get("agent", {}),
-        "memory": cfg.get("memory", {}),
-        "current_project": cfg.get("current_project", ""),
+        "memory": {**cfg.get("memory", {}), "db_path": str(DATABASE_PATH)},
     }
 
 
 @router.put("/api/config")
 def save_config(req: SaveConfigReq) -> dict[str, Any]:
     cfg = load_config_dict()
+    cfg.pop("current_project", None)
     try:
         b = get_backend()
     except HTTPException:
@@ -46,15 +46,11 @@ def save_config(req: SaveConfigReq) -> dict[str, Any]:
     if req.memory is not None:
         cfg.setdefault("memory", {})
         cfg["memory"].update(req.memory)
+        cfg["memory"]["db_path"] = str(DATABASE_PATH)
         if b:
             b.memory_config = cfg["memory"]
-    if req.current_project is not None:
-        cfg["current_project"] = req.current_project
-        if b:
-            b.switch_project(req.current_project)
     save_config_dict(cfg)
     return {"status": "ok", "config": {
         "agent": cfg.get("agent", {}),
-        "memory": cfg.get("memory", {}),
-        "current_project": cfg.get("current_project", ""),
+        "memory": {**cfg.get("memory", {}), "db_path": str(DATABASE_PATH)},
     }}

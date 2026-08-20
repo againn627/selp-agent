@@ -323,6 +323,9 @@ def _execute_turn(
                                 "cancelled": cancelled,
                                 "plan_store": memory.store.plans,
                             }
+                            project = getattr(memory, "project_context", None)
+                            if project is not None:
+                                tool_context["project"] = project
                             if name == "call_agent":
                                 # 子 Agent 需要事件转发和 LLM/tools/memory 引用
                                 raw_cb = cb.get("_raw")

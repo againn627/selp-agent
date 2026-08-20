@@ -20,6 +20,90 @@
 }
 .input-bar__container:focus-within { border-color: var(--blue); }
 
+.input-bar__editing {
+  height: 24px;
+  margin: -4px 0 8px;
+  padding-left: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-left: 2px solid var(--blue);
+  color: var(--text-sub);
+  font-size: var(--font-xs);
+}
+.input-bar__editing button {
+  width: 22px;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  color: var(--text-dim);
+}
+.input-bar__editing button:hover { background: var(--bg-surface1); color: var(--text); }
+
+.input-bar__attachments {
+  max-height: 76px;
+  margin: 0 0 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  overflow-y: auto;
+}
+
+.input-bar__compacting {
+  min-height: 24px;
+  margin: -2px 0 7px;
+  padding-left: 7px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border-left: 2px solid var(--blue);
+  color: var(--text-sub);
+  font-size: var(--font-xs);
+}
+.input-bar__compacting-spinner {
+  flex-shrink: 0;
+  color: var(--blue);
+  animation: input-bar-compacting-spin 0.9s linear infinite;
+}
+@keyframes input-bar-compacting-spin {
+  to { transform: rotate(360deg); }
+}
+
+.input-attachment {
+  min-width: 0;
+  max-width: min(100%, 360px);
+  height: 25px;
+  padding: 0 4px 0 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface1);
+  color: var(--text-sub);
+  font-size: var(--font-xs);
+}
+.input-attachment > svg { color: var(--blue); flex-shrink: 0; }
+.input-attachment > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.input-attachment > button {
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+.input-attachment > button:hover { background: var(--bg-surface2); color: var(--text); }
+
 .input-bar__textarea {
   display: block;
   width: 100%;
@@ -36,6 +120,61 @@
 }
 .input-bar__textarea::placeholder { color: var(--text-placeholder); }
 
+.input-bar__attachment-error {
+  margin-top: 3px;
+  color: var(--red);
+  font-size: var(--font-xs);
+}
+
+.input-bar__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.input-bar__attachment-control { position: relative; flex-shrink: 0; }
+
+.input-bar__attachment-btn {
+  width: 30px;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  color: var(--text-sub);
+  transition: background var(--transition), color var(--transition);
+}
+.input-bar__attachment-btn:hover { background: var(--bg-surface1); color: var(--text); }
+.input-bar__attachment-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+.input-bar__attachment-menu {
+  position: absolute;
+  z-index: 20;
+  left: 0;
+  bottom: calc(100% + 6px);
+  width: 132px;
+  padding: 4px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface0);
+  box-shadow: var(--shadow);
+}
+.input-bar__attachment-menu button {
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 4px;
+  color: var(--text-sub);
+  font-size: var(--font-sm);
+  text-align: left;
+}
+.input-bar__attachment-menu button:hover { background: var(--bg-surface1); color: var(--text); }
+
 /* 右下角：模型选择 + 发送 */
 .input-bar__actions {
   position: relative;
@@ -43,7 +182,7 @@
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
-  margin-top: 4px;
+  min-width: 0;
 }
 
 .input-bar__model-btn {

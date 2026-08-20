@@ -12,7 +12,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from ..config import COMMON_PROJECT_DIR, USER_DATA_DIR, get_current_project_hash, get_project_dir
+from ..config import USER_DATA_DIR, get_project_dir
 
 
 RULES_PATH = USER_DATA_DIR / "memory" / "rules.md"
@@ -35,7 +35,8 @@ DEFAULT_RULES_CONTENT = """\
 class MemoryFileStore:
     """管理长期记忆的 Markdown 文件读写。"""
 
-    def __init__(self, max_chars: int = 2000):
+    def __init__(self, project_id: str = "default", max_chars: int = 2000):
+        self.project_id = project_id
         self.max_chars = max_chars
         self._ensure_dirs()
         self._ensure_default_rules()
@@ -43,7 +44,7 @@ class MemoryFileStore:
     @staticmethod
     def _ensure_dirs() -> None:
         (USER_DATA_DIR / "memory").mkdir(parents=True, exist_ok=True)
-        COMMON_PROJECT_DIR.mkdir(parents=True, exist_ok=True)
+        get_project_dir("default").mkdir(parents=True, exist_ok=True)
 
     @staticmethod
     def _ensure_default_rules() -> None:
@@ -100,8 +101,7 @@ class MemoryFileStore:
         if scope == "global":
             return GLOBAL_PATH
         if scope == "project":
-            hash_id = get_current_project_hash()
-            return get_project_dir(hash_id) / "project.md"
+            return get_project_dir(self.project_id) / "project.md"
         raise ValueError(f"未知的记忆范围: {scope}")
 
     def _path_for(self, scope: str) -> Path:

@@ -31,3 +31,5 @@ release/
 .trae/
 Thumbs.db
 .DS_Store
+.tmp-runtime-check/ 
+.tmp-ui-data/

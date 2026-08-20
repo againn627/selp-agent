@@ -1,8 +1,9 @@
-"""FastAPI 后端入口 + BackendApp 全局单例。"""
+"""FastAPI entry point and factories for isolated agent runs."""
 
 from __future__ import annotations
 
 import os
+import time
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -11,29 +12,14 @@ from fastapi.middleware.cors import CORSMiddleware
 import uvicorn
 
 from .agent.context import build_system_prompt
-from .config import (
-    COMMON_PROJECT_DIR,
-    USER_DATA_DIR,
-    delete_project,
-    get_active_model,
-    get_current_project_hash,
-    get_models,
-    get_project_dir,
-    get_project_roots,
-    get_work_dir_str,
-    list_projects,
-    load_config_dict,
-    load_project_config,
-    save_config_dict,
-    save_models,
-    set_active_model,
-    _hash_path,
-)
+from .agent_runtime import ProjectContext, RunContext, RunManager
+from .config import DATABASE_PATH, USER_DATA_DIR, _hash_path, get_active_model, load_config_dict
 from .llm.client import LLMClient
 from .logging_utils import get_logger, setup_logging
 from .memory import MemoryManager
-from .tools.base import ToolRegistry
+from .memory.store import MemoryStore
 from .tools.agent import register_agent_tools
+from .tools.base import ToolRegistry
 from .tools.file import register_file_tools
 from .tools.memory import register_memory_tools
 from .tools.plan import register_plan_tools
@@ -44,156 +30,108 @@ from .tools.web import register_web_tools
 
 
 class BackendApp:
-    """全局单例：持有 tools / memory / llm / 当前会话与项目状态。"""
+    """Shared services; mutable execution state lives in RunContext objects."""
 
     def __init__(self) -> None:
         self.logger = get_logger("selp_agent.server")
-        self.tools: ToolRegistry
-        self.memory: MemoryManager
-        self.llm: LLMClient | None = None
-        self.model_name: str = ""
-        self.session_id: str = ""
+        self.store: MemoryStore
+        self.run_manager: RunManager
+        self.model_name = ""
         self.agent_config: dict[str, Any] = {}
         self.memory_config: dict[str, Any] = {}
-        # 当前正在运行的 agent（按 session_id 索引），支持取消
-        self._active_runners: dict[str, Any] = {}
-        self._runners_lock = __import__("threading").Lock()
-
-    # ------------------------------------------------------------------
-    # 初始化
-    # ------------------------------------------------------------------
 
     def init(self) -> None:
-        """迁移 App.__init__ 的装配逻辑，无 Qt 依赖。"""
         config = load_config_dict()
         self.agent_config = config.get("agent") or {}
         self.memory_config = config.get("memory") or {}
-
-        self.tools = ToolRegistry()
-        hash_id = get_current_project_hash()
-        register_file_tools(self.tools)
-        register_search_tools(self.tools)
-        register_shell_tools(self.tools)
-        register_web_tools(self.tools)
-
-        self._init_memory(hash_id)
+        self.memory_config["db_path"] = str(DATABASE_PATH)
+        self.store = MemoryStore(db_path=str(DATABASE_PATH))
+        self.store.execute(
+            "UPDATE runs SET status = 'interrupted', finished_at = ? WHERE status = 'running'",
+            (time.time(),),
+        )
+        self.run_manager = RunManager(self.store)
         self._init_llm()
-
-        # 注册 plan + agent 工具（需要 memory / llm 引用）
-        register_plan_tools(self.tools)
-        register_agent_tools(self.tools)
-
-        # 恢复或创建默认会话
-        last = self.memory.get_last_session()
-        if last:
-            self.session_id = last["id"]
-        else:
-            self.session_id = self.memory.create_session("默认会话")
-        self.memory.current_session_id = self.session_id
-
-    def _init_memory(self, hash_id: str) -> None:
-        """按项目 hash 初始化 MemoryManager（含 tool 注册）。"""
-        if hash_id:
-            db_path = str(get_project_dir(hash_id) / "memory.db")
-        else:
-            db_path = self.memory_config.get("db_path", str(COMMON_PROJECT_DIR / "memory.db"))
-
-        self.memory = MemoryManager(db_path=db_path)
-        self.memory.set_tool_registry(self.tools)
-        register_search_tools(self.tools)
-        register_skill_tools(self.tools, self.memory)
-        register_memory_tools(self.tools, self.memory)
+        if not self.store.sessions.list_sessions(limit=1):
+            self.store.sessions.create_session("default", "默认会话")
 
     def _init_llm(self) -> None:
-        """按当前激活模型重建 LLMClient。"""
-        model_cfg = get_active_model()
-        if not model_cfg:
-            self.model_name = "无模型"
-            self.llm = None
-            return
-        self.llm = LLMClient(
-            api_key=model_cfg.get("api_key", ""),
-            base_url=model_cfg.get("base_url", ""),
-            model=model_cfg.get("model", ""),
-            temperature=model_cfg.get("temperature", 0.7),
-            max_tokens=model_cfg.get("max_tokens", 20481),
+        model = get_active_model()
+        self.model_name = model.get("model", "未知模型") if model else "无模型"
+
+    @staticmethod
+    def _llm_from_config(model: dict[str, Any]) -> LLMClient:
+        return LLMClient(
+            api_key=model.get("api_key", ""),
+            base_url=model.get("base_url", ""),
+            model=model.get("model", ""),
+            temperature=model.get("temperature", 0.7),
+            max_tokens=model.get("max_tokens", 20481),
         )
-        self.model_name = model_cfg.get("model", "未知模型")
-        self.logger.info("LLM 已初始化: model=%s", self.model_name)
 
-    # ------------------------------------------------------------------
-    # 项目切换
-    # ------------------------------------------------------------------
+    def create_llm(self) -> tuple[LLMClient, str]:
+        model = get_active_model()
+        if not model:
+            raise ValueError("尚未配置模型，请先添加模型")
+        return self._llm_from_config(model), str(model.get("id") or "")
 
-    def switch_project(self, hash_id: str) -> dict[str, Any]:
-        """切换项目，重建 memory + tools。返回新的 session 列表与当前 session_id。"""
-        if hash_id == get_current_project_hash():
-            return {
-                "sessions": self.memory.list_sessions(limit=10),
-                "session_id": self.session_id,
-            }
+    def get_project_context(self, project_id: str) -> ProjectContext:
+        record = self.store.projects.get(project_id)
+        if not record:
+            raise ValueError("项目不存在")
+        return ProjectContext.from_record(record)
 
-        config = load_config_dict()
-        config["current_project"] = hash_id
-        save_config_dict(config)
+    def memory_for_project(self, project: ProjectContext | str) -> MemoryManager:
+        context = self.get_project_context(project) if isinstance(project, str) else project
+        return MemoryManager(
+            store=self.store,
+            project_id=context.project_id,
+            project_context=context,
+        )
 
-        self.memory.close()
-        self._init_memory(hash_id)
+    def build_tools(self, memory: MemoryManager) -> ToolRegistry:
+        tools = ToolRegistry()
+        register_file_tools(tools)
+        register_search_tools(tools)
+        register_shell_tools(tools)
+        register_web_tools(tools)
+        register_plan_tools(tools)
+        register_agent_tools(tools)
+        register_skill_tools(tools, memory)
+        register_memory_tools(tools, memory)
+        memory.set_tool_registry(tools)
+        return tools
 
-        last = self.memory.get_last_session()
-        if last:
-            self.session_id = last["id"]
-        else:
-            self.session_id = self.memory.create_session("新会话")
-        self.memory.current_session_id = self.session_id
+    def create_run(self, session_id: str) -> RunContext:
+        session = self.store.sessions.get_session(session_id)
+        if not session:
+            raise ValueError("会话不存在")
+        project = self.get_project_context(session["project_id"])
+        memory = self.memory_for_project(project)
+        tools = self.build_tools(memory)
+        llm, model_id = self.create_llm()
+        return self.run_manager.create(project, session_id, memory, tools, llm, model_id)
 
-        self.logger.info("项目已切换: hash=%s", hash_id)
-        return {
-            "sessions": self.memory.list_sessions(limit=10),
-            "session_id": self.session_id,
-        }
-
-    # ------------------------------------------------------------------
-    # 构建 system prompt
-    # ------------------------------------------------------------------
-
-    def build_system_prompt(self) -> str:
-        hash_id = get_current_project_hash()
-        if hash_id:
-            work_dir = get_work_dir_str()
-            auxiliary_dirs = [str(path) for path in get_project_roots(hash_id)[1:]]
-        else:
-            work_dir = ""
-            auxiliary_dirs = []
+    def build_system_prompt(self, run: RunContext) -> str:
         memory_paths = {
-            scope: str(self.memory.file_store.path_for(scope).resolve())
+            scope: str(run.memory.file_store.path_for(scope).resolve())
             for scope in ("rules", "global", "project")
         }
-        return build_system_prompt(work_dir, auxiliary_dirs, memory_paths)
+        return build_system_prompt(
+            str(run.project.root_path) if run.project.root_path else "",
+            [str(path) for path in run.project.auxiliary_paths],
+            memory_paths,
+        )
 
-    # ------------------------------------------------------------------
-    # 项目档案辅助
-    # ------------------------------------------------------------------
-
-    def get_project_name(self) -> str:
-        hash_id = get_current_project_hash()
-        if not hash_id:
-            return "默认工作区"
-        cfg = load_project_config(hash_id)
-        return cfg.get("path", "未知项目")
+    def get_project_name(self, project_id: str = "default") -> str:
+        project = self.store.projects.get(project_id)
+        return project["name"] if project else "未知项目"
 
     @staticmethod
     def hash_path(path: str) -> str:
         return _hash_path(path)
 
 
-# ---------------------------------------------------------------------------
-# FastAPI app
-# ---------------------------------------------------------------------------
-
-# 先创建 app、注册顶层端点，再 include 路由。
-# BackendApp 单例存放在独立的 _backend_ref 模块中，由 api/* 从中读取，
-# 从而彻底打破 server ↔ api 循环导入。
 from ._backend_ref import set_backend  # noqa: E402
 from .runtime_manager import shared_runtime  # noqa: E402
 
@@ -201,15 +139,16 @@ from .runtime_manager import shared_runtime  # noqa: E402
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     setup_logging()
-    b = BackendApp()
-    b.init()
-    set_backend(b)
+    backend = BackendApp()
+    backend.init()
+    set_backend(backend)
     shared_runtime.start_background_install()
     get_logger("selp_agent.server").info("后端服务启动完成")
     yield
+    backend.run_manager.cancel_all()
     shared_background_processes.stop_all()
     set_backend(None)
-    b.memory.close()
+    backend.store.close()
     get_logger("selp_agent.server").info("后端服务已关闭")
 
 
@@ -235,24 +174,12 @@ def status() -> dict[str, Any]:
         return {"model_name": "", "project_name": "", "is_loading": False}
     return {
         "model_name": _backend.model_name,
-        "project_name": _backend.get_project_name(),
-        "is_loading": any(
-            r.is_alive() for r in _backend._active_runners.values()
-        ),
+        "project_name": "",
+        "is_loading": bool(_backend.run_manager.active_session_ids()),
     }
 
 
-from .api import (  # noqa: E402
-    chat,
-    memories,
-    messages,
-    models,
-    projects,
-    runtime,
-    sessions,
-    settings,
-    skills,
-)
+from .api import chat, memories, messages, models, projects, runtime, sessions, settings, skills  # noqa: E402
 
 app.include_router(sessions.router)
 app.include_router(messages.router)

@@ -5,7 +5,7 @@ import * as api from '@/services/api'
 
 export default function ProjectDialog() {
   const { projectDialogOpen, editingProjectHashId, closeProjectDialog } = useUIStore()
-  const { projects, fetchProjects, switchProject } = useAppStore()
+  const { projects, fetchProjects, selectProject } = useAppStore()
   const [paths, setPaths] = useState<string[]>([])
 
   useEffect(() => {
@@ -38,7 +38,7 @@ export default function ProjectDialog() {
       auxiliary_paths: paths.slice(1),
     })
     await fetchProjects()
-    if (!isEdit) await switchProject(result.hash_id)
+    if (!isEdit) selectProject(result.hash_id)
     closeProjectDialog()
   }
 

@@ -11,6 +11,7 @@ interface ElectronAPI {
   maximizeWindow: () => Promise<void>
   closeWindow: () => Promise<void>
   selectDirectory: () => Promise<string | null>
+  selectAttachments: (kind: 'file' | 'directory', defaultPath?: string) => Promise<string[]>
   openDevTools: () => Promise<void>
   reload: () => Promise<void>
 }
@@ -21,7 +22,9 @@ declare global {
 // ─── Session ──────────────────────────────────
 export interface Session {
   id: string
+  project_id: string
   title: string
+  running?: boolean
   created_at?: number
   updated_at?: number
 }
@@ -50,10 +53,14 @@ export type SSEEventType =
   | 'tool_call_start' | 'tool_call' | 'tool_result'
   | 'compact_start' | 'compact_end' | 'turn_warning'
   | 'finished' | 'error'
+  | 'cancelled'
   | 'sub_agent_start' | 'sub_agent_end'
 
 export interface SSEEvent {
   type: SSEEventType
+  run_id?: string
+  project_id?: string
+  session_id?: string
   text?: string
   name?: string
   args_json?: string
@@ -101,15 +108,17 @@ export interface ModelConfig {
 // ─── Project ──────────────────────────────────
 export interface ProjectConfig {
   hash_id: string
+  name: string
   path: string
   auxiliary_paths: string[]
+  enabled: boolean
+  sort_order: number
 }
 
 // ─── Config ───────────────────────────────────
 export interface AppConfig {
   agent: Record<string, unknown>
   memory: { db_path?: string }
-  current_project: string
 }
 
 // ─── Memory ──────────────────────────────────

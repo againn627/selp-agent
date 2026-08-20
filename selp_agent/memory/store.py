@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
-from ..config import COMMON_PROJECT_DIR, USER_DATA_DIR
+from ..config import DATABASE_PATH
 from ..logging_utils import get_logger
 from .plan_store import PlanStore
+from .project_store import ProjectStore
 from .session_store import SessionStore
 from .summary_store import SummaryStore
 
@@ -20,7 +22,7 @@ class MemoryStore:
     def __init__(self, db_path: str | None = None):
         self.logger = get_logger("selp_agent.memory.store")
         if db_path is None:
-            db_path = str(COMMON_PROJECT_DIR / "memory.db")
+            db_path = str(DATABASE_PATH)
         path = Path(db_path)
         path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -29,11 +31,14 @@ class MemoryStore:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
+        self._conn.execute("PRAGMA busy_timeout=5000")
         self._init_tables()
 
+        self.projects = ProjectStore(self)
         self.sessions = SessionStore(self)
         self.summaries = SummaryStore(self)
         self.plans = PlanStore(self)
+        self.projects.ensure_default()
 
         self.logger.info("记忆数据库已初始化: %s", path)
 
@@ -41,12 +46,27 @@ class MemoryStore:
         with self._lock:
             self._conn.executescript(
                 """
-                CREATE TABLE IF NOT EXISTS sessions (
+                CREATE TABLE IF NOT EXISTS projects (
                     id TEXT PRIMARY KEY,
-                    title TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    root_path TEXT NOT NULL,
+                    auxiliary_paths_json TEXT NOT NULL DEFAULT '[]',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS sessions (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    current_plan_id TEXT,
+                    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_sessions_project_id ON sessions(project_id);
 
                 CREATE TABLE IF NOT EXISTS messages (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -71,7 +91,8 @@ class MemoryStore:
                     status TEXT,
                     input_file TEXT,
                     created_at REAL NOT NULL,
-                    updated_at REAL NOT NULL
+                    updated_at REAL NOT NULL,
+                    FOREIGN KEY (parent_session_id) REFERENCES sessions(id) ON DELETE CASCADE
                 );
                 CREATE INDEX IF NOT EXISTS idx_sub_sessions_parent_id
                     ON sub_sessions(parent_session_id);
@@ -103,49 +124,53 @@ class MemoryStore:
                 CREATE INDEX IF NOT EXISTS idx_session_summaries_session_id
                     ON session_summaries(session_id);
 
+                CREATE TABLE IF NOT EXISTS plans (
+                    plan_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    plan_name TEXT,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    steps TEXT NOT NULL DEFAULT '[]',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_plans_session_id ON plans(session_id);
+
+                CREATE TABLE IF NOT EXISTS runs (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    model_id TEXT,
+                    status TEXT NOT NULL,
+                    error TEXT,
+                    started_at REAL NOT NULL,
+                    finished_at REAL,
+                    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+                    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_runs_project_id ON runs(project_id);
+                CREATE INDEX IF NOT EXISTS idx_runs_session_id ON runs(session_id);
+
                 """
             )
-            self._migrate_tables()
+            columns = {
+                row["name"] for row in self._conn.execute("PRAGMA table_info(projects)").fetchall()
+            }
+            if "sort_order" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE projects ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0"
+                )
             self._conn.commit()
 
-    def _migrate_tables(self) -> None:
-        """为已有数据库补充子 Agent 关联字段和表。"""
-        message_columns = {
-            row[1] for row in self._conn.execute("PRAGMA table_info(messages)").fetchall()
-        }
-        if "sub_session_id" not in message_columns:
-            self._conn.execute("ALTER TABLE messages ADD COLUMN sub_session_id TEXT")
-
-        self._conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS sub_sessions (
-                id TEXT PRIMARY KEY,
-                parent_session_id TEXT NOT NULL,
-                agent_type TEXT NOT NULL,
-                title TEXT,
-                status TEXT,
-                input_file TEXT,
-                created_at REAL NOT NULL,
-                updated_at REAL NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_sub_sessions_parent_id
-                ON sub_sessions(parent_session_id);
-            CREATE TABLE IF NOT EXISTS sub_messages (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                sub_session_id TEXT NOT NULL,
-                role TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                content TEXT,
-                tool_name TEXT,
-                tool_args_json TEXT,
-                tool_call_id TEXT,
-                created_at REAL NOT NULL,
-                FOREIGN KEY (sub_session_id) REFERENCES sub_sessions(id) ON DELETE CASCADE
-            );
-            CREATE INDEX IF NOT EXISTS idx_sub_messages_session_id
-                ON sub_messages(sub_session_id);
-            """
-        )
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        with self._lock:
+            try:
+                yield self._conn
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def execute(self, sql: str, params: tuple[Any, ...] = ()):
         with self._lock:

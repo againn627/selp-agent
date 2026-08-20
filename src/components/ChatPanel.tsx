@@ -6,6 +6,17 @@ import type { ChatBubble as ChatBubbleType } from '@/types'
 import ChatBubble from './ChatBubble'
 import InputBar from './InputBar'
 
+const RETRYABLE_TOOLS = new Set([
+  'read_file',
+  'list_files',
+  'glob_files',
+  'grep_files',
+  'web_fetch',
+  'read_memory',
+  'read_skill',
+  'call_agent',
+])
+
 interface ChatTurn {
   id: number
   user?: ChatBubbleType
@@ -67,6 +78,7 @@ export default function ChatPanel() {
   const loadingOlderMessages = useChatStore((state) => state.loadingOlderMessages)
   const hasMoreMessages = useChatStore((state) => state.hasMoreMessages)
   const loadOlderMessages = useChatStore((state) => state.loadOlderMessages)
+  const startEditing = useChatStore((state) => state.startEditing)
   const messageSessionId = useChatStore((state) => state.messageSessionId)
   const currentSessionId = useSessionStore((state) => state.currentSessionId)
   const sessions = useSessionStore((state) => state.sessions)
@@ -222,6 +234,14 @@ export default function ChatPanel() {
               const lastItem = turn.items[turn.items.length - 1]
               const answer = !active && lastItem?.role === 'assistant' ? lastItem : undefined
               const process = answer ? turn.items.slice(0, -1) : turn.items
+              const canEdit = Boolean(
+                turn.user?.message_id
+                && !loading
+                && index === turns.length - 1
+                && turn.items.every((item) => (
+                  item.role !== 'tool' || RETRYABLE_TOOLS.has(item.tool_name || '')
+                )),
+              )
 
               return (
                 <section
@@ -232,7 +252,13 @@ export default function ChatPanel() {
                     else turnRefs.current.delete(turn.id)
                   }}
                 >
-                  {turn.user && <ChatBubble bubble={turn.user} />}
+                  {turn.user && (
+                    <ChatBubble
+                      bubble={turn.user}
+                      canEdit={canEdit}
+                      onEdit={() => startEditing(currentSessionId, turn.user!.message_id!, turn.user!.content)}
+                    />
+                  )}
                   <ProcessGroup items={process} active={active} answerComplete={Boolean(answer)} />
                   {answer && <ChatBubble bubble={answer} />}
                 </section>

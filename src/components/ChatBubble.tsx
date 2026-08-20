@@ -11,9 +11,9 @@ import {
   FolderOpen,
   FolderSearch,
   Globe,
-  History,
   Lightbulb,
   PackagePlus,
+  Pencil,
   Save,
   Search,
   Terminal,
@@ -21,6 +21,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import type { ChatBubble as ChatBubbleType } from '@/types'
+import { parseMessageAttachments } from '@/utils/messageAttachments'
 
 marked.setOptions({ breaks: false, gfm: true, async: false })
 
@@ -47,7 +48,6 @@ const TOOL_DISPLAY: Record<string, ToolDisplayConfig> = {
   read_skill: { label: '读取技能', icon: BookOpen },
   read_memory: { label: '读取记忆', icon: BookOpen },
   save_memory: { label: '保存记忆', icon: Save },
-  get_tool_results: { label: '查看历史结果', icon: History },
 }
 
 type ToolArgs = Record<string, unknown>
@@ -135,9 +135,6 @@ function formatToolArgsPreview(toolName: string, rawArgs?: string): string {
       preview = joinPreview(formatMemoryScope(args.scope), contentLength)
       break
     }
-    case 'get_tool_results':
-      preview = previewValue(args.message_ids)
-      break
     default:
       preview = Object.values(args).slice(0, 2).map(previewValue).filter(Boolean).join(' · ')
   }
@@ -148,14 +145,17 @@ function formatToolArgsPreview(toolName: string, rawArgs?: string): string {
 interface Props {
   bubble: ChatBubbleType
   showMeta?: boolean
+  canEdit?: boolean
+  onEdit?: () => void
 }
 
 const COLLAPSED_USER_MESSAGE_HEIGHT = 200
 
-function UserBubble({ bubble, showMeta }: Props) {
+function UserBubble({ bubble, showMeta, canEdit, onEdit }: Props) {
   const textRef = useRef<HTMLDivElement>(null)
   const [expanded, setExpanded] = useState(false)
   const [collapsible, setCollapsible] = useState(false)
+  const parsed = parseMessageAttachments(bubble.content)
 
   useEffect(() => {
     setExpanded(false)
@@ -173,9 +173,19 @@ function UserBubble({ bubble, showMeta }: Props) {
       <div className="bubble__surface">
         <div
           ref={textRef}
-          className={`bubble__text ${expanded ? '' : 'bubble__text--collapsed'}`}
+          className={`user-message__content ${expanded ? '' : 'bubble__text--collapsed'}`}
         >
-          {bubble.content}
+          {parsed.attachments.length > 0 && (
+            <div className="user-message__attachments">
+              {parsed.attachments.map((attachment) => (
+                <div className="user-message__attachment" key={`${attachment.kind}:${attachment.path}`} title={attachment.path}>
+                  {attachment.kind === 'file' ? <FileText size={13} /> : <FolderOpen size={13} />}
+                  <span>{attachment.path}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          {parsed.text && <div className="bubble__text">{parsed.text}</div>}
         </div>
         {collapsible && (
           <div className="user-message__toggle-row">
@@ -190,7 +200,7 @@ function UserBubble({ bubble, showMeta }: Props) {
           </div>
         )}
       </div>
-      {showMeta && <MessageMeta content={bubble.content} timestamp={bubble.created_at} />}
+      {showMeta && <MessageMeta content={bubble.content} timestamp={bubble.created_at} canEdit={canEdit} onEdit={onEdit} />}
     </div>
   )
 }
@@ -200,7 +210,12 @@ function formatMessageTime(timestamp?: number): string {
   return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
 }
 
-function MessageMeta({ content, timestamp }: { content: string; timestamp?: number }) {
+function MessageMeta({ content, timestamp, canEdit, onEdit }: {
+  content: string
+  timestamp?: number
+  canEdit?: boolean
+  onEdit?: () => void
+}) {
   const [copied, setCopied] = useState(false)
 
   const handleCopy = async () => {
@@ -216,12 +231,18 @@ function MessageMeta({ content, timestamp }: { content: string; timestamp?: numb
         <span className="message-meta__copy-icon" aria-hidden="true" />
         <span>{copied ? '已复制' : '复制'}</span>
       </button>
+      {canEdit && (
+        <button className="message-meta__edit" onClick={onEdit} title="编辑并重新发送" aria-label="编辑并重新发送">
+          <Pencil size={12} />
+          <span>编辑</span>
+        </button>
+      )}
     </div>
   )
 }
 
-export default function ChatBubble({ bubble, showMeta = true }: Props) {
-  if (bubble.role === 'user') return <UserBubble bubble={bubble} showMeta={showMeta} />
+export default function ChatBubble({ bubble, showMeta = true, canEdit, onEdit }: Props) {
+  if (bubble.role === 'user') return <UserBubble bubble={bubble} showMeta={showMeta} canEdit={canEdit} onEdit={onEdit} />
 
   if (bubble.role === 'assistant') {
     const content = bubble.content || (bubble.loading ? '正在生成...' : '')

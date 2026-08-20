@@ -42,13 +42,13 @@ def _is_memory_rules_path(p: Path) -> bool:
     return p.resolve() == RULES_PATH.resolve()
 
 
-def _read_file(path: str, lines: int | None = None, offset: int = 1) -> str:
+def _read_file(path: str, lines: int | None = None, offset: int = 1, context=None) -> str:
     requested = Path(path).expanduser().resolve()
     if _is_memory_rules_path(requested):
         p = requested
     else:
         try:
-            p = resolve_project_path(path)
+            p = resolve_project_path(path, (context or {}).get("project"))
         except ValueError as exc:
             return str(exc)
     if _is_restricted_path(p):
@@ -69,9 +69,9 @@ def _read_file(path: str, lines: int | None = None, offset: int = 1) -> str:
         return f"读取失败: {e}"
 
 
-def _write_file(path: str, content: str) -> str:
+def _write_file(path: str, content: str, context=None) -> str:
     try:
-        p = resolve_project_path(path)
+        p = resolve_project_path(path, (context or {}).get("project"))
     except ValueError as exc:
         return str(exc)
     if _is_restricted_path(p):
@@ -87,9 +87,9 @@ def _write_file(path: str, content: str) -> str:
         return f"写入失败: {e}"
 
 
-def _edit_file(path: str, old_string: str, new_string: str, replace_all: bool = False) -> str:
+def _edit_file(path: str, old_string: str, new_string: str, replace_all: bool = False, context=None) -> str:
     try:
-        p = resolve_project_path(path)
+        p = resolve_project_path(path, (context or {}).get("project"))
     except ValueError as exc:
         return str(exc)
     if _is_restricted_path(p):
@@ -154,9 +154,9 @@ def _edit_file(path: str, old_string: str, new_string: str, replace_all: bool = 
         return f"写入失败: {e}"
 
 
-def _list_files(path: str = ".") -> str:
+def _list_files(path: str = ".", context=None) -> str:
     try:
-        p = resolve_project_path(path)
+        p = resolve_project_path(path, (context or {}).get("project"))
     except ValueError as exc:
         return str(exc)
     if _is_restricted_path(p):

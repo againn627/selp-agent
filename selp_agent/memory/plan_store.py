@@ -23,28 +23,8 @@ class PlanStore:
         self._ensure_tables()
 
     def _ensure_tables(self) -> None:
-        self.db.execute(
-            """
-            CREATE TABLE IF NOT EXISTS plans (
-                plan_id     TEXT PRIMARY KEY,
-                session_id  TEXT NOT NULL,
-                plan_name   TEXT,
-                status      TEXT NOT NULL DEFAULT 'active',
-                steps       TEXT NOT NULL DEFAULT '[]',
-                created_at  REAL NOT NULL,
-                updated_at  REAL NOT NULL
-            )
-            """
-        )
-        self.db.execute(
-            "CREATE INDEX IF NOT EXISTS idx_plans_session_id ON plans(session_id)"
-        )
-        # sessions 表添加 current_plan_id 列
-        cols = self.db.fetchall("PRAGMA table_info(sessions)")
-        col_names = [c[1] for c in cols]
-        if "current_plan_id" not in col_names:
-            self.db.execute("ALTER TABLE sessions ADD COLUMN current_plan_id TEXT")
-            self.logger.info("已添加 sessions.current_plan_id 列")
+        # The shared schema is initialized by MemoryStore.
+        return
 
     # ------------------------------------------------------------------
 

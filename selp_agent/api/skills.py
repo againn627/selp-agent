@@ -19,14 +19,12 @@ class SetSkillEnabledReq(BaseModel):
 
 @router.get("/api/skills")
 def list_skills() -> dict[str, Any]:
-    b = get_backend()
-    return {"skills": b.memory.list_skills()}
+    return {"skills": get_backend().memory_for_project("default").list_skills()}
 
 
 @router.get("/api/skills/{name}")
 def get_skill(name: str) -> dict[str, Any] | None:
-    b = get_backend()
-    info = b.memory.skill_store.get_by_name(name)
+    info = get_backend().memory_for_project("default").skill_store.get_by_name(name)
     if info is None:
         raise HTTPException(404, "Skill 不存在")
     return info
@@ -34,8 +32,7 @@ def get_skill(name: str) -> dict[str, Any] | None:
 
 @router.put("/api/skills/{name}/enabled")
 def set_skill_enabled(name: str, req: SetSkillEnabledReq) -> dict[str, Any]:
-    b = get_backend()
-    ok = b.memory.set_skill_enabled(name, req.enabled)
+    ok = get_backend().memory_for_project("default").set_skill_enabled(name, req.enabled)
     if not ok:
         raise HTTPException(404, "Skill 不存在")
     return {"status": "ok", "enabled": req.enabled}
@@ -43,8 +40,7 @@ def set_skill_enabled(name: str, req: SetSkillEnabledReq) -> dict[str, Any]:
 
 @router.delete("/api/skills/{name}")
 def delete_skill(name: str) -> dict[str, Any]:
-    b = get_backend()
-    ok = b.memory.delete_skill(name)
+    ok = get_backend().memory_for_project("default").delete_skill(name)
     if not ok:
         raise HTTPException(404, "Skill 不存在")
     return {"status": "ok"}

@@ -205,6 +205,38 @@
   white-space: pre-wrap;
 }
 
+.user-message__content { overflow-wrap: anywhere; }
+
+.user-message__attachments {
+  margin-bottom: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 6px;
+}
+
+.user-message__attachment {
+  min-width: 0;
+  max-width: min(100%, 360px);
+  height: 25px;
+  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface1);
+  color: var(--text-sub);
+  font-size: var(--font-xs);
+}
+.user-message__attachment svg { color: var(--blue); flex-shrink: 0; }
+.user-message__attachment span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .bubble--user .bubble__text--collapsed {
   max-height: 200px;
   overflow: hidden;
@@ -259,7 +291,8 @@
   padding-right: 2px;
 }
 
-.message-meta__copy {
+.message-meta__copy,
+.message-meta__edit {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -270,7 +303,8 @@
   font-size: var(--font-xs);
 }
 
-.message-meta__copy:hover {
+.message-meta__copy:hover,
+.message-meta__edit:hover {
   color: var(--text-sub);
   background: rgba(255, 255, 255, 0.04);
 }

@@ -1,6 +1,6 @@
 import type { Session, ModelConfig, ProjectConfig, AppConfig, Skill, AppStatus, Message, MemoryOverview, MemoryScope, RuntimeComponentId, RuntimeStatus } from '@/types'
 
-let backendUrl = 'http://127.0.0.1:6790'
+let backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://127.0.0.1:6790'
 
 export async function initBackendUrl(): Promise<void> {
   if (window.electronAPI) {
@@ -51,11 +51,11 @@ export function getStatus(): Promise<AppStatus> {
 }
 
 // ─── 会话 ─────────────────────────────────────
-export function listSessions(): Promise<{ sessions: Session[]; current_session_id: string }> {
+export function listSessions(): Promise<{ sessions: Session[] }> {
   return get('/api/sessions')
 }
-export function createSession(title = '新会话'): Promise<{ id: string; title: string }> {
-  return post('/api/sessions', { title })
+export function createSession(projectId: string, title = '新会话'): Promise<{ id: string; project_id: string; title: string }> {
+  return post('/api/sessions', { project_id: projectId, title })
 }
 export function patchSession(id: string, title: string): Promise<{ status: string }> {
   return patch(`/api/sessions/${id}`, { title })
@@ -63,11 +63,8 @@ export function patchSession(id: string, title: string): Promise<{ status: strin
 export function generateSessionTitle(id: string, text: string): Promise<{ updated: boolean; title: string }> {
   return post(`/api/sessions/${id}/title/generate`, { text })
 }
-export function deleteSession(id: string): Promise<{ status: string; current_session_id: string; sessions: Session[] }> {
+export function deleteSession(id: string): Promise<{ status: string }> {
   return del(`/api/sessions/${id}`)
-}
-export function switchSession(id: string): Promise<{ status: string; session_id: string }> {
-  return post(`/api/sessions/${id}/switch`)
 }
 
 // ─── 消息 ─────────────────────────────────────
@@ -83,6 +80,16 @@ export function loadMessages(sessionId: string, beforeId?: number): Promise<Mess
 }
 export function cancelMessage(sessionId: string): Promise<{ status: string }> {
   return post(`/api/sessions/${sessionId}/cancel`)
+}
+export async function rewindMessage(sessionId: string, messageId: number): Promise<{ status: string; text: string }> {
+  const response = await fetch(`${backendUrl}/api/sessions/${sessionId}/messages/${messageId}/rewind`, {
+    method: 'POST',
+  })
+  if (!response.ok) {
+    const body = await response.json().catch(() => null)
+    throw new Error(body?.detail || `无法重新编辑消息: ${response.status}`)
+  }
+  return response.json()
 }
 
 // ─── 模型 ─────────────────────────────────────
@@ -100,7 +107,7 @@ export function switchModel(modelId: string): Promise<{ status: string }> {
 }
 
 // ─── 项目 ─────────────────────────────────────
-export function listProjects(): Promise<{ projects: ProjectConfig[]; current: string }> {
+export function listProjects(): Promise<{ projects: ProjectConfig[] }> {
   return get('/api/projects')
 }
 export function saveProject(config: { hash_id?: string; path: string; auxiliary_paths: string[] }): Promise<{ hash_id: string; status: string }> {
@@ -109,8 +116,11 @@ export function saveProject(config: { hash_id?: string; path: string; auxiliary_
 export function deleteProject(hashId: string): Promise<{ status: string }> {
   return del(`/api/projects/${hashId}`)
 }
-export function switchProject(hashId: string): Promise<any> {
-  return post('/api/projects/switch', { hash_id: hashId })
+export function setProjectEnabled(hashId: string, enabled: boolean): Promise<{ status: string; enabled: boolean }> {
+  return put(`/api/projects/${hashId}/enabled`, { enabled })
+}
+export function reorderProjects(projectIds: string[]): Promise<{ status: string }> {
+  return put('/api/projects/order', { project_ids: projectIds })
 }
 
 // ─── 配置 ─────────────────────────────────────
@@ -122,11 +132,11 @@ export function saveConfig(config: Partial<AppConfig>): Promise<{ status: string
 }
 
 // ─── 记忆 ─────────────────────────────────────
-export function getMemories(): Promise<MemoryOverview> {
-  return get('/api/memories')
+export function getMemories(projectId = 'default'): Promise<MemoryOverview> {
+  return get(`/api/memories?project_id=${encodeURIComponent(projectId)}`)
 }
-export function saveMemory(scope: MemoryScope, content: string): Promise<{ status: string; memory: MemoryOverview[MemoryScope] }> {
-  return put(`/api/memories/${scope}`, { content })
+export function saveMemory(scope: MemoryScope, content: string, projectId = 'default'): Promise<{ status: string; memory: MemoryOverview[MemoryScope] }> {
+  return put(`/api/memories/${scope}?project_id=${encodeURIComponent(projectId)}`, { content })
 }
 
 // ─── Skill ────────────────────────────────────

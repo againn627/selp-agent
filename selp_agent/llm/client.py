@@ -136,7 +136,7 @@ class LLMClient:
         self,
         messages: list[dict],
         temperature: float = 0.2,
-        max_tokens: int | None = 4000,
+        max_tokens: int | None = None,
         response_format: dict | None = None,
     ) -> str:
         """非流式调用，适合做后处理和结构化分析。"""

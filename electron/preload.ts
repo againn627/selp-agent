@@ -12,6 +12,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   maximizeWindow: () => ipcRenderer.invoke('window:maximize'),
   closeWindow: () => ipcRenderer.invoke('window:close'),
   selectDirectory: () => ipcRenderer.invoke('dialog:select-directory'),
+  selectAttachments: (kind: 'file' | 'directory', defaultPath?: string) => (
+    ipcRenderer.invoke('dialog:select-attachments', kind, defaultPath)
+  ),
   openDevTools: () => ipcRenderer.invoke('dev:open-tools'),
   reload: () => ipcRenderer.invoke('dev:reload'),
 })

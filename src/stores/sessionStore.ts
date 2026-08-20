@@ -6,10 +6,11 @@ interface SessionState {
   sessions: Session[]
   currentSessionId: string
   fetchSessions: () => Promise<void>
-  createSession: () => Promise<string>
-  switchSession: (id: string) => Promise<void>
+  createSession: (projectId: string) => Promise<string>
+  switchSession: (id: string) => void
   deleteSession: (id: string) => Promise<void>
   updateSessionTitle: (id: string, title: string) => void
+  setSessionRunning: (id: string, running: boolean) => void
   setSessions: (sessions: Session[], currentId: string) => void
 }
 
@@ -19,29 +20,35 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   fetchSessions: async () => {
     const data = await api.listSessions()
-    set({ sessions: data.sessions, currentSessionId: data.current_session_id })
+    const current = get().currentSessionId
+    set({
+      sessions: data.sessions,
+      currentSessionId: data.sessions.some((session) => session.id === current)
+        ? current
+        : data.sessions[0]?.id || '',
+    })
   },
 
-  createSession: async () => {
-    const { id } = await api.createSession('新会话')
+  createSession: async (projectId) => {
+    const { id } = await api.createSession(projectId, '新会话')
     await get().fetchSessions()
     set({ currentSessionId: id })
     return id
   },
 
-  switchSession: async (id: string) => {
-    await api.switchSession(id)
-    set({ currentSessionId: id })
-    await get().fetchSessions()
-  },
+  switchSession: (id: string) => set({ currentSessionId: id }),
 
   deleteSession: async (id: string) => {
-    const result = await api.deleteSession(id)
-    set({ sessions: result.sessions, currentSessionId: result.current_session_id })
+    await api.deleteSession(id)
+    await get().fetchSessions()
   },
 
   updateSessionTitle: (id, title) => set({
     sessions: get().sessions.map((session) => session.id === id ? { ...session, title } : session),
+  }),
+
+  setSessionRunning: (id, running) => set({
+    sessions: get().sessions.map((session) => session.id === id ? { ...session, running } : session),
   }),
 
   setSessions: (sessions, currentId) => set({ sessions, currentSessionId: currentId }),

@@ -45,10 +45,10 @@ def _rg_bin() -> str:
     return "rg"
 
 
-def _glob_files(pattern: str, path: str = ".") -> str:
+def _glob_files(pattern: str, path: str = ".", context=None) -> str:
     """通过 ripgrep --files + --glob 快速查找文件。"""
     try:
-        p = resolve_project_path(path)
+        p = resolve_project_path(path, (context or {}).get("project"))
     except ValueError as exc:
         return str(exc)
     if _is_restricted_path(p):
@@ -89,10 +89,11 @@ def _grep_files(
     ignore_case: bool = False,
     context_lines: int = 0,
     head_limit: int = 50,
+    context=None,
 ) -> str:
     """通过 ripgrep 按文件内容搜索。"""
     try:
-        p = resolve_project_path(path)
+        p = resolve_project_path(path, (context or {}).get("project"))
     except ValueError as exc:
         return str(exc)
     if _is_restricted_path(p):

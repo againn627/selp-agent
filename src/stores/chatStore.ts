@@ -1,17 +1,45 @@
 import { create } from 'zustand'
-import type { ChatBubble, SSEEvent, Message } from '@/types'
+import type { ChatBubble, Message, SSEEvent } from '@/types'
 import * as api from '@/services/api'
 import { useSessionStore } from '@/stores/sessionStore'
 
-// 模块级追踪变量（非响应式，不放入 store state）
-let abortController: AbortController | null = null
-let bubbleIdCounter = 0
-let currentThinkingId: number | null = null
-let currentAssistantId: number | null = null
-const toolBubbleMap = new Map<string, number>()
-let subAgentContainerId: number | null = null
+interface SessionChat {
+  bubbles: ChatBubble[]
+  loading: boolean
+  loadingOlderMessages: boolean
+  hasMoreMessages: boolean
+  oldestMessageId: number | null
+  statusText: string
+  thinkingId: number | null
+  assistantId: number | null
+  toolIds: Map<string, number>
+  subAgentId: number | null
+  subThinkingId: number | null
+  subAssistantId: number | null
+  subToolIds: Map<string, number>
+}
 
-function nextId(): number { return ++bubbleIdCounter }
+let bubbleId = 0
+const chats = new Map<string, SessionChat>()
+const controllers = new Map<string, AbortController>()
+const nextId = () => ++bubbleId
+
+function emptyChat(): SessionChat {
+  return {
+    bubbles: [], loading: false, loadingOlderMessages: false,
+    hasMoreMessages: false, oldestMessageId: null, statusText: '就绪',
+    thinkingId: null, assistantId: null, toolIds: new Map(),
+    subAgentId: null, subThinkingId: null, subAssistantId: null, subToolIds: new Map(),
+  }
+}
+
+function chatFor(sessionId: string): SessionChat {
+  const existing = chats.get(sessionId)
+  if (existing) return existing
+  const chat = emptyChat()
+  chats.set(sessionId, chat)
+  return chat
+}
 
 function stopBubble(bubble: ChatBubble): ChatBubble {
   return {
@@ -24,98 +52,45 @@ function stopBubble(bubble: ChatBubble): ChatBubble {
 
 function messagesToBubbles(messages: Message[]): ChatBubble[] {
   const bubbles: ChatBubble[] = []
-  const appendSubAgent = (message: Message, toolBubble: ChatBubble) => {
-    if (!message.sub_agent_messages) return
-    const children = messagesToBubbles(message.sub_agent_messages)
-    const alreadyAdded = bubbles.some(
-      (bubble) => bubble.role === 'sub_agent' && bubble.tool_call_id === message.tool_call_id,
-    )
-    if (!alreadyAdded) {
+  for (const message of messages) {
+    const kind = message.kind || message.role
+    if (kind === 'user' || kind === 'thinking' || kind === 'assistant') {
       bubbles.push({
         id: nextId(),
-        role: 'sub_agent',
-        content: 'explore',
-        loading: false,
-        status: 'success',
-        agent_type: 'explore',
-        tool_call_id: message.tool_call_id,
-        children,
+        role: kind as 'user' | 'thinking' | 'assistant',
+        content: message.content,
+        message_id: message.id,
+        created_at: message.created_at,
       })
+      continue
     }
-    toolBubble.children = undefined
-  }
-
-  for (const msg of messages) {
-    const kind = msg.kind || msg.role
-    if (kind === 'user') {
-      bubbles.push({ id: nextId(), role: 'user', content: msg.content, message_id: msg.id, created_at: msg.created_at })
-    } else if (kind === 'thinking') {
-      bubbles.push({ id: nextId(), role: 'thinking', content: msg.content, message_id: msg.id, created_at: msg.created_at })
-    } else if (kind === 'assistant') {
-      bubbles.push({ id: nextId(), role: 'assistant', content: msg.content, message_id: msg.id, created_at: msg.created_at })
-    } else if (kind === 'tool_call' || kind === 'tool_result') {
-      const toolArgs = typeof msg.tool_args === 'string'
-        ? msg.tool_args
-        : JSON.stringify(msg.tool_args || {})
-      if (kind === 'tool_call') {
-        const toolBubble: ChatBubble = {
-          id: nextId(), role: 'tool', content: '', message_id: msg.id,
-          tool_name: msg.tool_name, tool_args: toolArgs, tool_result: msg.tool_result,
-          tool_call_id: msg.tool_call_id,
-          created_at: msg.created_at,
-        }
-        bubbles.push(toolBubble)
-        appendSubAgent(msg, toolBubble)
-      } else {
-        const target = bubbles
-          .slice()
-          .reverse()
-          .find((bubble) => bubble.role === 'tool' && bubble.tool_call_id && bubble.tool_call_id === msg.tool_call_id)
-        if (target) {
-          target.tool_result = msg.tool_result || msg.content
-          if (!target.tool_name) target.tool_name = msg.tool_name
-          appendSubAgent(msg, target)
-        } else {
-          const toolBubble: ChatBubble = {
-            id: nextId(), role: 'tool', content: '', message_id: msg.id,
-            tool_name: msg.tool_name, tool_args: toolArgs, tool_result: msg.tool_result || msg.content,
-            tool_call_id: msg.tool_call_id,
-            created_at: msg.created_at,
-          }
-          bubbles.push(toolBubble)
-          appendSubAgent(msg, toolBubble)
-        }
-      }
+    if (kind !== 'tool_call' && kind !== 'tool_result') continue
+    const existing = message.tool_call_id
+      ? [...bubbles].reverse().find((bubble) => bubble.role === 'tool' && bubble.tool_call_id === message.tool_call_id)
+      : undefined
+    const tool = existing || {
+      id: nextId(), role: 'tool' as const, content: '', message_id: message.id,
+      tool_name: message.tool_name,
+      tool_args: typeof message.tool_args === 'string' ? message.tool_args : JSON.stringify(message.tool_args || {}),
+      tool_call_id: message.tool_call_id,
+      created_at: message.created_at,
+    }
+    if (!existing) bubbles.push(tool)
+    if (kind === 'tool_result') tool.tool_result = message.tool_result || message.content
+    if (message.sub_agent_messages?.length) {
+      bubbles.push({
+        id: nextId(), role: 'sub_agent', content: 'explore', status: 'success',
+        tool_call_id: message.tool_call_id, children: messagesToBubbles(message.sub_agent_messages),
+      })
     }
   }
   return bubbles
 }
 
-function mergeHistoricalBubbles(older: ChatBubble[], current: ChatBubble[]): ChatBubble[] {
-  const merged: ChatBubble[] = []
-  const toolsByCallId = new Map<string, ChatBubble>()
-
-  for (const source of [...older, ...current]) {
-    const bubble = { ...source }
-    if (bubble.role === 'tool' && bubble.tool_call_id) {
-      const existing = toolsByCallId.get(bubble.tool_call_id)
-      if (existing) {
-        existing.tool_name ||= bubble.tool_name
-        existing.tool_args ||= bubble.tool_args
-        existing.tool_result ||= bubble.tool_result
-        continue
-      }
-      toolsByCallId.set(bubble.tool_call_id, bubble)
-    }
-    merged.push(bubble)
-  }
-  return merged
+function mergeHistory(older: ChatBubble[], current: ChatBubble[]): ChatBubble[] {
+  const ids = new Set(current.map((bubble) => bubble.message_id).filter(Boolean))
+  return [...older.filter((bubble) => !bubble.message_id || !ids.has(bubble.message_id)), ...current]
 }
-
-// 子 Agent 内部事件追踪
-let subThinkingId: number | null = null
-let subAssistantId: number | null = null
-const subToolMap = new Map<string, number>()
 
 interface ChatState {
   bubbles: ChatBubble[]
@@ -125,377 +100,296 @@ interface ChatState {
   oldestMessageId: number | null
   messageSessionId: string
   statusText: string
-
+  editingMessage: { sessionId: string; messageId: number; content: string } | null
   loadMessages: (sessionId: string) => Promise<void>
   loadOlderMessages: (sessionId: string) => Promise<boolean>
   sendMessage: (sessionId: string, text: string) => Promise<void>
   stopMessage: (sessionId: string) => Promise<void>
-  handleSSEEvent: (event: SSEEvent) => void
+  startEditing: (sessionId: string, messageId: number, content: string) => void
+  cancelEditing: () => void
+  rewindMessage: (sessionId: string, messageId: number) => Promise<void>
+  handleSSEEvent: (sessionId: string, event: SSEEvent) => void
   clearBubbles: () => void
   setStatusText: (text: string) => void
 }
 
-export const useChatStore = create<ChatState>((set, get) => ({
-  bubbles: [],
-  loading: false,
-  loadingOlderMessages: false,
-  hasMoreMessages: false,
-  oldestMessageId: null,
-  messageSessionId: '',
-  statusText: '就绪',
+function view(chat: SessionChat, sessionId: string) {
+  return {
+    bubbles: [...chat.bubbles],
+    loading: chat.loading,
+    loadingOlderMessages: chat.loadingOlderMessages,
+    hasMoreMessages: chat.hasMoreMessages,
+    oldestMessageId: chat.oldestMessageId,
+    messageSessionId: sessionId,
+    statusText: chat.statusText,
+  }
+}
 
-  loadMessages: async (sessionId: string) => {
-    const { messages, has_more } = await api.loadMessages(sessionId)
-    set({
-      bubbles: messagesToBubbles(messages),
-      loadingOlderMessages: false,
-      hasMoreMessages: has_more,
-      oldestMessageId: messages[0]?.id ?? null,
-      messageSessionId: sessionId,
-    })
-  },
+export const useChatStore = create<ChatState>((set, get) => {
+  const sync = (sessionId: string) => {
+    if (useSessionStore.getState().currentSessionId === sessionId) set(view(chatFor(sessionId), sessionId))
+  }
 
-  loadOlderMessages: async (sessionId: string) => {
-    const state = get()
-    if (
-      state.loading
-      || state.loadingOlderMessages
-      || !state.hasMoreMessages
-      || state.oldestMessageId === null
-      || state.messageSessionId !== sessionId
-    ) return false
+  const updateSubChildren = (chat: SessionChat, updater: (children: ChatBubble[]) => ChatBubble[]) => {
+    if (chat.subAgentId === null) return
+    chat.bubbles = chat.bubbles.map((bubble) => bubble.id === chat.subAgentId
+      ? { ...bubble, children: updater(bubble.children || []) }
+      : bubble)
+  }
 
-    const beforeId = state.oldestMessageId
-    set({ loadingOlderMessages: true })
-    try {
-      const { messages, has_more } = await api.loadMessages(sessionId, beforeId)
-      if (get().messageSessionId !== sessionId) return false
-      set((current) => ({
-        bubbles: mergeHistoricalBubbles(messagesToBubbles(messages), current.bubbles),
-        hasMoreMessages: has_more,
-        oldestMessageId: messages[0]?.id ?? current.oldestMessageId,
-      }))
-      return messages.length > 0
-    } finally {
-      if (get().messageSessionId === sessionId) set({ loadingOlderMessages: false })
-    }
-  },
+  return {
+    ...view(emptyChat(), ''),
+    editingMessage: null,
 
-  sendMessage: async (sessionId: string, text: string) => {
-    if (abortController) abortController.abort()
-    currentThinkingId = null
-    currentAssistantId = null
-    toolBubbleMap.clear()
-    subAgentContainerId = null
-
-    set({ loading: true, statusText: '思考中...' })
-    const currentTitle = useSessionStore.getState().sessions.find((session) => session.id === sessionId)?.title || ''
-    const shouldGenerateTitle = ['默认会话', '新会话', ''].includes(currentTitle.trim())
-
-    const controller = new AbortController()
-    abortController = controller
-
-    try {
-      const res = await fetch(`${api.getBackendUrl()}/api/sessions/${sessionId}/messages`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text }),
-        signal: controller.signal,
-      })
-      if (!res.ok) {
-        const errText = await res.text().catch(() => res.statusText)
-        get().handleSSEEvent({ type: 'error', error: `请求失败: ${res.status} ${errText}` })
+    loadMessages: async (sessionId) => {
+      const cached = chatFor(sessionId)
+      if (cached.loading) {
+        set(view(cached, sessionId))
         return
       }
+      const { messages, has_more } = await api.loadMessages(sessionId)
+      cached.bubbles = messagesToBubbles(messages)
+      cached.hasMoreMessages = has_more
+      cached.oldestMessageId = messages[0]?.id ?? null
+      cached.loadingOlderMessages = false
+      set(view(cached, sessionId))
+    },
 
-      // 标题请求独立于 SSE 流。消息接口返回成功时后端已经完成首条消息入库，
-      // 此时发起标题接口不会依赖某个流事件是否被前端解析到。
-      if (shouldGenerateTitle) {
-        void api.generateSessionTitle(sessionId, text)
-          .then(({ title }) => {
-            if (title) useSessionStore.getState().updateSessionTitle(sessionId, title)
-          })
-          .catch(() => { /* title generation must not affect chat */ })
+    loadOlderMessages: async (sessionId) => {
+      const chat = chatFor(sessionId)
+      if (chat.loading || chat.loadingOlderMessages || !chat.hasMoreMessages || chat.oldestMessageId === null) return false
+      chat.loadingOlderMessages = true
+      sync(sessionId)
+      try {
+        const { messages, has_more } = await api.loadMessages(sessionId, chat.oldestMessageId)
+        chat.bubbles = mergeHistory(messagesToBubbles(messages), chat.bubbles)
+        chat.hasMoreMessages = has_more
+        chat.oldestMessageId = messages[0]?.id ?? chat.oldestMessageId
+        return messages.length > 0
+      } finally {
+        chat.loadingOlderMessages = false
+        sync(sessionId)
       }
+    },
 
-      const reader = res.body?.getReader()
-      if (!reader) { get().handleSSEEvent({ type: 'error', error: '无法读取响应流' }); return }
+    sendMessage: async (sessionId, text) => {
+      const chat = chatFor(sessionId)
+      if (chat.loading) return
+      chat.loading = true
+      chat.statusText = '思考中...'
+      chat.thinkingId = null
+      chat.assistantId = null
+      chat.toolIds.clear()
+      chat.subAgentId = null
+      chat.subToolIds.clear()
+      useSessionStore.getState().setSessionRunning(sessionId, true)
+      sync(sessionId)
 
-      const decoder = new TextDecoder()
-      let buffer = ''
-      let terminalEventReceived = false
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-        const lines = buffer.split('\n')
-        buffer = lines.pop() || ''
-        for (const line of lines) {
-          const trimmed = line.trim()
-          if (!trimmed || !trimmed.startsWith('data: ')) continue
-          try {
-            const event = JSON.parse(trimmed.slice(6)) as SSEEvent
-            if (event.type === 'finished' || event.type === 'error') terminalEventReceived = true
-            get().handleSSEEvent(event)
-          } catch (err) {
-            window.electronAPI?.logError(
-              `SSE event parse failed: session=${sessionId} error=${String(err)} line=${trimmed.slice(0, 1000)}`,
-            )
+      const title = useSessionStore.getState().sessions.find((session) => session.id === sessionId)?.title || ''
+      const shouldGenerateTitle = ['默认会话', '新会话', ''].includes(title.trim())
+      const controller = new AbortController()
+      controllers.set(sessionId, controller)
+      try {
+        const response = await fetch(`${api.getBackendUrl()}/api/sessions/${sessionId}/messages`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text }), signal: controller.signal,
+        })
+        if (!response.ok) {
+          const detail = await response.text().catch(() => response.statusText)
+          get().handleSSEEvent(sessionId, { type: 'error', error: `请求失败: ${response.status} ${detail}` })
+          return
+        }
+        if (shouldGenerateTitle) {
+          void api.generateSessionTitle(sessionId, text).then(({ title: generated }) => {
+            if (generated) useSessionStore.getState().updateSessionTitle(sessionId, generated)
+          }).catch(() => undefined)
+        }
+        const reader = response.body?.getReader()
+        if (!reader) throw new Error('无法读取响应流')
+        const decoder = new TextDecoder()
+        let buffer = ''
+        let terminal = false
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          buffer += decoder.decode(value, { stream: true })
+          const lines = buffer.split('\n')
+          buffer = lines.pop() || ''
+          for (const line of lines) {
+            const trimmed = line.trim()
+            if (!trimmed.startsWith('data: ')) continue
+            try {
+              const event = JSON.parse(trimmed.slice(6)) as SSEEvent
+              if (event.type === 'finished' || event.type === 'error' || event.type === 'cancelled') terminal = true
+              get().handleSSEEvent(sessionId, event)
+            } catch (error) {
+              window.electronAPI?.logError(`SSE event parse failed: session=${sessionId} error=${String(error)}`)
+            }
           }
         }
-      }
-      if (!terminalEventReceived && !controller.signal.aborted) {
-        window.electronAPI?.logError(
-          `Chat stream ended without terminal event: session=${sessionId}`,
-        )
-        get().handleSSEEvent({ type: 'error', error: '服务器连接已断开，未收到完整响应' })
-      }
-    } catch (err: any) {
-      if (err.name === 'AbortError') return
-      window.electronAPI?.logError(
-        `Chat stream failed: session=${sessionId} name=${err?.name || 'Error'} message=${err?.message || String(err)} stack=${err?.stack || ''}`,
-      )
-      get().handleSSEEvent({ type: 'error', error: err?.message || String(err) })
-    } finally {
-      abortController = null
-    }
-  },
-
-  stopMessage: async (sessionId: string) => {
-    if (abortController) { abortController.abort(); abortController = null }
-    currentThinkingId = null
-    currentAssistantId = null
-    subThinkingId = null
-    subAssistantId = null
-    subAgentContainerId = null
-    toolBubbleMap.clear()
-    subToolMap.clear()
-    set({
-      loading: false,
-      statusText: '已停止',
-      bubbles: get().bubbles.map(stopBubble),
-    })
-    try { await api.cancelMessage(sessionId) } catch { /* ignore */ }
-  },
-
-  handleSSEEvent: (event: SSEEvent) => {
-    if (event.type === 'sub_agent_start') {
-      const bubbles = get().bubbles
-      const id = nextId()
-      subAgentContainerId = id
-      set({ bubbles: [...bubbles, {
-        id,
-        role: 'sub_agent',
-        content: event.agent_type || 'explore',
-        loading: true,
-        agent_type: event.agent_type,
-        children: [],
-      }] })
-      return
-    }
-
-    // ── 子 Agent 事件路由 ──
-    if (event.source === 'sub_agent') {
-      // finished/error 由 sub_agent_end 处理，忽略
-      if (event.type === 'finished' || event.type === 'error') return
-
-      if (event.type === 'sub_agent_end') {
-        if (subAgentContainerId !== null) {
-          const cid = subAgentContainerId
-          set({
-            bubbles: get().bubbles.map(b => b.id === cid
-              ? { ...b, loading: false, status: event.status, final_text: event.final_text }
-              : b),
-          })
-          subAgentContainerId = null
-          subThinkingId = null
-          subAssistantId = null
-          subToolMap.clear()
+        if (!terminal && !controller.signal.aborted) {
+          get().handleSSEEvent(sessionId, { type: 'error', error: '服务器连接已断开，未收到完整响应' })
         }
+      } catch (error: any) {
+        if (error?.name !== 'AbortError') get().handleSSEEvent(sessionId, { type: 'error', error: error?.message || String(error) })
+      } finally {
+        controllers.delete(sessionId)
+      }
+    },
+
+    stopMessage: async (sessionId) => {
+      try { await api.cancelMessage(sessionId) } catch { /* best effort */ }
+      controllers.get(sessionId)?.abort()
+      controllers.delete(sessionId)
+      const chat = chatFor(sessionId)
+      chat.loading = false
+      chat.statusText = '已停止'
+      chat.bubbles = chat.bubbles.map(stopBubble)
+      useSessionStore.getState().setSessionRunning(sessionId, false)
+      sync(sessionId)
+    },
+
+    startEditing: (sessionId, messageId, content) => {
+      if (chatFor(sessionId).loading) return
+      set({ editingMessage: { sessionId, messageId, content } })
+    },
+
+    cancelEditing: () => set({ editingMessage: null }),
+
+    rewindMessage: async (sessionId, messageId) => {
+      await api.rewindMessage(sessionId, messageId)
+      set({ editingMessage: null })
+      await get().loadMessages(sessionId)
+    },
+
+    handleSSEEvent: (sessionId, event) => {
+      const chat = chatFor(sessionId)
+
+      if (event.type === 'sub_agent_start') {
+        chat.subAgentId = nextId()
+        chat.bubbles.push({ id: chat.subAgentId, role: 'sub_agent', content: event.agent_type || 'explore', loading: true, children: [] })
+        sync(sessionId)
         return
       }
 
-      if (subAgentContainerId === null) return
-      const cid = subAgentContainerId
-
-      const updateContainer = (updater: (children: ChatBubble[]) => ChatBubble[]) => {
-        set({
-          bubbles: get().bubbles.map(b => b.id === cid
-            ? { ...b, children: updater(b.children || []) }
-            : b),
-        })
+      if (event.source === 'sub_agent') {
+        if (event.type === 'sub_agent_end') {
+          const id = chat.subAgentId
+          chat.bubbles = chat.bubbles.map((bubble) => bubble.id === id
+            ? { ...bubble, loading: false, status: event.status, final_text: event.final_text }
+            : bubble)
+          chat.subAgentId = null
+          chat.subThinkingId = null
+          chat.subAssistantId = null
+          chat.subToolIds.clear()
+        } else if (event.type === 'thinking_start' || event.type === 'text_start') {
+          const id = nextId()
+          if (event.type === 'thinking_start') chat.subThinkingId = id
+          else chat.subAssistantId = id
+          updateSubChildren(chat, (children) => [...children, { id, role: event.type === 'thinking_start' ? 'thinking' : 'assistant', content: '', loading: true }])
+        } else if (event.type === 'thinking_delta' || event.type === 'text_delta') {
+          const id = event.type === 'thinking_delta' ? chat.subThinkingId : chat.subAssistantId
+          updateSubChildren(chat, (children) => children.map((bubble) => bubble.id === id ? { ...bubble, content: bubble.content + (event.text || '') } : bubble))
+        } else if (event.type === 'thinking_end' || event.type === 'text_end') {
+          const id = event.type === 'thinking_end' ? chat.subThinkingId : chat.subAssistantId
+          updateSubChildren(chat, (children) => children.map((bubble) => bubble.id === id ? { ...bubble, loading: false } : bubble))
+        } else if (event.type === 'tool_call_start') {
+          const id = nextId()
+          if (event.tool_call_id) chat.subToolIds.set(event.tool_call_id, id)
+          updateSubChildren(chat, (children) => [...children, { id, role: 'tool', content: '', loading: true, tool_name: event.name, tool_call_id: event.tool_call_id }])
+        } else if (event.type === 'tool_call' || event.type === 'tool_result') {
+          const id = event.tool_call_id ? chat.subToolIds.get(event.tool_call_id) : undefined
+          updateSubChildren(chat, (children) => children.map((bubble) => bubble.id === id ? {
+            ...bubble, tool_name: event.name || bubble.tool_name, tool_args: event.args_json || bubble.tool_args,
+            tool_result: event.result || bubble.tool_result, loading: event.type !== 'tool_result',
+          } : bubble))
+        }
+        sync(sessionId)
+        return
       }
 
       switch (event.type) {
+        case 'user_message':
+          chat.bubbles.push({ id: nextId(), role: 'user', content: event.text || '', message_id: event.message_id, created_at: Date.now() / 1000 })
+          break
         case 'thinking_start':
-          subThinkingId = nextId()
-          updateContainer(c => [...c, { id: subThinkingId!, role: 'thinking', content: '', loading: true }])
+          chat.thinkingId = nextId()
+          chat.bubbles.push({ id: chat.thinkingId, role: 'thinking', content: '', loading: true })
           break
         case 'thinking_delta':
-          if (subThinkingId !== null) {
-            updateContainer(c => c.map(b => b.id === subThinkingId ? { ...b, content: b.content + (event.text || '') } : b))
-          }
+          chat.bubbles = chat.bubbles.map((bubble) => bubble.id === chat.thinkingId ? { ...bubble, content: bubble.content + (event.text || '') } : bubble)
           break
         case 'thinking_end':
-          if (subThinkingId !== null) {
-            updateContainer(c => c.map(b => b.id === subThinkingId ? { ...b, loading: false } : b))
-            subThinkingId = null
-          }
+          chat.bubbles = chat.bubbles.map((bubble) => bubble.id === chat.thinkingId ? { ...bubble, loading: false } : bubble)
+          chat.thinkingId = null
           break
         case 'text_start':
-          subAssistantId = nextId()
-          updateContainer(c => [...c, { id: subAssistantId!, role: 'assistant', content: '', loading: true }])
+          chat.assistantId = nextId()
+          chat.bubbles.push({ id: chat.assistantId, role: 'assistant', content: '', loading: true, created_at: Date.now() / 1000 })
           break
         case 'text_delta':
-          if (subAssistantId !== null) {
-            updateContainer(c => c.map(b => b.id === subAssistantId ? { ...b, content: b.content + (event.text || '') } : b))
-          }
+          chat.bubbles = chat.bubbles.map((bubble) => bubble.id === chat.assistantId ? { ...bubble, content: bubble.content + (event.text || '') } : bubble)
           break
         case 'text_end':
-          if (subAssistantId !== null) {
-            updateContainer(c => c.map(b => b.id === subAssistantId ? { ...b, loading: false } : b))
-            subAssistantId = null
-          }
+          chat.bubbles = chat.bubbles.map((bubble) => bubble.id === chat.assistantId ? { ...bubble, loading: false } : bubble)
+          chat.assistantId = null
           break
-        case 'tool_call_start':
-          const tid = nextId()
-          if (event.tool_call_id) subToolMap.set(event.tool_call_id, tid)
-          updateContainer(c => [...c, { id: tid, role: 'tool', content: '', loading: true, tool_name: event.name, tool_call_id: event.tool_call_id }])
+        case 'tool_call_start': {
+          const id = nextId()
+          if (event.tool_call_id) chat.toolIds.set(event.tool_call_id, id)
+          chat.bubbles.push({ id, role: 'tool', content: '', loading: true, tool_name: event.name, tool_call_id: event.tool_call_id })
           break
+        }
         case 'tool_call':
-          const tcId = event.tool_call_id
-          const tbid = tcId ? subToolMap.get(tcId) : null
-          if (tbid !== null && tbid !== undefined) {
-            updateContainer(c => c.map(b => b.id === tbid ? { ...b, tool_name: event.name, tool_args: event.args_json } : b))
-          }
+        case 'tool_result': {
+          const id = event.tool_call_id ? chat.toolIds.get(event.tool_call_id) : undefined
+          chat.bubbles = chat.bubbles.map((bubble) => bubble.id === id ? {
+            ...bubble, tool_name: event.name || bubble.tool_name, tool_args: event.args_json || bubble.tool_args,
+            tool_result: event.result || bubble.tool_result, loading: event.type !== 'tool_result',
+          } : bubble)
           break
-        case 'tool_result':
-          const rTcId = event.tool_call_id
-          const rBid = rTcId ? subToolMap.get(rTcId) : null
-          if (rBid !== null && rBid !== undefined) {
-            updateContainer(c => c.map(b => b.id === rBid ? { ...b, tool_result: event.result, loading: false, tool_name: event.name || b.tool_name } : b))
-          }
+        }
+        case 'compact_start': chat.statusText = '上下文压缩中'; break
+        case 'compact_end': chat.statusText = '思考中...'; break
+        case 'turn_warning':
+          chat.bubbles.push({ id: nextId(), role: 'assistant', content: `已进行 ${event.turn || 50} 轮对话，建议开启新会话。` })
+          break
+        case 'finished':
+          chat.loading = false
+          chat.statusText = '就绪'
+          useSessionStore.getState().setSessionRunning(sessionId, false)
+          break
+        case 'cancelled':
+          chat.loading = false
+          chat.statusText = '已停止'
+          chat.bubbles = chat.bubbles.map(stopBubble)
+          useSessionStore.getState().setSessionRunning(sessionId, false)
+          break
+        case 'error':
+          chat.loading = false
+          chat.statusText = '错误'
+          if (event.error) chat.bubbles.push({ id: nextId(), role: 'assistant', content: `错误：${event.error}` })
+          useSessionStore.getState().setSessionRunning(sessionId, false)
           break
       }
-      return
-    }
+      sync(sessionId)
+    },
 
-    const bubbles = get().bubbles
-    switch (event.type) {
-      case 'user_message': {
-        set({ bubbles: [...bubbles, { id: nextId(), role: 'user', content: event.text || '', message_id: event.message_id, created_at: Date.now() / 1000 }] })
-        break
+    clearBubbles: () => {
+      const sessionId = useSessionStore.getState().currentSessionId
+      if (!sessionId) {
+        set({ ...view(emptyChat(), ''), editingMessage: null })
+        return
       }
-      case 'thinking_start': {
-        const id = nextId()
-        currentThinkingId = id
-        set({ bubbles: [...bubbles, { id, role: 'thinking', content: '', loading: true }] })
-        break
-      }
-      case 'thinking_delta': {
-        if (currentThinkingId !== null) {
-          set({ bubbles: bubbles.map(b => b.id === currentThinkingId ? { ...b, content: b.content + (event.text || '') } : b) })
-        }
-        break
-      }
-      case 'thinking_end': {
-        if (currentThinkingId !== null) {
-          set({ bubbles: bubbles.map(b => b.id === currentThinkingId ? { ...b, loading: false } : b) })
-          currentThinkingId = null
-        }
-        break
-      }
-      case 'text_start': {
-        const id = nextId()
-        currentAssistantId = id
-        set({ bubbles: [...bubbles, { id, role: 'assistant', content: '', loading: true, created_at: Date.now() / 1000 }] })
-        break
-      }
-      case 'text_delta': {
-        if (currentAssistantId !== null) {
-          set({ bubbles: bubbles.map(b => b.id === currentAssistantId ? { ...b, content: b.content + (event.text || '') } : b) })
-        }
-        break
-      }
-      case 'text_end': {
-        if (currentAssistantId !== null) {
-          set({ bubbles: bubbles.map(b => b.id === currentAssistantId ? { ...b, loading: false } : b) })
-          currentAssistantId = null
-        }
-        break
-      }
-      case 'tool_call_start': {
-        const id = nextId()
-        if (event.tool_call_id) toolBubbleMap.set(event.tool_call_id, id)
-        set({ bubbles: [...bubbles, { id, role: 'tool', content: '', loading: true, tool_name: event.name, tool_call_id: event.tool_call_id }] })
-        break
-      }
-      case 'tool_call': {
-        const tcId = event.tool_call_id
-        const bid = tcId ? toolBubbleMap.get(tcId) : null
-        if (bid !== null && bid !== undefined) {
-          set({ bubbles: bubbles.map(b => b.id === bid ? { ...b, tool_name: event.name, tool_args: event.args_json } : b) })
-        }
-        break
-      }
-      case 'tool_result': {
-        const tcId = event.tool_call_id
-        const bid = tcId ? toolBubbleMap.get(tcId) : null
-        if (bid !== null && bid !== undefined) {
-          set({ bubbles: bubbles.map(b => b.id === bid ? { ...b, tool_result: event.result, loading: false, tool_name: event.name || b.tool_name } : b) })
-        }
-        break
-      }
-      case 'compact_start': {
-        set({ statusText: '上下文压缩中' })
-        break
-      }
-      case 'compact_end': {
-        set({ statusText: '思考中...' })
-        break
-      }
-      case 'turn_warning': {
-        const turn = event.turn || 50
-        set({
-          bubbles: [...get().bubbles, {
-            id: nextId(),
-            role: 'assistant',
-            content: `⚠️ 已进行 ${turn} 轮对话，当前上下文较长。建议开启新会话以获得更好的效果。`,
-            loading: false,
-          }],
-        })
-        break
-      }
-      case 'finished': {
-        set({ loading: false, statusText: '就绪' })
-        currentThinkingId = null
-        currentAssistantId = null
-        break
-      }
-      case 'error': {
-        set({ loading: false, statusText: '错误' })
-        if (event.error) {
-          set({ bubbles: [...get().bubbles, { id: nextId(), role: 'assistant', content: `⚠️ ${event.error}`, loading: false }] })
-        }
-        break
-      }
-    }
-  },
+      const chat = emptyChat()
+      chats.set(sessionId, chat)
+      set({ ...view(chat, sessionId), editingMessage: null })
+    },
 
-  clearBubbles: () => {
-    currentThinkingId = null
-    currentAssistantId = null
-    toolBubbleMap.clear()
-    subAgentContainerId = null
-    set({
-      bubbles: [],
-      loadingOlderMessages: false,
-      hasMoreMessages: false,
-      oldestMessageId: null,
-      messageSessionId: '',
-      statusText: '就绪',
-    })
-  },
-
-  setStatusText: (text: string) => set({ statusText: text }),
-}))
+    setStatusText: (text) => {
+      const sessionId = useSessionStore.getState().currentSessionId
+      if (sessionId) chatFor(sessionId).statusText = text
+      set({ statusText: text })
+    },
+  }
+})

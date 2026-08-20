@@ -39,20 +39,24 @@ class MemoryManager:
         self,
         db_path: str | None = None,
         store: MemoryStore | None = None,
+        project_id: str = "default",
+        project_context: Any | None = None,
     ):
+        self._owns_store = store is None
         self.store = store or MemoryStore(db_path=db_path)
-        self.file_store = MemoryFileStore(max_chars=2000)
+        self.project_id = project_id
+        self.project_context = project_context
+        self.file_store = MemoryFileStore(project_id=project_id, max_chars=2000)
         self.skill_store = SkillFileStore()
         self.logger = get_logger("selp_agent.memory.manager")
         self.tool_registry = None
-        self.current_session_id: str | None = None
         # 压缩回调：供上层（SSE / UI）订阅。压缩在当前请求中同步执行。
         self._compact_lock = threading.Lock()
         self.on_compact_start: Callable[[], None] | None = None
         self.on_compact_end: Callable[[], None] | None = None
 
     def create_session(self, title: str = "默认会话") -> str:
-        return self.store.sessions.create_session(title=title)
+        return self.store.sessions.create_session(project_id=self.project_id, title=title)
 
     def record_user_message(self, session_id: str, content: str) -> int:
         return self.store.sessions.add_message(
@@ -188,17 +192,16 @@ class MemoryManager:
         else:
             split_idx = 0
 
-        candidates = all_messages[:split_idx]
-        # 至少保留最近 2 条消息作为兜底
-        min_keep = 2
-        if len(candidates) >= len(all_messages) - min_keep:
-            return False
+        # 将近似 token 切分点对齐到下一轮 user 消息。这样摘要以完整的
+        # 助手轮次结束，压缩后保留的上下文始终从 user 消息开始。
+        while split_idx < len(all_messages) and all_messages[split_idx].get("role") != "user":
+            split_idx += 1
+        while split_idx > 0 and all_messages[split_idx - 1].get("role") == "user":
+            split_idx -= 1
 
-        # 确保截取的是完整对话轮次
-        while candidates and candidates[-1]["role"] == "user":
-            candidates = candidates[:-1]
-        if not candidates:
+        if split_idx <= 0 or split_idx >= len(all_messages):
             return False
+        candidates = all_messages[:split_idx]
 
         with self._compact_lock:
             self.logger.info(
@@ -391,13 +394,14 @@ class MemoryManager:
         return result
 
     def close(self) -> None:
-        self.store.close()
+        if self._owns_store:
+            self.store.close()
 
     def set_tool_registry(self, tool_registry) -> None:
         self.tool_registry = tool_registry
 
-    def list_sessions(self, limit: int = 10) -> list[dict[str, Any]]:
-        return self.store.sessions.list_sessions(limit=limit)
+    def list_sessions(self, limit: int = 100) -> list[dict[str, Any]]:
+        return self.store.sessions.list_sessions(limit=limit, project_id=self.project_id)
 
     def list_skills(self) -> list[dict[str, Any]]:
         return self.skill_store.list_all()
@@ -457,7 +461,11 @@ class MemoryManager:
                 "3)保留重要的背景信息、参数和文件路径；\n"
                 "4)去除重复、啰嗦或已确认的内容，避免信息冗余；\n"
                 "5)无意义的内容，不需要记录；\n"
-                "用中文输出，尽量详细完整但不要重复，不要添加任何格式标记。\n\n"
+                "6)不得猜测或添加原对话中不存在的信息；\n"
+                "7)保留未完成任务、错误原因、下一步行动、文件路径、命令、配置名和关键数字；\n"
+                "8)按‘任务目标、约束与偏好、已完成、进行中、待办、关键文件与配置、错误与失败原因’组织；\n"
+                "9)如果新对话与旧摘要冲突，以新对话中明确出现的信息为准；\n"
+                "10)摘要正文最多12000字（含标点），超出时优先删除重复和次要细节；不要添加格式标记。\n\n"
                 f"【第一部分：旧总摘要】\n{existing_summary.strip()}\n\n"
                 f"【第二部分：新对话】\n{dialogue_text}"
             )
@@ -471,7 +479,10 @@ class MemoryManager:
                 f"3)保留重要的背景信息、参数和文件路径；\n"
                 f"4)去除重复、啰嗦或已确认的内容，避免信息冗余。\n"
                 f"5)无意义的内容，不需要记录；\n"
-                f"用中文输出，尽量详细完整但不要重复，不要添加任何格式标记。\n\n"
+                f"6)不得猜测或添加原对话中不存在的信息；\n"
+                f"7)保留未完成任务、错误原因、下一步行动、文件路径、命令、配置名和关键数字；\n"
+                f"8)按‘任务目标、约束与偏好、已完成、进行中、待办、关键文件与配置、错误与失败原因’组织；\n"
+                f"9)摘要正文最多12000字（含标点），超出时优先删除重复和次要细节；不要添加格式标记。\n\n"
                 f"请总结以下对话：\n\n{dialogue_text}"
             )
 
@@ -488,7 +499,6 @@ class MemoryManager:
         summary = llm.complete_text(
             messages=prompt_messages,
             temperature=0.3,
-            max_tokens=5000,
         )
         self.logger.info("LLM 生成会话摘要: length=%s", len(summary))
         return f"以下是当前会话较早阶段的压缩摘要，请后续基于该摘要继续对话：\n{summary.strip()}"

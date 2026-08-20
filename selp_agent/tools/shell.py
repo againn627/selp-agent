@@ -152,7 +152,7 @@ def _run_shell(
             shell=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            cwd=str(get_work_dir()),
+            cwd=str(get_work_dir((context or {}).get("project"))),
             env=shared_runtime.build_env(),
             **_popen_group_options(),
         )
@@ -201,6 +201,7 @@ def _run_shell(
 class _ManagedProcess:
     process_id: str
     owner_session_id: str
+    owner_project_id: str
     command: str
     process: subprocess.Popen
     log_path: Path
@@ -290,7 +291,7 @@ class BackgroundProcessManager:
         finally:
             pipe.close()
 
-    def start(self, command: str, session_id: str) -> dict[str, Any]:
+    def start(self, command: str, session_id: str, project=None) -> dict[str, Any]:
         prepared_command, tmp_path = _prepare_command(command)
         self._log_dir.mkdir(parents=True, exist_ok=True)
         self._cleanup_logs()
@@ -311,7 +312,7 @@ class BackgroundProcessManager:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
-                cwd=str(get_work_dir()),
+                cwd=str(get_work_dir(project)),
                 env=shared_runtime.build_env(),
                 **_popen_group_options(),
             )
@@ -335,6 +336,7 @@ class BackgroundProcessManager:
         item = _ManagedProcess(
             process_id=process_id,
             owner_session_id=session_id,
+            owner_project_id=getattr(project, "project_id", "default"),
             command=command,
             process=process,
             log_path=log_path,
@@ -394,6 +396,16 @@ class BackgroundProcessManager:
                 self._close_resources(item)
         self._cleanup_logs()
 
+    def stop_project(self, project_id: str) -> None:
+        with self._lock:
+            items = [item for item in self._items.values() if item.owner_project_id == project_id]
+        for item in items:
+            try:
+                if item.process.poll() is None:
+                    _terminate_process_tree(item.process)
+            finally:
+                self._close_resources(item)
+
 
 shared_background_processes = BackgroundProcessManager()
 
@@ -405,11 +417,12 @@ def _manage_background_process(
     context: dict[str, Any] | None = None,
 ) -> str:
     session_id = str((context or {}).get("session_id") or "")
+    project = (context or {}).get("project")
     try:
         if action == "start":
             if not command.strip():
                 return "启动后台进程时必须提供 command"
-            result = shared_background_processes.start(command, session_id)
+            result = shared_background_processes.start(command, session_id, project)
         elif action == "status":
             if not process_id:
                 return "查询后台进程时必须提供 process_id"

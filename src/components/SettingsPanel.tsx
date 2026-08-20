@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { useUIStore, type SettingsTab } from '@/stores/uiStore'
 import { useAppStore } from '@/stores/appStore'
 import * as api from '@/services/api'
-import type { MemoryOverview, MemoryScope, RuntimeComponentId, RuntimeComponentStatus, RuntimeStatus, Skill } from '@/types'
+import type { MemoryOverview, MemoryScope, ProjectConfig, RuntimeComponentId, RuntimeComponentStatus, RuntimeStatus, Skill } from '@/types'
 import { LoaderCircle } from 'lucide-react'
 
 const TABS: { key: SettingsTab; label: string }[] = [
@@ -24,10 +24,11 @@ const RUNTIME_PHASE_LABELS: Record<NonNullable<RuntimeComponentStatus['phase']>,
 
 export default function SettingsPanel() {
   const { settingsOpen, settingsTab, closeSettings, setSettingsTab, openModelDialog, openProjectDialog, showConfirm } = useUIStore()
-  const { models, activeModelId, projects, currentProjectHashId, skills, fetchModels, fetchProjects, fetchSkills, switchModel, switchProject } = useAppStore()
+  const { models, activeModelId, projects, currentProjectHashId, skills, fetchModels, fetchProjects, fetchSkills, switchModel, setProjectEnabled } = useAppStore()
   const [selectedSkill, setSelectedSkill] = useState<Skill | null>(null)
   const [skillQuery, setSkillQuery] = useState('')
   const [memoryOverview, setMemoryOverview] = useState<MemoryOverview | null>(null)
+  const [memoryProjectId, setMemoryProjectId] = useState('')
   const [memoryScope, setMemoryScope] = useState<MemoryScope>('global')
   const [memoryDrafts, setMemoryDrafts] = useState<Record<MemoryScope, string>>({ global: '', project: '' })
   const [memoryLoading, setMemoryLoading] = useState(false)
@@ -45,12 +46,24 @@ export default function SettingsPanel() {
   }, [settingsOpen, settingsTab, fetchSkills])
 
   useEffect(() => {
+    if (!settingsOpen) {
+      setMemoryProjectId('')
+      setMemoryOverview(null)
+      return
+    }
+    if (settingsTab === 'memory') {
+      setMemoryProjectId(currentProjectHashId || 'default')
+    }
+  }, [settingsOpen, settingsTab])
+
+  useEffect(() => {
     if (!settingsOpen || settingsTab !== 'memory') return
+    const projectId = memoryProjectId || currentProjectHashId || 'default'
     let disposed = false
     setMemoryLoading(true)
     setMemoryError('')
     setMemoryNotice('')
-    void api.getMemories()
+    void api.getMemories(projectId)
       .then((overview) => {
         if (disposed) return
         setMemoryOverview(overview)
@@ -63,7 +76,7 @@ export default function SettingsPanel() {
         if (!disposed) setMemoryLoading(false)
       })
     return () => { disposed = true }
-  }, [settingsOpen, settingsTab, currentProjectHashId])
+  }, [settingsOpen, settingsTab, memoryProjectId, currentProjectHashId])
 
   useEffect(() => {
     if (!settingsOpen || settingsTab !== 'runtime') return
@@ -135,7 +148,7 @@ export default function SettingsPanel() {
     setMemoryError('')
     setMemoryNotice('')
     try {
-      const overview = await api.getMemories()
+      const overview = await api.getMemories(memoryProjectId || currentProjectHashId || 'default')
       setMemoryOverview(overview)
       setMemoryDrafts((drafts) => ({ ...drafts, [scope]: overview[scope].content }))
     } catch (error) {
@@ -150,7 +163,7 @@ export default function SettingsPanel() {
     setMemoryError('')
     setMemoryNotice('')
     try {
-      const result = await api.saveMemory(scope, memoryDrafts[scope])
+      const result = await api.saveMemory(scope, memoryDrafts[scope], memoryProjectId || currentProjectHashId || 'default')
       setMemoryOverview((overview) => overview ? { ...overview, [scope]: result.memory } : overview)
       setMemoryDrafts((drafts) => ({ ...drafts, [scope]: result.memory.content }))
       setMemoryNotice(`${scope === 'global' ? '全局' : '项目'}记忆已保存`)
@@ -159,6 +172,24 @@ export default function SettingsPanel() {
     } finally {
       setMemorySaving(null)
     }
+  }
+
+  const handleMemoryProjectChange = (projectId: string) => {
+    if (projectId === memoryProjectId) return
+    const dirty = Boolean(memoryOverview) && (
+      memoryDrafts.global !== memoryOverview!.global.content
+      || memoryDrafts.project !== memoryOverview!.project.content
+    )
+    const changeProject = () => setMemoryProjectId(projectId)
+    if (!dirty) {
+      changeProject()
+      return
+    }
+    showConfirm({
+      message: '当前记忆有未保存的修改，切换项目后修改将丢失。确定继续吗？',
+      confirmText: '继续切换',
+      onConfirm: changeProject,
+    })
   }
 
   const handleInstallRuntime = async (component: RuntimeComponentId, force: boolean) => {
@@ -231,31 +262,21 @@ export default function SettingsPanel() {
           )}
 
           {settingsTab === 'projects' && (
-            <SettingsSection title="项目" count={projects.length + 1} onAdd={() => openProjectDialog()}>
+            <SettingsSection title="项目" count={projects.length} onAdd={() => openProjectDialog()}>
               <div className="settings-list">
-                <div className={`settings-list__item ${currentProjectHashId === '' ? 'settings-list__item--active' : ''}`}>
-                  <StatusDot active={currentProjectHashId === ''} />
-                  <ListInfo title="默认工作区" description="未关联固定目录，可正常对话并按需访问文件" />
-                  <div className="settings-list__actions">
-                    {currentProjectHashId !== '' && (
-                      <IconButton title="切换到默认工作区" onClick={() => switchProject('')}><CheckIcon /></IconButton>
-                    )}
-                  </div>
-                </div>
                 {projects.map((project) => {
-                  const active = project.hash_id === currentProjectHashId
                   const auxiliaryCount = project.auxiliary_paths?.length || 0
                   return (
-                    <div key={project.hash_id} className={`settings-list__item ${active ? 'settings-list__item--active' : ''}`}>
-                      <StatusDot active={active} />
+                    <div key={project.hash_id} className={`settings-list__item ${project.enabled ? '' : 'settings-list__item--disabled'}`}>
+                      <StatusDot active={project.enabled} />
                       <ListInfo
-                        title={project.path.split(/[\\/]/).pop() || project.path}
-                        description={`${project.path}${auxiliaryCount ? ` · ${auxiliaryCount} 个辅助目录` : ''}`}
+                        title={project.name}
+                        description={`${project.path || '未关联固定目录'}${auxiliaryCount ? ` · ${auxiliaryCount} 个辅助目录` : ''}`}
                       />
                       <div className="settings-list__actions">
-                        {!active && <IconButton title="切换到此项目" onClick={() => switchProject(project.hash_id)}><CheckIcon /></IconButton>}
-                        <IconButton title="管理项目目录" onClick={() => openProjectDialog(project.hash_id)}><EditIcon /></IconButton>
-                        <IconButton title="删除项目" danger onClick={() => handleDeleteProject(project.hash_id, project.path)}><TrashIcon /></IconButton>
+                        <IconButton title={project.enabled ? '从侧栏隐藏' : '在侧栏显示'} onClick={() => setProjectEnabled(project.hash_id, !project.enabled)}><PowerIcon /></IconButton>
+                        {project.hash_id !== 'default' && <IconButton title="管理项目目录" onClick={() => openProjectDialog(project.hash_id)}><EditIcon /></IconButton>}
+                        {project.hash_id !== 'default' && <IconButton title="删除项目" danger onClick={() => handleDeleteProject(project.hash_id, project.path)}><TrashIcon /></IconButton>}
                       </div>
                     </div>
                   )
@@ -267,6 +288,8 @@ export default function SettingsPanel() {
           {settingsTab === 'memory' && (
             <MemorySettings
               overview={memoryOverview}
+              projects={projects}
+              projectId={memoryProjectId || currentProjectHashId || 'default'}
               scope={memoryScope}
               drafts={memoryDrafts}
               loading={memoryLoading}
@@ -274,6 +297,7 @@ export default function SettingsPanel() {
               error={memoryError}
               notice={memoryNotice}
               onScopeChange={(scope) => { setMemoryScope(scope); setMemoryError(''); setMemoryNotice('') }}
+              onProjectChange={handleMemoryProjectChange}
               onDraftChange={(scope, content) => setMemoryDrafts((drafts) => ({ ...drafts, [scope]: content }))}
               onReload={(scope) => { void handleReloadMemory(scope) }}
               onSave={(scope) => { void handleSaveMemory(scope) }}
@@ -339,14 +363,17 @@ export default function SettingsPanel() {
   )
 }
 
-function MemorySettings({ overview, scope, drafts, loading, saving, error, notice, onScopeChange, onDraftChange, onReload, onSave }: {
+function MemorySettings({ overview, projects, projectId, scope, drafts, loading, saving, error, notice, onProjectChange, onScopeChange, onDraftChange, onReload, onSave }: {
   overview: MemoryOverview | null
+  projects: ProjectConfig[]
+  projectId: string
   scope: MemoryScope
   drafts: Record<MemoryScope, string>
   loading: boolean
   saving: MemoryScope | null
   error: string
   notice: string
+  onProjectChange: (projectId: string) => void
   onScopeChange: (scope: MemoryScope) => void
   onDraftChange: (scope: MemoryScope, content: string) => void
   onReload: (scope: MemoryScope) => void
@@ -364,7 +391,20 @@ function MemorySettings({ overview, scope, drafts, loading, saving, error, notic
     <div className="settings-section memory-settings">
       <div className="section-header memory-header">
         <SectionHeading title="记忆" count={2} />
-        <span className="memory-project" title={overview?.project_name || ''}>{overview?.project_name || '当前工作区'}</span>
+        <select
+          className="memory-project-select"
+          value={projectId}
+          onChange={(event) => onProjectChange(event.target.value)}
+          disabled={loading || saving !== null}
+          aria-label="选择记忆项目"
+          title="选择要查看的项目记忆"
+        >
+          {projects.map((project) => (
+            <option key={project.hash_id} value={project.hash_id}>
+              {project.name}{project.enabled ? '' : '（已隐藏）'}
+            </option>
+          ))}
+        </select>
       </div>
       <div className="memory-scope-tabs" role="tablist" aria-label="记忆范围">
         <button className={`memory-scope-tab ${scope === 'global' ? 'memory-scope-tab--active' : ''}`} onClick={() => onScopeChange('global')} role="tab" aria-selected={scope === 'global'}>全局记忆</button>

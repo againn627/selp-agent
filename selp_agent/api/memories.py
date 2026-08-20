@@ -1,15 +1,13 @@
-"""文件化长期记忆 API。"""
+"""Global and project memory documents."""
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from .._backend_ref import get_backend
-from ..config import get_current_project_hash
 
 
 router = APIRouter()
@@ -20,8 +18,7 @@ class SaveMemoryReq(BaseModel):
     content: str
 
 
-def _memory_document(scope: MemoryScope) -> dict[str, Any]:
-    store = get_backend().memory.file_store
+def _memory_document(store, scope: MemoryScope) -> dict[str, Any]:
     path = store.path_for(scope)
     content = store.read_full(scope)
     return {
@@ -34,28 +31,31 @@ def _memory_document(scope: MemoryScope) -> dict[str, Any]:
 
 
 @router.get("/api/memories")
-def get_memories() -> dict[str, Any]:
+def get_memories(project_id: str = Query("default")) -> dict[str, Any]:
     backend = get_backend()
-    project_hash_id = get_current_project_hash()
-    project_path = backend.get_project_name()
-    project_name = (
-        "默认工作区"
-        if not project_hash_id
-        else Path(project_path).name or project_path
-    )
+    try:
+        memory = backend.memory_for_project(project_id)
+        project = backend.store.projects.get(project_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
     return {
-        "global": _memory_document("global"),
-        "project": _memory_document("project"),
-        "project_hash_id": project_hash_id,
-        "project_name": project_name,
-        "max_chars": backend.memory.file_store.max_chars,
+        "global": _memory_document(memory.file_store, "global"),
+        "project": _memory_document(memory.file_store, "project"),
+        "project_hash_id": project_id,
+        "project_name": project["name"] if project else "未知项目",
+        "max_chars": memory.file_store.max_chars,
     }
 
 
 @router.put("/api/memories/{scope}")
-def save_memory(scope: MemoryScope, req: SaveMemoryReq) -> dict[str, Any]:
+def save_memory(
+    scope: MemoryScope,
+    req: SaveMemoryReq,
+    project_id: str = Query("default"),
+) -> dict[str, Any]:
     try:
-        get_backend().memory.file_store.write(scope, req.content)
+        store = get_backend().memory_for_project(project_id).file_store
+        store.write(scope, req.content)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    return {"status": "ok", "memory": _memory_document(scope)}
+    return {"status": "ok", "memory": _memory_document(store, scope)}

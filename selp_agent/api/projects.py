@@ -1,23 +1,17 @@
-﻿"""项目档案 API。"""
+"""Project metadata and visibility API."""
 
 from __future__ import annotations
 
+import shutil
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from ..config import (
-    delete_project as _delete_project,
-    get_current_project_hash,
-    get_project_dir,
-    get_work_dir_str,
-    list_projects,
-    load_project_config,
-    save_project_config,
-    _hash_path,
-)
 from .._backend_ref import get_backend
+from ..config import USER_DATA_DIR, _hash_path, get_project_dir
+from ..tools.shell import shared_background_processes
 
 
 router = APIRouter()
@@ -29,85 +23,89 @@ class UpsertProjectReq(BaseModel):
     auxiliary_paths: list[str] = Field(default_factory=list)
 
 
-class SwitchProjectReq(BaseModel):
-    hash_id: str
+class SetVisibilityReq(BaseModel):
+    enabled: bool
 
 
-class HashPathReq(BaseModel):
-    path: str
+class SetProjectOrderReq(BaseModel):
+    project_ids: list[str]
+
+
+def _normalized_paths(paths: list[str]) -> list[str]:
+    result: list[str] = []
+    for raw in paths:
+        value = raw.strip()
+        if not value:
+            continue
+        resolved = str(Path(value).expanduser().resolve())
+        if not Path(resolved).is_dir():
+            raise HTTPException(400, f"项目目录不存在: {resolved}")
+        if resolved not in result:
+            result.append(resolved)
+    return result
 
 
 @router.get("/api/projects")
 def list_all() -> dict[str, Any]:
-    return {
-        "projects": list_projects(),
-        "current": get_current_project_hash(),
-    }
+    return {"projects": get_backend().store.projects.list_all()}
 
 
-@router.get("/api/projects/current")
-def get_current() -> dict[str, Any]:
-    hash_id = get_current_project_hash()
-    return {
-        "hash_id": hash_id,
-        "config": load_project_config(hash_id) if hash_id else {"path": "", "auxiliary_paths": []},
-        "work_dir": get_work_dir_str(),
-    }
+@router.put("/api/projects/order")
+def set_order(req: SetProjectOrderReq) -> dict[str, str]:
+    try:
+        get_backend().store.projects.set_order(req.project_ids)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"status": "ok"}
 
 
-@router.get("/api/projects/{hash_id}")
-def get_one(hash_id: str) -> dict[str, Any]:
-    cfg = load_project_config(hash_id)
-    if not cfg.get("path"):
-        if not (hash_id == "" or get_project_dir(hash_id).exists()):
-            raise HTTPException(404, "项目不存在")
-    return {"hash_id": hash_id, **cfg}
+@router.get("/api/projects/{project_id}")
+def get_one(project_id: str) -> dict[str, Any]:
+    project = get_backend().store.projects.get(project_id)
+    if not project:
+        raise HTTPException(404, "项目不存在")
+    return project
 
 
 @router.put("/api/projects")
 def upsert(req: UpsertProjectReq) -> dict[str, Any]:
-    from pathlib import Path
-
-    paths = [req.path, *req.auxiliary_paths]
-    normalized: list[str] = []
-    for item in paths:
-        value = item.strip()
-        if not value:
-            continue
-        resolved = Path(value).expanduser().resolve()
-        if not resolved.is_dir():
-            raise HTTPException(400, f"项目目录不存在: {resolved}")
-        resolved_value = str(resolved)
-        if resolved_value not in normalized:
-            normalized.append(resolved_value)
-    if not normalized:
+    paths = _normalized_paths([req.path, *req.auxiliary_paths])
+    if not paths:
         raise HTTPException(400, "至少需要一个项目目录")
+    project_id = req.hash_id or _hash_path(paths[0])
+    name = Path(paths[0]).name or paths[0]
+    project = get_backend().store.projects.upsert(project_id, name, paths[0], paths[1:])
+    return {"hash_id": project_id, "status": "ok", "project": project}
 
-    hash_id = req.hash_id or _hash_path(normalized[0])
-    save_project_config(hash_id, {"path": normalized[0], "auxiliary_paths": normalized[1:]})
-    return {"hash_id": hash_id, "status": "ok"}
+
+@router.put("/api/projects/{project_id}/enabled")
+def set_enabled(project_id: str, req: SetVisibilityReq) -> dict[str, Any]:
+    if not get_backend().store.projects.set_enabled(project_id, req.enabled):
+        raise HTTPException(404, "项目不存在")
+    return {"status": "ok", "enabled": req.enabled}
 
 
-@router.delete("/api/projects/{hash_id}")
-def delete_one(hash_id: str) -> dict[str, Any]:
-    if not hash_id:
+@router.delete("/api/projects/{project_id}")
+def delete_one(project_id: str) -> dict[str, Any]:
+    if project_id == "default":
         raise HTTPException(400, "不能删除默认工作区")
-    try:
-        b = get_backend()
-        if hash_id == get_current_project_hash():
-            b.switch_project("")
-    except HTTPException:
-        pass
-    _delete_project(hash_id)
+    backend = get_backend()
+    if not backend.store.projects.get(project_id):
+        raise HTTPException(404, "项目不存在")
+
+    sessions = backend.store.sessions.list_sessions(limit=100000, project_id=project_id)
+    if not backend.run_manager.cancel_project(project_id):
+        raise HTTPException(409, "项目仍有任务无法停止，请稍后重试")
+    shared_background_processes.stop_project(project_id)
+    if not backend.store.projects.delete(project_id):
+        raise HTTPException(404, "项目不存在")
+
+    for session in sessions:
+        shutil.rmtree(USER_DATA_DIR / "tool_results" / session["id"], ignore_errors=True)
+    shutil.rmtree(get_project_dir(project_id), ignore_errors=True)
     return {"status": "ok"}
 
 
-@router.post("/api/projects/switch")
-def switch_project(req: SwitchProjectReq) -> dict[str, Any]:
-    b = get_backend()
-    return b.switch_project(req.hash_id)
-
-
 @router.post("/api/projects/hash")
-def hash_path(req: HashPathReq) -> dict[str, str]:
+def hash_path(req: UpsertProjectReq) -> dict[str, str]:
     return {"hash_id": _hash_path(req.path)}

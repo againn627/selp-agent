@@ -13,15 +13,15 @@ class SessionStore:
         self.db = db
         self.logger = db.logger.getChild("session")
 
-    def create_session(self, title: str = "默认会话") -> str:
+    def create_session(self, project_id: str, title: str = "默认会话") -> str:
         session_id = str(uuid.uuid4())
         now = time.time()
         self.db.execute(
             """
-            INSERT INTO sessions (id, title, created_at, updated_at)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO sessions (id, project_id, title, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?)
             """,
-            (session_id, title, now, now),
+            (session_id, project_id, title, now, now),
         )
         self.logger.info("创建会话: session_id=%s title=%s", session_id, title)
         return session_id
@@ -99,7 +99,7 @@ class SessionStore:
     def get_session(self, session_id: str) -> dict[str, Any] | None:
         row = self.db.fetchone(
             """
-            SELECT id, title, created_at, updated_at
+            SELECT id, project_id, title, created_at, updated_at
             FROM sessions
             WHERE id = ?
             """,
@@ -109,6 +109,7 @@ class SessionStore:
             return None
         return {
             "id": row["id"],
+            "project_id": row["project_id"],
             "title": row["title"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
@@ -126,6 +127,80 @@ class SessionStore:
             (session_id,),
         )
         return self._row_to_message(row) if row else None
+
+    def rewind_latest_user_message(
+        self,
+        session_id: str,
+        message_id: int,
+        allowed_tools: set[str],
+    ) -> str:
+        """Delete the latest read-only turn and return its user message text."""
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                """
+                SELECT id, content FROM messages
+                WHERE session_id = ? AND id = ? AND kind = 'user'
+                """,
+                (session_id, message_id),
+            ).fetchone()
+            latest = conn.execute(
+                """
+                SELECT MAX(id) AS id FROM messages
+                WHERE session_id = ? AND kind = 'user'
+                """,
+                (session_id,),
+            ).fetchone()
+            if not row or not latest or latest["id"] != message_id:
+                raise ValueError("只能重新编辑最后一条用户消息")
+
+            summary = conn.execute(
+                """
+                SELECT source_until_message_id FROM session_summaries
+                WHERE session_id = ? ORDER BY id DESC LIMIT 1
+                """,
+                (session_id,),
+            ).fetchone()
+            if summary and summary["source_until_message_id"] >= message_id:
+                raise ValueError("该消息已进入历史摘要，不能重新编辑")
+
+            tools = {
+                item["tool_name"]
+                for item in conn.execute(
+                    """
+                    SELECT DISTINCT tool_name FROM messages
+                    WHERE session_id = ? AND id > ? AND kind = 'tool_call'
+                    """,
+                    (session_id, message_id),
+                ).fetchall()
+                if item["tool_name"]
+            }
+            if not tools.issubset(allowed_tools):
+                raise ValueError("该轮对话执行过可能修改状态的工具，不能重新编辑")
+
+            sub_session_ids = [
+                item["sub_session_id"]
+                for item in conn.execute(
+                    """
+                    SELECT DISTINCT sub_session_id FROM messages
+                    WHERE session_id = ? AND id >= ? AND sub_session_id IS NOT NULL
+                    """,
+                    (session_id, message_id),
+                ).fetchall()
+            ]
+            conn.execute(
+                "DELETE FROM messages WHERE session_id = ? AND id >= ?",
+                (session_id, message_id),
+            )
+            conn.executemany(
+                "DELETE FROM sub_sessions WHERE id = ?",
+                [(sub_session_id,) for sub_session_id in sub_session_ids],
+            )
+            conn.execute(
+                "UPDATE sessions SET updated_at = ? WHERE id = ?",
+                (time.time(), session_id),
+            )
+        self.logger.info("回退最后一轮消息: session_id=%s message_id=%s", session_id, message_id)
+        return row["content"] or ""
 
     def update_default_title(self, session_id: str, title: str) -> bool:
         cursor = self.db.execute(
@@ -151,7 +226,7 @@ class SessionStore:
     def get_last_session(self) -> dict[str, Any] | None:
         row = self.db.fetchone(
             """
-            SELECT id, title, created_at, updated_at
+            SELECT id, project_id, title, created_at, updated_at
             FROM sessions
             ORDER BY updated_at DESC
             LIMIT 1
@@ -161,16 +236,16 @@ class SessionStore:
             return None
         return {
             "id": row["id"],
+            "project_id": row["project_id"],
             "title": row["title"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
 
     def delete_session(self, session_id: str) -> bool:
-        self.db.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
-        self.db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+        cursor = self.db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
         self.logger.info("删除会话: session_id=%s", session_id)
-        return True
+        return cursor.rowcount > 0
 
     def get_messages_since(
         self,
@@ -191,19 +266,23 @@ class SessionStore:
         rows = self.db.fetchall(sql, params)
         return [self._row_to_message(row) for row in rows]
 
-    def list_sessions(self, limit: int = 10) -> list[dict[str, Any]]:
+    def list_sessions(self, limit: int = 100, project_id: str | None = None) -> list[dict[str, Any]]:
+        where = "WHERE project_id = ?" if project_id else ""
+        params: tuple[Any, ...] = (project_id, limit) if project_id else (limit,)
         rows = self.db.fetchall(
-            """
-            SELECT id, title, created_at, updated_at
+            f"""
+            SELECT id, project_id, title, created_at, updated_at
             FROM sessions
+            {where}
             ORDER BY updated_at DESC
             LIMIT ?
             """,
-            (limit,),
+            params,
         )
         return [
             {
                 "id": row["id"],
+                "project_id": row["project_id"],
                 "title": row["title"],
                 "created_at": row["created_at"],
                 "updated_at": row["updated_at"],

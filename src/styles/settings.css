@@ -306,12 +306,25 @@
 /* ─── 记忆管理 ─── */
 .memory-header { gap: 14px; }
 
-.memory-project {
-  overflow: hidden;
-  color: var(--text-dim);
+.memory-project-select {
+  width: min(190px, 46%);
+  height: 30px;
+  padding: 0 28px 0 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface0);
+  color: var(--text-sub);
   font-size: var(--font-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  outline: none;
+  cursor: pointer;
+}
+.memory-project-select:hover,
+.memory-project-select:focus { border-color: var(--border-light); color: var(--text); }
+.memory-project-select:focus { border-color: var(--blue); }
+.memory-project-select:disabled { opacity: 0.55; cursor: not-allowed; }
+.memory-project-select option {
+  background: var(--bg-surface0);
+  color: var(--text);
 }
 
 .memory-scope-tabs {

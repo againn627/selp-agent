@@ -227,6 +227,20 @@ function setupIPC(): void {
     const result = await dialog.showOpenDialog({ properties: ['openDirectory'], title: '选择项目目录' })
     return result.canceled ? null : result.filePaths[0]
   })
+  ipcMain.handle(
+    'dialog:select-attachments',
+    async (_event, kind: 'file' | 'directory', defaultPath?: string) => {
+      const isDirectory = kind === 'directory'
+      const result = await dialog.showOpenDialog({
+        title: isDirectory ? '选择目录' : '选择文件',
+        defaultPath: defaultPath || undefined,
+        properties: isDirectory
+          ? ['openDirectory', 'multiSelections']
+          : ['openFile', 'multiSelections'],
+      })
+      return result.canceled ? [] : result.filePaths
+    },
+  )
   ipcMain.handle('dev:open-tools', () => mainWindow?.webContents.openDevTools())
   ipcMain.handle('dev:reload', () => mainWindow?.webContents.reload())
 }

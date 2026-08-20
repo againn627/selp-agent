@@ -20,7 +20,9 @@ interface AppDataState {
   fetchStatus: () => Promise<void>
   fetchAll: () => Promise<void>
   switchModel: (modelId: string) => Promise<void>
-  switchProject: (hashId: string) => Promise<void>
+  selectProject: (hashId: string) => void
+  setProjectEnabled: (hashId: string, enabled: boolean) => Promise<void>
+  reorderProjects: (projectIds: string[]) => Promise<void>
   saveAppConfig: (config: Partial<AppConfig>) => Promise<void>
 }
 
@@ -41,7 +43,12 @@ export const useAppStore = create<AppDataState>((set, get) => ({
 
   fetchProjects: async () => {
     const data = await api.listProjects()
-    set({ projects: data.projects, currentProjectHashId: data.current })
+    const current = get().currentProjectHashId
+    const fallback = data.projects.find((project) => project.enabled)?.hash_id || 'default'
+    set({
+      projects: data.projects,
+      currentProjectHashId: data.projects.some((project) => project.hash_id === current && project.enabled) ? current : fallback,
+    })
   },
 
   fetchConfig: async () => {
@@ -75,15 +82,36 @@ export const useAppStore = create<AppDataState>((set, get) => ({
     await get().fetchStatus()
   },
 
-  switchProject: async (hashId: string) => {
-    await api.switchProject(hashId)
-    set({ currentProjectHashId: hashId })
-    // 切换项目后刷新会话和聊天
+  selectProject: (hashId: string) => set({ currentProjectHashId: hashId }),
+
+  setProjectEnabled: async (hashId: string, enabled: boolean) => {
+    await api.setProjectEnabled(hashId, enabled)
+    await get().fetchProjects()
     await useSessionStore.getState().fetchSessions()
-    const sid = useSessionStore.getState().currentSessionId
-    if (sid) await useChatStore.getState().loadMessages(sid)
-    await get().fetchStatus()
-    await get().fetchConfig()
+    const visible = new Set(get().projects.filter((project) => project.enabled).map((project) => project.hash_id))
+    const sessionState = useSessionStore.getState()
+    const current = sessionState.sessions.find((session) => session.id === sessionState.currentSessionId)
+    if (!current || !visible.has(current.project_id)) {
+      const next = sessionState.sessions.find((session) => visible.has(session.project_id))
+      sessionState.setSessions(sessionState.sessions, next?.id || '')
+      if (next) await useChatStore.getState().loadMessages(next.id)
+      else useChatStore.getState().clearBubbles()
+    }
+  },
+
+  reorderProjects: async (projectIds: string[]) => {
+    const previous = get().projects
+    const projectsById = new Map(previous.map((project) => [project.hash_id, project]))
+    const reordered = projectIds.map((id) => projectsById.get(id)).filter((project) => project !== undefined)
+    if (reordered.length !== previous.length) return
+
+    set({ projects: reordered })
+    try {
+      await api.reorderProjects(projectIds)
+    } catch (error) {
+      set({ projects: previous })
+      throw error
+    }
   },
 
   saveAppConfig: async (config: Partial<AppConfig>) => {
