@@ -23,6 +23,7 @@ from .logging_utils import get_logger
 PYTHON_VERSION = "3.12.10"
 NODE_VERSION = "22.17.0"
 GET_PIP_URL = "https://bootstrap.pypa.io/get-pip.py"
+DEFAULT_MIRROR_PREFERENCE = "cn"
 
 _PYTHON_COMMAND_RE = re.compile(
     r"(?i)(?:^|[\s;&|])(python(?:3(?:\.\d+)?)?|pip(?:3(?:\.\d+)?)?)(?:\.exe)?(?=\s|$)"
@@ -236,10 +237,15 @@ class SharedRuntimeManager:
     def _install_python(self) -> None:
         python_arch, _ = self._require_windows()
         version = os.environ.get("SELPA_RUNTIME_PYTHON_VERSION", PYTHON_VERSION)
-        url = os.environ.get(
-            "SELPA_RUNTIME_PYTHON_URL",
-            f"https://www.python.org/ftp/python/{version}/python-{version}-embed-{python_arch}.zip",
+        official_url = (
+            f"https://www.python.org/ftp/python/{version}/"
+            f"python-{version}-embed-{python_arch}.zip"
         )
+        mirror_url = (
+            f"https://mirrors.aliyun.com/python-release/windows/"
+            f"python-{version}-embed-{python_arch}.zip"
+        )
+        urls = self._ordered_download_urls("SELPA_RUNTIME_PYTHON_URL", mirror_url, official_url)
         self.logger.info("开始安装共享 Python: version=%s", version)
         self.root.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="python-install-", dir=self.root) as temp_name:
@@ -248,12 +254,13 @@ class SharedRuntimeManager:
             staged = temp / "python"
             get_pip = temp / "get-pip.py"
             self._set_phase("python", "downloading")
-            self._download(url, archive)
+            self._download_with_fallback(urls, archive, "Python")
             self._set_phase("python", "extracting")
             self._extract_zip(archive, staged)
             self._enable_python_site(staged)
             self._set_phase("python", "installing")
-            self._download(GET_PIP_URL, get_pip)
+            get_pip_url = os.environ.get("SELPA_RUNTIME_GET_PIP_URL", GET_PIP_URL)
+            self._download_with_fallback([get_pip_url], get_pip, "get-pip.py")
             python = staged / "python.exe"
             result = subprocess.run(
                 [str(python), str(get_pip), "--no-warn-script-location"],
@@ -280,9 +287,9 @@ class SharedRuntimeManager:
         _, node_arch = self._require_windows()
         version = os.environ.get("SELPA_RUNTIME_NODE_VERSION", NODE_VERSION)
         archive_name = f"node-v{version}-win-{node_arch}.zip"
-        url = os.environ.get(
-            "SELPA_RUNTIME_NODE_URL", f"https://nodejs.org/dist/v{version}/{archive_name}"
-        )
+        official_url = f"https://nodejs.org/dist/v{version}/{archive_name}"
+        mirror_url = f"https://npmmirror.com/mirrors/node/v{version}/{archive_name}"
+        urls = self._ordered_download_urls("SELPA_RUNTIME_NODE_URL", mirror_url, official_url)
         self.logger.info("开始安装共享 Node.js: version=%s", version)
         self.root.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="node-install-", dir=self.root) as temp_name:
@@ -290,7 +297,7 @@ class SharedRuntimeManager:
             archive = temp / "node.zip"
             extracted = temp / "extracted"
             self._set_phase("node", "downloading")
-            self._download(url, archive)
+            self._download_with_fallback(urls, archive, "Node.js")
             self._set_phase("node", "extracting")
             self._extract_zip(archive, extracted)
             candidates = [path.parent for path in extracted.rglob("node.exe")]
@@ -303,9 +310,38 @@ class SharedRuntimeManager:
         self.logger.info("共享 Node.js 已安装: path=%s", self.node_executable)
 
     @staticmethod
+    def _ordered_download_urls(env_name: str, mirror_url: str, official_url: str) -> list[str]:
+        """Return custom URL first, otherwise prefer the configured mirror order."""
+        custom_url = os.environ.get(env_name, "").strip()
+        if custom_url:
+            return [custom_url]
+        preference = os.environ.get("SELPA_RUNTIME_MIRROR", DEFAULT_MIRROR_PREFERENCE).lower()
+        if preference in {"official", "global", "none", "off"}:
+            return [official_url, mirror_url]
+        return [mirror_url, official_url]
+
+    def _download_with_fallback(
+        self, urls: list[str], destination: Path, component: str,
+    ) -> None:
+        errors: list[str] = []
+        for index, url in enumerate(urls):
+            try:
+                self.logger.info(
+                    "下载%s: source=%s/%s url=%s",
+                    component, index + 1, len(urls), url,
+                )
+                self._download(url, destination)
+                return
+            except Exception as exc:
+                errors.append(f"{url}: {exc}")
+                self.logger.warning("下载%s失败，将尝试下一个地址: %s", component, exc)
+        detail = " | ".join(errors)
+        raise RuntimeError(f"下载{component}失败: {detail}")
+
+    @staticmethod
     def _download(url: str, destination: Path) -> None:
         request = urllib.request.Request(url, headers={"User-Agent": "Selp-Agent/0.1"})
-        with urllib.request.urlopen(request, timeout=120) as response:
+        with urllib.request.urlopen(request, timeout=45) as response:
             with destination.open("wb") as output:
                 shutil.copyfileobj(response, output)
 

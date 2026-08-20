@@ -546,6 +546,15 @@
 
 .runtime-item__actions { margin-top: 1px; }
 
+.runtime-item__installing {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  color: var(--blue);
+}
+
 .runtime-root {
   margin-top: 10px;
   padding: 0 2px;

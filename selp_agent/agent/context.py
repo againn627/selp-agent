@@ -30,6 +30,7 @@ DEFAULT_SYSTEM_PROMPT = """\
 - `run_shell` 只用于预期会自行结束的命令。
 - 服务器、代理、watch、开发服务器、tail/follow 和其他持续监听命令必须使用 `manage_background_process(action="start")`，不要用 `run_shell` 等待它们结束。
 - 启动常驻命令后，保留返回的 process_id；需要确认运行状态或停止进程时，使用同一工具的 status 或 stop 操作。
+- `run_shell` 和 `manage_background_process` 中的 Python、pip、Node.js、npm、npx 会自动切换到所有 Skill 共用的运行环境，不要手动拼接共享运行时路径。
 
 ## 子 Agent
 - 需要先了解项目结构、查找代码、分析架构时，调用 call_agent(agent_type="explore") 委托探索型子 Agent

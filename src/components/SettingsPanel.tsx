@@ -3,6 +3,7 @@ import { useUIStore, type SettingsTab } from '@/stores/uiStore'
 import { useAppStore } from '@/stores/appStore'
 import * as api from '@/services/api'
 import type { MemoryOverview, MemoryScope, RuntimeComponentId, RuntimeComponentStatus, RuntimeStatus, Skill } from '@/types'
+import { LoaderCircle } from 'lucide-react'
 
 const TABS: { key: SettingsTab; label: string }[] = [
   { key: 'models', label: '模型' },
@@ -435,13 +436,19 @@ function RuntimeSettings({ status, error, action, onInstall }: {
                   {component.error && <div className="runtime-item__error" title={component.error}>{component.error}</div>}
                 </div>
                 <div className="settings-list__actions runtime-item__actions">
-                  <IconButton
-                    title={component.status === 'ready' ? `重新安装 ${component.name}` : `安装 ${component.name}`}
-                    disabled={disabled}
-                    onClick={() => onInstall(component)}
-                  >
-                    {component.status === 'ready' ? <RefreshIcon /> : <DownloadIcon spinning={installing} />}
-                  </IconButton>
+                  {installing ? (
+                    <span className="runtime-item__installing" aria-label="安装中" title="安装中">
+                      <LoaderCircle size={15} className="runtime-icon--spinning" />
+                    </span>
+                  ) : (
+                    <IconButton
+                      title={component.status === 'ready' ? `重新安装 ${component.name}` : `安装 ${component.name}`}
+                      disabled={disabled}
+                      onClick={() => onInstall(component)}
+                    >
+                      {component.status === 'ready' ? <RefreshIcon /> : <DownloadIcon />}
+                    </IconButton>
+                  )}
                 </div>
               </div>
             )
@@ -488,4 +495,4 @@ const SearchIcon = () => <svg width="14" height="14" viewBox="0 0 24 24" fill="n
 const CloseIcon = () => <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M2 2l10 10M12 2L2 12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
 const RefreshIcon = () => <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M20 7v5h-5M4 17v-5h5M6.1 8.5A7 7 0 0118.3 7L20 12M4 12l1.7 5A7 7 0 0017.9 15.5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg>
 const SaveIcon = () => <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M5 4h12l2 2v14H5V4zM8 4v6h8V4M8 20v-6h8v6" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" /></svg>
-const DownloadIcon = ({ spinning }: { spinning?: boolean }) => <svg className={spinning ? 'runtime-icon--spinning' : ''} width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M12 3v12M7.5 10.5L12 15l4.5-4.5M5 20h14" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg>
+const DownloadIcon = () => <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M12 3v12M7.5 10.5L12 15l4.5-4.5M5 20h14" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg>

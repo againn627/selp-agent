@@ -383,6 +383,8 @@ def register_shell_tools(registry: ToolRegistry) -> None:
         description=(
             "管理不会自行结束的常驻命令。action=start 时提供 command，启动后立即返回 process_id；"
             "action=status 或 stop 时提供 process_id。适用于服务器、代理、watch、开发服务器和持续监听程序。"
+            "命令中的 Python、pip、Node.js、npm 和 npx 会自动使用所有 Skill 共用的运行环境；"
+            "不要手动指定共享运行时路径。"
         ),
         parameters={
             "type": "object",
