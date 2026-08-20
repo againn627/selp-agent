@@ -6,6 +6,7 @@ interface ElectronAPI {
   apiDelete: (endpoint: string) => Promise<any>
   apiPatch: (endpoint: string, body: unknown) => Promise<any>
   getBackendUrl: () => Promise<string>
+  logError: (message: string) => void
   minimizeWindow: () => Promise<void>
   maximizeWindow: () => Promise<void>
   closeWindow: () => Promise<void>

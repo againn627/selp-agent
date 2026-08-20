@@ -205,6 +205,30 @@
   white-space: pre-wrap;
 }
 
+.bubble--user .bubble__text--collapsed {
+  max-height: 200px;
+  overflow: hidden;
+}
+
+.user-message__toggle-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.user-message__toggle {
+  display: inline-flex;
+  height: 22px;
+  align-items: center;
+  gap: 3px;
+  color: var(--blue);
+  font-size: var(--font-xs);
+}
+
+.user-message__toggle:hover { color: var(--blue-hover); }
+
 .bubble--assistant {
   align-self: stretch;
   width: 100%;

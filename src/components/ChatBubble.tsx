@@ -1,8 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { marked } from 'marked'
 import {
   Bot,
   BookOpen,
+  ChevronDown,
+  ChevronUp,
   FilePenLine,
   FilePlus2,
   FileText,
@@ -148,6 +150,51 @@ interface Props {
   showMeta?: boolean
 }
 
+const COLLAPSED_USER_MESSAGE_HEIGHT = 200
+
+function UserBubble({ bubble, showMeta }: Props) {
+  const textRef = useRef<HTMLDivElement>(null)
+  const [expanded, setExpanded] = useState(false)
+  const [collapsible, setCollapsible] = useState(false)
+
+  useEffect(() => {
+    setExpanded(false)
+    const element = textRef.current
+    if (!element) return
+    const measure = () => setCollapsible(element.scrollHeight > COLLAPSED_USER_MESSAGE_HEIGHT + 1)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [bubble.content])
+
+  return (
+    <div className="bubble bubble--user">
+      <div className="bubble__surface">
+        <div
+          ref={textRef}
+          className={`bubble__text ${expanded ? '' : 'bubble__text--collapsed'}`}
+        >
+          {bubble.content}
+        </div>
+        {collapsible && (
+          <div className="user-message__toggle-row">
+            <button
+              className="user-message__toggle"
+              onClick={() => setExpanded(!expanded)}
+              aria-expanded={expanded}
+            >
+              {expanded ? '收起' : '显示全部'}
+              {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            </button>
+          </div>
+        )}
+      </div>
+      {showMeta && <MessageMeta content={bubble.content} timestamp={bubble.created_at} />}
+    </div>
+  )
+}
+
 function formatMessageTime(timestamp?: number): string {
   const date = timestamp ? new Date(timestamp * 1000) : new Date()
   return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
@@ -174,16 +221,7 @@ function MessageMeta({ content, timestamp }: { content: string; timestamp?: numb
 }
 
 export default function ChatBubble({ bubble, showMeta = true }: Props) {
-  if (bubble.role === 'user') {
-    return (
-      <div className="bubble bubble--user">
-        <div className="bubble__surface">
-          <div className="bubble__text">{bubble.content}</div>
-        </div>
-        {showMeta && <MessageMeta content={bubble.content} timestamp={bubble.created_at} />}
-      </div>
-    )
-  }
+  if (bubble.role === 'user') return <UserBubble bubble={bubble} showMeta={showMeta} />
 
   if (bubble.role === 'assistant') {
     const content = bubble.content || (bubble.loading ? '正在生成...' : '')

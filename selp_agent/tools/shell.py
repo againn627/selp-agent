@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shlex
@@ -13,11 +14,18 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, BinaryIO
 
 from .base import ToolDef, ToolRegistry
 from ..config import USER_DATA_DIR, get_work_dir
+from ..logging_utils import (
+    BACKGROUND_LOG_BACKUPS,
+    BACKGROUND_LOG_MAX_BYTES,
+    MB,
+    cleanup_log_directory,
+)
 from ..runtime_manager import shared_runtime
 
 
@@ -196,10 +204,21 @@ class _ManagedProcess:
     command: str
     process: subprocess.Popen
     log_path: Path
-    log_file: BinaryIO
+    log_handler: RotatingFileHandler
+    output_thread: threading.Thread
     started_at: float
     tmp_path: str | None = None
     log_closed: bool = False
+
+
+class _CappedRotatingFileHandler(RotatingFileHandler):
+    def __init__(self, *args, cleanup, **kwargs) -> None:
+        self._cleanup = cleanup
+        super().__init__(*args, **kwargs)
+
+    def doRollover(self) -> None:
+        super().doRollover()
+        self._cleanup()
 
 
 class BackgroundProcessManager:
@@ -210,11 +229,26 @@ class BackgroundProcessManager:
         self._lock = threading.Lock()
         self._log_dir = USER_DATA_DIR / "background_processes"
 
+    def _cleanup_logs(self) -> None:
+        with self._lock:
+            active_logs = {
+                item.log_path for item in self._items.values()
+                if not item.log_closed
+            }
+        cleanup_log_directory(
+            self._log_dir,
+            max_age_days=7,
+            max_total_bytes=200 * MB,
+            protected=active_logs,
+        )
+
     def _close_resources(self, item: _ManagedProcess) -> None:
         if not item.log_closed:
+            if item.output_thread.is_alive():
+                item.output_thread.join(timeout=1.0)
             try:
-                item.log_file.close()
-            except OSError:
+                item.log_handler.close()
+            except Exception:
                 pass
             item.log_closed = True
         if item.tmp_path:
@@ -244,25 +278,45 @@ class BackgroundProcessManager:
         except OSError:
             return ""
 
+    @staticmethod
+    def _drain_output(pipe: BinaryIO, handler: RotatingFileHandler) -> None:
+        record = logging.LogRecord("background", logging.INFO, "", 0, "", (), None)
+        try:
+            while chunk := pipe.read1(4096):
+                text = chunk.decode("utf-8", errors="replace").rstrip("\r\n")
+                if text:
+                    record.msg = text
+                    handler.handle(record)
+        finally:
+            pipe.close()
+
     def start(self, command: str, session_id: str) -> dict[str, Any]:
         prepared_command, tmp_path = _prepare_command(command)
         self._log_dir.mkdir(parents=True, exist_ok=True)
+        self._cleanup_logs()
         process_id = f"proc_{uuid.uuid4().hex[:12]}"
         log_path = self._log_dir / f"{process_id}.log"
-        log_file = open(log_path, "ab", buffering=0)
+        log_handler = _CappedRotatingFileHandler(
+            log_path,
+            maxBytes=BACKGROUND_LOG_MAX_BYTES,
+            backupCount=BACKGROUND_LOG_BACKUPS,
+            encoding="utf-8",
+            cleanup=self._cleanup_logs,
+        )
+        log_handler.setFormatter(logging.Formatter("%(message)s"))
         try:
             process = subprocess.Popen(
                 prepared_command,
                 shell=True,
                 stdin=subprocess.DEVNULL,
-                stdout=log_file,
+                stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 cwd=str(get_work_dir()),
                 env=shared_runtime.build_env(),
                 **_popen_group_options(),
             )
         except Exception:
-            log_file.close()
+            log_handler.close()
             if tmp_path:
                 try:
                     os.unlink(tmp_path)
@@ -270,18 +324,28 @@ class BackgroundProcessManager:
                     pass
             raise
 
+        assert process.stdout is not None
+        output_thread = threading.Thread(
+            target=self._drain_output,
+            args=(process.stdout, log_handler),
+            name=f"background-log-{process_id}",
+            daemon=True,
+        )
+
         item = _ManagedProcess(
             process_id=process_id,
             owner_session_id=session_id,
             command=command,
             process=process,
             log_path=log_path,
-            log_file=log_file,
+            log_handler=log_handler,
+            output_thread=output_thread,
             started_at=time.time(),
             tmp_path=tmp_path,
         )
         with self._lock:
             self._items[process_id] = item
+        output_thread.start()
 
         time.sleep(0.15)
         return self.status(process_id, session_id)
@@ -291,6 +355,7 @@ class BackgroundProcessManager:
         exit_code = item.process.poll()
         if exit_code is not None:
             self._close_resources(item)
+            self._cleanup_logs()
         return {
             "process_id": item.process_id,
             "pid": item.process.pid,
@@ -307,6 +372,7 @@ class BackgroundProcessManager:
         _terminate_process_tree(item.process)
         exit_code = item.process.poll()
         self._close_resources(item)
+        self._cleanup_logs()
         return {
             "process_id": item.process_id,
             "pid": item.process.pid,
@@ -326,6 +392,7 @@ class BackgroundProcessManager:
                 pass
             finally:
                 self._close_resources(item)
+        self._cleanup_logs()
 
 
 shared_background_processes = BackgroundProcessManager()

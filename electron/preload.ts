@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   apiDelete: (endpoint: string) => ipcRenderer.invoke('api:delete', endpoint),
   apiPatch: (endpoint: string, body: unknown) => ipcRenderer.invoke('api:patch', endpoint, body),
   getBackendUrl: () => ipcRenderer.invoke('get:backendUrl'),
+  logError: (message: string) => ipcRenderer.send('log:error', message),
   minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
   maximizeWindow: () => ipcRenderer.invoke('window:maximize'),
   closeWindow: () => ipcRenderer.invoke('window:close'),

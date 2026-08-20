@@ -1,14 +1,17 @@
 import { app, BrowserWindow, ipcMain, dialog } from 'electron'
 import path from 'path'
-import { existsSync } from 'fs'
+import { appendFileSync, existsSync, mkdirSync, renameSync, statSync, unlinkSync } from 'fs'
 import { spawn, ChildProcess } from 'child_process'
 
 let mainWindow: BrowserWindow | null = null
 let backendProcess: ChildProcess | null = null
+let backendStopRequested = false
 
 const BACKEND_PORT = Number.parseInt(process.env.SELPA_BACKEND_PORT || '6790', 10)
 const BACKEND_URL = `http://127.0.0.1:${BACKEND_PORT}`
 const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged
+const ELECTRON_LOG_MAX_BYTES = 10 * 1024 * 1024
+const ELECTRON_LOG_BACKUPS = 5
 
 app.commandLine.appendSwitch('log-level', '3')
 
@@ -21,6 +24,29 @@ interface BackendHealth {
 
 function expectedUserDataDir(): string {
   return path.resolve(process.env.SELPA_USER_DATA_DIR || path.join(app.getPath('home'), '.selp-agent'))
+}
+
+function writeElectronLog(message: string): void {
+  try {
+    const logDir = path.join(expectedUserDataDir(), 'logs')
+    const logPath = path.join(logDir, 'selp-agent-electron.log')
+    mkdirSync(logDir, { recursive: true })
+    if (existsSync(logPath) && statSync(logPath).size >= ELECTRON_LOG_MAX_BYTES) {
+      for (let index = ELECTRON_LOG_BACKUPS; index >= 1; index--) {
+        const source = index === 1 ? logPath : `${logPath}.${index - 1}`
+        const target = `${logPath}.${index}`
+        if (existsSync(target)) unlinkSync(target)
+        if (existsSync(source)) renameSync(source, target)
+      }
+    }
+    appendFileSync(
+      logPath,
+      `${new Date().toISOString()} ${message}\n`,
+      { encoding: 'utf-8' },
+    )
+  } catch (err) {
+    console.error('[electron] 写入日志失败:', err)
+  }
 }
 
 function isSamePath(left: string | undefined, right: string): boolean {
@@ -68,6 +94,8 @@ async function startBackend(): Promise<void> {
   }
 
   return new Promise((resolve, reject) => {
+    let recentBackendStderr = ''
+    backendStopRequested = false
     const packagedBackend = path.join(process.resourcesPath, 'backend', 'selp-agent-backend.exe')
     const command = isDev ? (process.env.SELPA_PYTHON_PATH || 'python') : packagedBackend
     const args = isDev ? ['-m', 'selp_agent.server'] : []
@@ -79,7 +107,7 @@ async function startBackend(): Promise<void> {
     console.log(`[electron] 启动后端: ${command}`)
     backendProcess = spawn(command, args, {
       cwd,
-      stdio: 'inherit',
+      stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       env: {
         ...process.env,
@@ -87,18 +115,46 @@ async function startBackend(): Promise<void> {
         PYTHONIOENCODING: 'utf-8',
       },
     })
-    backendProcess.on('error', (err) => reject(new Error(`启动后端失败: ${err.message}`)))
-    backendProcess.on('exit', (code) => {
-      if (code !== 0 && code !== null) console.error(`[electron] 后端异常退出: ${code}`)
+    backendProcess.stdout?.on('data', (chunk) => {
+      const output = String(chunk).trimEnd()
+      if (output) console.log(output)
+    })
+    backendProcess.stderr?.on('data', (chunk) => {
+      const output = String(chunk).trimEnd()
+      if (output) {
+        console.error(output)
+        recentBackendStderr = `${recentBackendStderr}\n${output}`.slice(-64 * 1024)
+      }
+    })
+    backendProcess.on('error', (err) => {
+      writeElectronLog(
+        `[backend error] ${err.stack || err.message}${recentBackendStderr}`,
+      )
+      reject(new Error(`启动后端失败: ${err.message}`))
+    })
+    backendProcess.on('exit', (code, signal) => {
+      if (!backendStopRequested && (code !== 0 || signal)) {
+        console.error(`[electron] 后端异常退出: code=${code} signal=${signal || 'none'}`)
+        writeElectronLog(
+          `[backend exit] code=${code} signal=${signal || 'none'}${recentBackendStderr}`,
+        )
+      }
       backendProcess = null
     })
-    waitForBackend(expectedDir).then(() => { console.log('[electron] 后端已就绪'); resolve() }).catch(reject)
+    waitForBackend(expectedDir).then(() => {
+      console.log('[electron] 后端已就绪')
+      resolve()
+    }).catch((err) => {
+      writeElectronLog(`[backend startup failed] ${String(err)}${recentBackendStderr}`)
+      reject(err)
+    })
   })
 }
 
 function stopBackend(): void {
   if (backendProcess && !backendProcess.killed) {
     console.log('[electron] 正在停止后端服务...')
+    backendStopRequested = true
     backendProcess.kill('SIGTERM')
     backendProcess = null
   }
@@ -157,6 +213,10 @@ function setupIPC(): void {
     return res.json()
   })
   ipcMain.handle('get:backendUrl', () => BACKEND_URL)
+  ipcMain.on('log:error', (_event, message: unknown) => {
+    const text = typeof message === 'string' ? message.slice(0, 16 * 1024) : String(message)
+    writeElectronLog(`[renderer error] ${text}`)
+  })
   ipcMain.handle('window:minimize', () => mainWindow?.minimize())
   ipcMain.handle('window:maximize', () => {
     if (mainWindow?.isMaximized()) mainWindow.unmaximize()

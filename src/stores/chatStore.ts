@@ -223,6 +223,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
       const decoder = new TextDecoder()
       let buffer = ''
+      let terminalEventReceived = false
       while (true) {
         const { done, value } = await reader.read()
         if (done) break
@@ -234,13 +235,27 @@ export const useChatStore = create<ChatState>((set, get) => ({
           if (!trimmed || !trimmed.startsWith('data: ')) continue
           try {
             const event = JSON.parse(trimmed.slice(6)) as SSEEvent
+            if (event.type === 'finished' || event.type === 'error') terminalEventReceived = true
             get().handleSSEEvent(event)
-          } catch { /* skip malformed */ }
+          } catch (err) {
+            window.electronAPI?.logError(
+              `SSE event parse failed: session=${sessionId} error=${String(err)} line=${trimmed.slice(0, 1000)}`,
+            )
+          }
         }
+      }
+      if (!terminalEventReceived && !controller.signal.aborted) {
+        window.electronAPI?.logError(
+          `Chat stream ended without terminal event: session=${sessionId}`,
+        )
+        get().handleSSEEvent({ type: 'error', error: '服务器连接已断开，未收到完整响应' })
       }
     } catch (err: any) {
       if (err.name === 'AbortError') return
-      get().handleSSEEvent({ type: 'error', error: err.message })
+      window.electronAPI?.logError(
+        `Chat stream failed: session=${sessionId} name=${err?.name || 'Error'} message=${err?.message || String(err)} stack=${err?.stack || ''}`,
+      )
+      get().handleSSEEvent({ type: 'error', error: err?.message || String(err) })
     } finally {
       abortController = null
     }

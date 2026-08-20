@@ -18,6 +18,7 @@
 
 import json
 import threading
+import uuid
 from typing import Any, Callable
 
 from ..logging_utils import get_logger
@@ -222,6 +223,64 @@ def _execute_turn(
                 # 持久化 thinking + assistant 文本到 DB（顺序：thinking → assistant → tool_call → tool_result）
                 _persist_thinking()
                 _persist_assistant(full_text)
+                normalized_tool_calls: list[dict[str, Any]] = []
+                tool_call_argument_errors: dict[str, str] = {}
+                for raw_tc in tool_calls:
+                    generated_id = f"invalid_tool_call_{uuid.uuid4().hex}"
+                    if not isinstance(raw_tc, dict):
+                        logger.error(
+                            "模型返回了无效工具调用对象: tool_call_id=%s value=%r",
+                            generated_id,
+                            raw_tc,
+                        )
+                        normalized_tool_calls.append({
+                            "id": generated_id,
+                            "type": "function",
+                            "function": {
+                                "name": "unknown_tool",
+                                "arguments": "{}",
+                            },
+                        })
+                        continue
+                    function = raw_tc.get("function")
+                    if not isinstance(function, dict):
+                        logger.error(
+                            "模型返回了无效工具函数: tool_call_id=%s value=%r",
+                            generated_id,
+                            function,
+                        )
+                        function = {}
+                    tool_call_id = str(raw_tc.get("id") or generated_id)
+                    raw_arguments = function.get("arguments", "{}")
+                    try:
+                        parsed_arguments = (
+                            json.loads(raw_arguments or "{}")
+                            if isinstance(raw_arguments, str)
+                            else raw_arguments
+                        )
+                        if not isinstance(parsed_arguments, dict):
+                            raise ValueError("工具参数必须是 JSON 对象")
+                        normalized_arguments = json.dumps(parsed_arguments, ensure_ascii=False)
+                    except Exception as exc:
+                        logger.exception(
+                            "工具参数解析失败: name=%s tool_call_id=%s arguments=%r",
+                            function.get("name") or "unknown_tool",
+                            tool_call_id,
+                            raw_arguments,
+                        )
+                        normalized_arguments = "{}"
+                        tool_call_argument_errors[tool_call_id] = (
+                            f"工具参数解析失败（{type(exc).__name__}）: {exc}"
+                        )
+                    normalized_tool_calls.append({
+                        "id": tool_call_id,
+                        "type": raw_tc.get("type") or "function",
+                        "function": {
+                            "name": str(function.get("name") or "unknown_tool"),
+                            "arguments": normalized_arguments,
+                        },
+                    })
+                tool_calls = normalized_tool_calls
                 messages.append({
                     "role": "assistant",
                     "content": full_text,
@@ -231,10 +290,15 @@ def _execute_turn(
                 for tc in tool_calls:
                     if cancelled["value"]:
                         return None
-                    name = tc["function"]["name"]
-                    args = json.loads(tc["function"]["arguments"])
+                    function = tc.get("function") or {}
+                    if not isinstance(function, dict):
+                        function = {}
+                    name = str(function.get("name") or "unknown_tool")
+                    raw_arguments = function.get("arguments", "{}")
+                    tool_call_id = str(tc.get("id") or f"invalid_tool_call_{uuid.uuid4().hex}")
+                    argument_error = tool_call_argument_errors.get(tool_call_id, "")
+                    args = json.loads(raw_arguments or "{}")
                     args_json = json.dumps(args, ensure_ascii=False)
-                    tool_call_id = tc["id"]
                     logger.info(
                         "Agent 准备执行工具: name=%s tool_call_id=%s args=%s",
                         name, tool_call_id, args_json,
@@ -248,39 +312,54 @@ def _execute_turn(
                     except Exception:
                         logger.exception("持久化 tool_call 失败")
 
-                    # 构建工具上下文
-                    tool_context: dict[str, Any] = {
-                        "session_id": session_id,
-                        "cancelled": cancelled,
-                        "plan_store": memory.store.plans,
-                    }
                     sub_session_id: str | None = None
-                    if name == "call_agent":
-                        # 子 Agent 需要事件转发和 LLM/tools/memory 引用
-                        raw_cb = cb.get("_raw")
-                        def on_sub_event(event: dict) -> None:
-                            nonlocal sub_session_id
-                            if event.get("type") == "sub_agent_start":
-                                sub_session_id = event.get("sub_session_id")
-                            if raw_cb:
-                                raw_cb(event)
+                    if argument_error:
+                        result = argument_error
+                    else:
+                        try:
+                            # 构建工具上下文也属于工具调用的一部分，失败时仍返回 tool_result。
+                            tool_context: dict[str, Any] = {
+                                "session_id": session_id,
+                                "cancelled": cancelled,
+                                "plan_store": memory.store.plans,
+                            }
+                            if name == "call_agent":
+                                # 子 Agent 需要事件转发和 LLM/tools/memory 引用
+                                raw_cb = cb.get("_raw")
 
-                        tool_context["on_event"] = on_sub_event
-                        tool_context["llm"] = llm
-                        tool_context["tools"] = tools
-                        tool_context["memory"] = memory
+                                def on_sub_event(event: dict) -> None:
+                                    nonlocal sub_session_id
+                                    if event.get("type") == "sub_agent_start":
+                                        sub_session_id = event.get("sub_session_id")
+                                    if raw_cb:
+                                        raw_cb(event)
 
-                    try:
-                        result = tools.execute(name, context=tool_context, **args)
-                    except Exception as exc:
-                        # 工具失败也必须写入 tool_result，否则下一轮上下文会留下
-                        # assistant.tool_calls 但没有对应响应，API 会直接拒绝请求。
-                        logger.exception("工具执行异常: name=%s tool_call_id=%s", name, tool_call_id)
-                        result = f"工具执行失败（{type(exc).__name__}）: {exc}"
+                                tool_context["on_event"] = on_sub_event
+                                tool_context["llm"] = llm
+                                tool_context["tools"] = tools
+                                tool_context["memory"] = memory
+                            result = tools.execute(name, context=tool_context, **args)
+                        except Exception as exc:
+                            # 工具失败也必须写入 tool_result，否则下一轮上下文会留下
+                            # assistant.tool_calls 但没有对应响应，API 会直接拒绝请求。
+                            logger.exception(
+                                "工具调用异常，转为 tool_result: name=%s tool_call_id=%s",
+                                name,
+                                tool_call_id,
+                            )
+                            result = f"工具执行失败（{type(exc).__name__}）: {exc}"
                     raw_result = str(result)
-                    display_result = memory.format_large_tool_result(
-                        session_id, tool_call_id, raw_result,
-                    )
+                    try:
+                        display_result = memory.format_large_tool_result(
+                            session_id, tool_call_id, raw_result,
+                        )
+                    except Exception as exc:
+                        logger.exception(
+                            "工具结果格式化失败，使用原始结果: name=%s tool_call_id=%s",
+                            name,
+                            tool_call_id,
+                        )
+                        display_result = raw_result
                     preview = raw_result[:300]
                     logger.info(
                         "Agent 工具执行完成: name=%s tool_call_id=%s preview=%s",
@@ -378,6 +457,9 @@ class AgentRunner:
 
     def is_alive(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
+
+    def is_cancelled(self) -> bool:
+        return self._cancelled["value"]
 
 
 def run_agent_in_thread(

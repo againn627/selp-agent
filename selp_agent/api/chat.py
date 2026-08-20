@@ -36,6 +36,7 @@ class _EventBridge:
     def __init__(self, event_queue: queue.Queue) -> None:
         self.q = event_queue
         self.finished = False
+        self.terminal = False
 
     def _put(self, payload: dict) -> None:
         self.q.put(payload)
@@ -86,9 +87,11 @@ class _EventBridge:
 
     def cb_finished(self, final_text: str) -> None:
         self.finished = True
+        self.terminal = True
         self._put({"type": "finished", "text": final_text})
 
     def cb_error(self, err: str) -> None:
+        self.terminal = True
         self._put({"type": "error", "error": err})
 
     def cb_raw(self, event: dict) -> None:
@@ -172,6 +175,15 @@ async def send_message(
                 b._active_runners[session_id] = runner
             if runner._thread:
                 runner._thread.join()
+            if not bridge.terminal and not runner.is_cancelled():
+                b.logger.error(
+                    "Agent 线程未发送结束事件: session_id=%s",
+                    session_id,
+                )
+                event_queue.put({
+                    "type": "error",
+                    "error": "Agent 异常结束，详细信息已写入日志",
+                })
             if bridge.finished and conversation_turn == CONVERSATION_WARNING_TURN:
                 b.logger.info(
                     "会话达到提示轮次: session_id=%s turn=%s",
@@ -204,6 +216,7 @@ async def send_message(
                 yield line.encode("utf-8")
         except asyncio.CancelledError:
             # 客户端断开 → 尽量取消 agent
+            b.logger.warning("SSE 客户端断开: session_id=%s", session_id)
             with b._runners_lock:
                 cur = b._active_runners.get(session_id)
             if cur and cur.is_alive():
@@ -211,6 +224,16 @@ async def send_message(
                     cur.cancel(timeout=3.0)
                 except Exception:
                     b.logger.exception("取消 agent 失败")
+            raise
+        except Exception:
+            b.logger.exception("SSE 流异常: session_id=%s", session_id)
+            with b._runners_lock:
+                cur = b._active_runners.get(session_id)
+            if cur and cur.is_alive():
+                try:
+                    cur.cancel(timeout=3.0)
+                except Exception:
+                    b.logger.exception("SSE 异常后取消 agent 失败: session_id=%s", session_id)
             raise
 
     return StreamingResponse(
