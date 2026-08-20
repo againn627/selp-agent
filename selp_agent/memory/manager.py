@@ -148,8 +148,13 @@ class MemoryManager:
             filepath,
         )
         return (
-            f"{preview}\n"
-            f"...（完整结果已保存到: {filepath}，共 {len(result)} 字符）"
+            "工具结果超过 50000 字符，完整内容已保存到文件。\n\n"
+            "【结果预览】\n"
+            f"{preview}\n\n"
+            "【完整文件】\n"
+            f"{filepath}\n"
+            f"共 {len(result)} 字符。若需要完整结果，请调用 read_file，"
+            "并通过 lines 和 offset 分段读取；不要假设预览内容代表完整结果。"
         )
 
     def record_tool_result(
