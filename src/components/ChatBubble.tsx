@@ -9,6 +9,7 @@ import {
   FilePlus2,
   FileText,
   FolderOpen,
+  Image as ImageIcon,
   FolderSearch,
   Globe,
   Lightbulb,
@@ -21,7 +22,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import type { ChatBubble as ChatBubbleType } from '@/types'
-import { parseMessageAttachments } from '@/utils/messageAttachments'
+import { displayAttachmentName, isPastedImagePath, parseMessageAttachments } from '@/utils/messageAttachments'
 
 marked.setOptions({ breaks: false, gfm: true, async: false })
 
@@ -156,6 +157,24 @@ function UserBubble({ bubble, showMeta, canEdit, onEdit }: Props) {
   const [expanded, setExpanded] = useState(false)
   const [collapsible, setCollapsible] = useState(false)
   const parsed = parseMessageAttachments(bubble.content)
+  const [imagePreviews, setImagePreviews] = useState<Record<string, string>>({})
+
+  useEffect(() => {
+    let disposed = false
+    const imageAttachments = parsed.attachments.filter((attachment) => attachment.kind === 'image')
+    if (!window.electronAPI || imageAttachments.length === 0) {
+      setImagePreviews({})
+      return () => { disposed = true }
+    }
+    void Promise.all(imageAttachments.map(async (attachment) => ({
+      path: attachment.path,
+      preview: await window.electronAPI!.readAttachmentPreview(attachment.path),
+    }))).then((items) => {
+      if (disposed) return
+      setImagePreviews(Object.fromEntries(items.filter((item) => item.preview).map((item) => [item.path, item.preview!])))
+    }).catch(() => undefined)
+    return () => { disposed = true }
+  }, [bubble.content])
 
   useEffect(() => {
     setExpanded(false)
@@ -177,10 +196,19 @@ function UserBubble({ bubble, showMeta, canEdit, onEdit }: Props) {
         >
           {parsed.attachments.length > 0 && (
             <div className="user-message__attachments">
-              {parsed.attachments.map((attachment) => (
+              {parsed.attachments.map((attachment, index) => (
                 <div className="user-message__attachment" key={`${attachment.kind}:${attachment.path}`} title={attachment.path}>
-                  {attachment.kind === 'file' ? <FileText size={13} /> : <FolderOpen size={13} />}
-                  <span>{attachment.path}</span>
+                  {attachment.kind === 'image'
+                    ? imagePreviews[attachment.path]
+                      ? <img className="user-message__attachment-preview" src={imagePreviews[attachment.path]} alt="" />
+                      : <ImageIcon size={13} />
+                    : attachment.kind === 'file' ? <FileText size={13} /> : <FolderOpen size={13} />}
+                  <span>{displayAttachmentName(
+                    attachment.path,
+                    attachment.kind === 'image'
+                      ? parsed.attachments.slice(0, index + 1).filter((item) => isPastedImagePath(item.path)).length
+                      : 1,
+                  )}</span>
                 </div>
               ))}
             </div>

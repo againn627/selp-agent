@@ -1,5 +1,5 @@
 import { useRef, useCallback, useEffect, useState } from 'react'
-import { FileText, FolderOpen, Plus, X } from 'lucide-react'
+import { CircleHelp, FileText, FolderOpen, Image as ImageIcon, Plus, X } from 'lucide-react'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useAppStore } from '@/stores/appStore'
@@ -7,6 +7,8 @@ import { useUIStore } from '@/stores/uiStore'
 import type { ModelConfig } from '@/types'
 import {
   messageWithAttachments,
+  displayAttachmentName,
+  isPastedImagePath,
   normalizePath,
   parseMessageAttachments,
   type AttachmentKind,
@@ -17,13 +19,13 @@ export default function InputBar() {
   const { loading, statusText, editingMessage, sendMessage, stopMessage, rewindMessage, cancelEditing } = useChatStore()
   const currentSessionId = useSessionStore((s) => s.currentSessionId)
   const { models, activeModelId, status, projects, currentProjectHashId, switchModel } = useAppStore()
-  const { modelSelectorOpen, toggleModelSelector, closeModelSelector, openSettings } = useUIStore()
+  const { modelSelectorOpen, toggleModelSelector, closeModelSelector, openSettings, showNotice, clearNotice } = useUIStore()
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const [attachments, setAttachments] = useState<PathAttachment[]>([])
   const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false)
-  const [attachmentError, setAttachmentError] = useState('')
   const [rewinding, setRewinding] = useState(false)
+  const activeModel = models.find((m) => m.id === activeModelId)
 
   const autoResize = useCallback(() => {
     const el = textareaRef.current
@@ -37,7 +39,6 @@ export default function InputBar() {
   useEffect(() => {
     setAttachments([])
     setAttachmentMenuOpen(false)
-    setAttachmentError('')
     cancelEditing()
   }, [currentSessionId, cancelEditing])
 
@@ -69,13 +70,17 @@ export default function InputBar() {
   const handleSend = async () => {
     const text = textareaRef.current?.value.trim() || ''
     if ((!text && attachments.length === 0) || loading || rewinding || !currentSessionId || !activeModelId) return
+    if (attachments.some((attachment) => attachment.kind === 'image') && activeModel?.vision !== 'supported') {
+      showNotice('当前模型不支持理解图片，请切换到支持图片理解的模型。', 'error')
+      return
+    }
     const message = messageWithAttachments(text, attachments)
     if (editingMessage) {
       setRewinding(true)
       try {
         await rewindMessage(editingMessage.sessionId, editingMessage.messageId)
       } catch (error) {
-        setAttachmentError(error instanceof Error ? error.message : '无法重新编辑消息')
+        showNotice(error instanceof Error ? error.message : '无法重新编辑消息', 'error')
         return
       } finally {
         setRewinding(false)
@@ -83,7 +88,6 @@ export default function InputBar() {
     }
     if (textareaRef.current) textareaRef.current.value = ''
     setAttachments([])
-    setAttachmentError('')
     autoResize()
     void sendMessage(currentSessionId, message)
   }
@@ -93,20 +97,45 @@ export default function InputBar() {
     if (!currentProject || !window.electronAPI) return
 
     setAttachmentMenuOpen(false)
-    setAttachmentError('')
     const selected = await window.electronAPI.selectAttachments(kind, currentProject.path || undefined)
     if (selected.length === 0) return
 
+    const selectedAttachments = await Promise.all(selected.map(async (path) => ({
+      path,
+      kind,
+      preview: kind === 'image' ? await window.electronAPI!.readAttachmentPreview(path) || undefined : undefined,
+    })))
     setAttachments((current) => {
       const known = new Set(current.map((item) => normalizePath(item.path)))
       return [
         ...current,
-        ...selected
-          .filter((path) => !known.has(normalizePath(path)))
-          .map((path) => ({ path, kind })),
+        ...selectedAttachments
+          .filter((item) => !known.has(normalizePath(item.path)))
       ]
     })
     textareaRef.current?.focus()
+  }
+
+  const handlePaste = async (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const imageItem = Array.from(event.clipboardData.items)
+      .find((item) => item.kind === 'file' && item.type.startsWith('image/'))
+    if (!imageItem) return
+    event.preventDefault()
+    if (activeModel?.vision !== 'supported') {
+      showNotice('当前模型不支持理解图片，请切换到支持图片理解的模型。', 'error')
+      return
+    }
+    const file = imageItem.getAsFile()
+    if (!file || !window.electronAPI) return
+    try {
+      const path = await window.electronAPI.saveClipboardImage(await file.arrayBuffer(), file.type || 'image/png')
+      const preview = await window.electronAPI.readAttachmentPreview(path)
+      setAttachments((current) => current.some((item) => normalizePath(item.path) === normalizePath(path))
+        ? current
+        : [...current, { path, kind: 'image', preview: preview || undefined }])
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : '无法读取剪贴板图片', 'error')
+    }
   }
 
   const handleStop = () => {
@@ -116,7 +145,6 @@ export default function InputBar() {
   const handleCancelEditing = () => {
     cancelEditing()
     setAttachments([])
-    setAttachmentError('')
     if (textareaRef.current) textareaRef.current.value = ''
     autoResize()
   }
@@ -129,13 +157,14 @@ export default function InputBar() {
   }
 
   const handleSwitch = (m: ModelConfig) => {
+    clearNotice()
     switchModel(m.id)
     closeModelSelector()
   }
 
   const disabled = !activeModelId || loading || rewinding
   const compacting = statusText === '上下文压缩中'
-  const activeModel = models.find((m) => m.id === activeModelId)
+  const visionSupported = activeModel?.vision === 'supported'
   const modelLabel = activeModel?.model || status?.model_name || '无模型'
 
   return (
@@ -151,10 +180,17 @@ export default function InputBar() {
         )}
         {attachments.length > 0 && (
           <div className="input-bar__attachments">
-            {attachments.map((attachment) => (
+            {attachments.map((attachment, index) => (
               <div className="input-attachment" key={normalizePath(attachment.path)} title={attachment.path}>
-                {attachment.kind === 'file' ? <FileText size={13} /> : <FolderOpen size={13} />}
-                <span>{attachment.path}</span>
+                {attachment.kind === 'image'
+                  ? (attachment.preview ? <img className="input-attachment__preview" src={attachment.preview} alt="" /> : <ImageIcon size={13} />)
+                  : attachment.kind === 'file' ? <FileText size={13} /> : <FolderOpen size={13} />}
+                <span>{displayAttachmentName(
+                  attachment.path,
+                  attachment.kind === 'image'
+                    ? attachments.slice(0, index + 1).filter((item) => isPastedImagePath(item.path)).length
+                    : 1,
+                )}</span>
                 <button
                   onClick={() => setAttachments((current) => current.filter((item) => item !== attachment))}
                   title="移除"
@@ -173,10 +209,9 @@ export default function InputBar() {
           rows={1}
           onInput={autoResize}
           onKeyDown={handleKeyDown}
+          onPaste={(event) => void handlePaste(event)}
           disabled={disabled}
         />
-
-        {attachmentError && <div className="input-bar__attachment-error">{attachmentError}</div>}
 
         <div className="input-bar__footer" ref={menuRef}>
           <div className="input-bar__attachment-control">
@@ -195,6 +230,21 @@ export default function InputBar() {
                   <FileText size={15} />
                   <span>选择文件</span>
                 </button>
+                <div className="input-bar__image-action">
+                  <button
+                    onClick={() => void handleSelectAttachments('image')}
+                    disabled={!visionSupported}
+                    title="选择图片"
+                  >
+                    <ImageIcon size={15} />
+                    <span>选择图片</span>
+                  </button>
+                  {!visionSupported && (
+                    <span className="input-bar__attachment-tip" title="当前模型不支持理解图片，请在模型配置中开启图片理解能力。">
+                      <CircleHelp size={13} />
+                    </span>
+                  )}
+                </div>
                 <button onClick={() => void handleSelectAttachments('directory')}>
                   <FolderOpen size={15} />
                   <span>选择目录</span>

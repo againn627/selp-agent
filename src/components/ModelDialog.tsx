@@ -11,7 +11,7 @@ export default function ModelDialog() {
   const { fetchModels, fetchStatus, models, activeModelId } = useAppStore()
   const [form, setForm] = useState<ModelConfig>({
     id: '', model: '', api_key: '', base_url: 'https://api.deepseek.com',
-    temperature: 0.7, max_tokens: DEFAULT_MAX_TOKENS,
+    temperature: 0.7, max_tokens: DEFAULT_MAX_TOKENS, vision: 'unsupported',
   })
   const [advancedOpen, setAdvancedOpen] = useState(false)
 
@@ -22,7 +22,7 @@ export default function ModelDialog() {
       } else {
         setForm({
           id: '', model: '', api_key: '', base_url: 'https://api.deepseek.com',
-          temperature: 0.7, max_tokens: DEFAULT_MAX_TOKENS,
+          temperature: 0.7, max_tokens: DEFAULT_MAX_TOKENS, vision: 'unsupported',
         })
       }
       setAdvancedOpen(false)
@@ -86,6 +86,27 @@ export default function ModelDialog() {
               onChange={(e) => setForm({ ...form, api_key: e.target.value })}
               placeholder="sk-..."
             />
+          </div>
+
+          <div className="form-group">
+            <label className="form-label">图片理解能力</label>
+            <div className="vision-options" role="group" aria-label="图片理解能力">
+              <button
+                type="button"
+                className={`vision-option ${form.vision === 'supported' ? 'vision-option--active' : ''}`}
+                onClick={() => setForm({ ...form, vision: 'supported' })}
+              >
+                支持
+              </button>
+              <button
+                type="button"
+                className={`vision-option ${form.vision !== 'supported' ? 'vision-option--active' : ''}`}
+                onClick={() => setForm({ ...form, vision: 'unsupported' })}
+              >
+                不支持
+              </button>
+            </div>
+            <div className="form-hint">开启后才可以选择或粘贴图片。</div>
           </div>
 
           {/* 高级配置（默认折叠） */}

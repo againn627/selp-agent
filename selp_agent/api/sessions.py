@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from .._backend_ref import get_backend
+from ..llm.vision import ATTACHMENT_MARKER
 
 
 router = APIRouter()
@@ -41,6 +42,14 @@ def _clean_title(text: str, fallback: str) -> str:
             title = title[len(prefix):].strip()
     title = title.strip("\"'“”‘’《》〈〉【】").rstrip("。！？.!?；;：:") or fallback
     return title if len(title) <= TITLE_MAX_CHARS else f"{title[:TITLE_MAX_CHARS - 1].rstrip()}…"
+
+
+def _title_source(text: str) -> str:
+    """标题只使用用户文字，剥离本地附件路径，避免模型误读路径。"""
+    source = _normalize(text)
+    if ATTACHMENT_MARKER.strip() in source:
+        source = source.split(ATTACHMENT_MARKER.strip(), 1)[0].strip()
+    return source
 
 
 @router.get("/api/sessions")
@@ -84,17 +93,19 @@ def generate_session_title(session_id: str, req: GenerateTitleReq) -> dict[str, 
     if _normalize(session["title"]) not in DEFAULT_SESSION_TITLES:
         return {"updated": False, "title": session["title"]}
 
-    source = _normalize(req.text)
+    raw_source = _normalize(req.text)
+    source = _title_source(req.text)
+    has_attachments = ATTACHMENT_MARKER.strip() in raw_source
     first = backend.store.sessions.get_first_user_message(session_id)
     if (
-        not source
+        not source and not has_attachments
         or backend.store.sessions.count_user_messages(session_id) != 1
         or not first
-        or _normalize(first["content"]) != source
+        or _title_source(first["content"]) != source
     ):
         return {"updated": False, "title": session["title"]}
 
-    fallback = _clean_title("", source)
+    fallback = _clean_title("", source or "图片分析")
     title = fallback
     if len(source) > TITLE_GENERATION_THRESHOLD:
         try:

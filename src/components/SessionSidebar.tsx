@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type DragEvent } from 'react'
-import { ChevronRight, Folder, GripVertical, LoaderCircle, Settings } from 'lucide-react'
+import { ChevronRight, Folder, GripVertical, LoaderCircle, Settings2 } from 'lucide-react'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useAppStore } from '@/stores/appStore'
 import { useChatStore } from '@/stores/chatStore'
@@ -187,7 +187,7 @@ export default function SessionSidebar() {
 
       <div className="sidebar__footer">
         <button className="sidebar__project-btn" onClick={() => openSettings('projects')}>
-          <Settings size={16} />
+          <Settings2 size={16} />
           <span>管理项目</span>
           {projects.length > visibleProjects.length && <span className="sidebar__hidden-count">已隐藏 {projects.length - visibleProjects.length}</span>}
         </button>

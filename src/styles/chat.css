@@ -253,6 +253,13 @@
   font-size: var(--font-xs);
 }
 .user-message__attachment svg { color: var(--blue); flex-shrink: 0; }
+.user-message__attachment-preview {
+  width: 20px;
+  height: 20px;
+  object-fit: cover;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
 .user-message__attachment span {
   min-width: 0;
   overflow: hidden;

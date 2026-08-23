@@ -67,6 +67,7 @@ class BackendApp:
             model=model.get("model", ""),
             temperature=model.get("temperature", 0.7),
             max_tokens=model.get("max_tokens", 20481),
+            vision=model.get("vision", "unsupported"),
         )
 
     def create_llm(self) -> tuple[LLMClient, str]:

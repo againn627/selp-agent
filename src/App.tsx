@@ -10,6 +10,7 @@ import SettingsPanel from '@/components/SettingsPanel'
 import ModelDialog from '@/components/ModelDialog'
 import ProjectDialog from '@/components/ProjectDialog'
 import ConfirmDialog from '@/components/ConfirmDialog'
+import Toast from '@/components/Toast'
 
 export default function App() {
   const [ready, setReady] = useState(false)
@@ -64,6 +65,7 @@ export default function App() {
       <ModelDialog />
       <ProjectDialog />
       <ConfirmDialog />
+      <Toast />
     </div>
   )
 }

@@ -13,6 +13,7 @@ import tiktoken
 from ..agent.context import build_context
 from ..config import USER_DATA_DIR, COMPACT_THRESHOLD, KEEP_TOKENS
 from ..logging_utils import get_logger
+from ..llm.vision import image_paths_from_text
 from .file_memory import MemoryFileStore
 from .skill_store import SkillFileStore
 from .store import MemoryStore
@@ -340,6 +341,7 @@ class MemoryManager:
             project_memory=project_memory,
             skills=skills,
             recent_messages=recent_dialogue,
+            supports_vision=getattr(llm, "vision", "unsupported") == "supported",
         )
         self.logger.info(
             "构建上下文: session_id=%s summaries=%s recent_messages=%s global_chars=%s project_chars=%s skills=%s",
@@ -442,6 +444,10 @@ class MemoryManager:
     ) -> str:
         # 过滤掉 thinking 消息，thinking 是推理过程，对摘要不产生价值
         filtered = [m for m in messages if m.get("kind") != "thinking"]
+        image_refs: list[str] = []
+        for path in image_paths_from_text(existing_summary):
+            if path not in image_refs:
+                image_refs.append(path)
 
         # 把 tool_call / tool_result 也纳入压缩，格式与对话上下文保持一致
         lines: list[str] = []
@@ -455,6 +461,10 @@ class MemoryManager:
             else:
                 prefix = "用户" if m.get("role") == "user" else "助手"
                 lines.append(f"{prefix}: {m['content']}")
+                if m.get("role") == "user":
+                    for path in image_paths_from_text(m.get("content", "")):
+                        if path not in image_refs:
+                            image_refs.append(path)
         dialogue_text = "\n\n".join(lines)
 
         if existing_summary and existing_summary.strip():
@@ -509,4 +519,7 @@ class MemoryManager:
             temperature=0.3,
         )
         self.logger.info("LLM 生成会话摘要: length=%s", len(summary))
-        return f"以下是当前会话较早阶段的压缩摘要，请后续基于该摘要继续对话：\n{summary.strip()}"
+        result = f"以下是当前会话较早阶段的压缩摘要，请后续基于该摘要继续对话：\n{summary.strip()}"
+        if image_refs:
+            result += "\n\n历史图片附件：\n" + "\n".join(f"- 图片：{path}" for path in image_refs)
+        return result

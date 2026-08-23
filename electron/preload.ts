@@ -12,9 +12,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   maximizeWindow: () => ipcRenderer.invoke('window:maximize'),
   closeWindow: () => ipcRenderer.invoke('window:close'),
   selectDirectory: () => ipcRenderer.invoke('dialog:select-directory'),
-  selectAttachments: (kind: 'file' | 'directory', defaultPath?: string) => (
+  selectAttachments: (kind: 'file' | 'directory' | 'image', defaultPath?: string) => (
     ipcRenderer.invoke('dialog:select-attachments', kind, defaultPath)
   ),
+  saveClipboardImage: (data: ArrayBuffer, mimeType: string) => ipcRenderer.invoke('dialog:save-clipboard-image', data, mimeType),
+  readAttachmentPreview: (path: string) => ipcRenderer.invoke('dialog:read-attachment-preview', path),
   openDevTools: () => ipcRenderer.invoke('dev:open-tools'),
   reload: () => ipcRenderer.invoke('dev:reload'),
 })

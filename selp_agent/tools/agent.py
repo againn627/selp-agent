@@ -42,9 +42,8 @@ def register_agent_tools(registry: ToolRegistry) -> None:
     registry.register(ToolDef(
         name="call_agent",
         description=(
-            "调用专业子 Agent 完成特定任务。目前支持 explore（探索型）："
-            "用于快速检索和分析项目代码，返回结构化的分析报告。"
-            "适合需要先了解项目结构、查找代码、理解架构后再执行的任务。"
+            "调用只读的 explore 子 Agent 快速检索和分析项目代码，返回带来源的结构化报告。"
+            "子 Agent 不修改文件，也不能继续调用其他 Agent。"
         ),
         parameters={
             "type": "object",

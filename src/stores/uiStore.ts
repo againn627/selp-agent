@@ -11,6 +11,12 @@ interface ConfirmConfig {
   onConfirm: () => void
 }
 
+export interface NoticeConfig {
+  id: number
+  message: string
+  tone: 'info' | 'error'
+}
+
 interface UIState {
   // 设置面板
   settingsOpen: boolean
@@ -35,6 +41,11 @@ interface UIState {
   confirmDialog: ConfirmConfig | null
   showConfirm: (config: ConfirmConfig) => void
   closeConfirm: () => void
+
+  // 通用短提示
+  notice: NoticeConfig | null
+  showNotice: (message: string, tone?: NoticeConfig['tone']) => void
+  clearNotice: (id?: number) => void
 
   // 侧边栏
   sidebarCollapsed: boolean
@@ -66,6 +77,10 @@ export const useUIStore = create<UIState>((set) => ({
   confirmDialog: null,
   showConfirm: (config) => set({ confirmDialog: config }),
   closeConfirm: () => set({ confirmDialog: null }),
+
+  notice: null,
+  showNotice: (message, tone = 'info') => set({ notice: { id: Date.now(), message, tone } }),
+  clearNotice: (id) => set((state) => (!id || state.notice?.id === id ? { notice: null } : state)),
 
   sidebarCollapsed: false,
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),

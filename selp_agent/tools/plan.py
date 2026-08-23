@@ -55,7 +55,7 @@ def register_plan_tools(registry: ToolRegistry) -> None:
     registry.register(ToolDef(
         name="plan",
         description=(
-            "创建和管理执行计划。复杂任务先用 plan 拆解步骤，逐步推进。\n"
+            "创建和管理执行计划。\n"
             "action 可选：\n"
             "- create: 创建新计划（需 plan_name + steps）\n"
             "- update: 更新步骤状态（需 steps，每项含 id + status）\n"

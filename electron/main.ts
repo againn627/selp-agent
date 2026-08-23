@@ -1,7 +1,8 @@
 import { app, BrowserWindow, ipcMain, dialog } from 'electron'
 import path from 'path'
-import { appendFileSync, existsSync, mkdirSync, renameSync, statSync, unlinkSync } from 'fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs'
 import { spawn, ChildProcess } from 'child_process'
+import { randomUUID } from 'crypto'
 
 let mainWindow: BrowserWindow | null = null
 let backendProcess: ChildProcess | null = null
@@ -227,16 +228,39 @@ function setupIPC(): void {
     const result = await dialog.showOpenDialog({ properties: ['openDirectory'], title: '选择项目目录' })
     return result.canceled ? null : result.filePaths[0]
   })
+  ipcMain.handle('dialog:save-clipboard-image', async (_event, data: ArrayBuffer | Uint8Array, mimeType: string) => {
+    const allowedMime = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+    if (!allowedMime.has(mimeType)) throw new Error('不支持的图片格式')
+    const bytes = data instanceof ArrayBuffer
+      ? Buffer.from(data)
+      : Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+    if (bytes.byteLength > 20 * 1024 * 1024) throw new Error('图片不能超过 20 MB')
+    const extension = mimeType === 'image/jpeg' ? '.jpg' : `.${mimeType.slice('image/'.length)}`
+    const dir = path.join(expectedUserDataDir(), 'attachments')
+    mkdirSync(dir, { recursive: true })
+    const filePath = path.join(dir, `pasted-${Date.now()}-${randomUUID().slice(0, 8)}${extension}`)
+    writeFileSync(filePath, bytes)
+    return filePath
+  })
+  ipcMain.handle('dialog:read-attachment-preview', async (_event, filePath: string) => {
+    const extension = path.extname(filePath).toLocaleLowerCase()
+    const mime = extension === '.jpg' || extension === '.jpeg' ? 'image/jpeg'
+      : extension === '.webp' ? 'image/webp' : extension === '.gif' ? 'image/gif' : 'image/png'
+    if (!['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(extension)) return null
+    if (!existsSync(filePath) || statSync(filePath).size > 8 * 1024 * 1024) return null
+    return `data:${mime};base64,${readFileSync(filePath).toString('base64')}`
+  })
   ipcMain.handle(
     'dialog:select-attachments',
-    async (_event, kind: 'file' | 'directory', defaultPath?: string) => {
+    async (_event, kind: 'file' | 'directory' | 'image', defaultPath?: string) => {
       const isDirectory = kind === 'directory'
       const result = await dialog.showOpenDialog({
-        title: isDirectory ? '选择目录' : '选择文件',
+        title: isDirectory ? '选择目录' : kind === 'image' ? '选择图片' : '选择文件',
         defaultPath: defaultPath || undefined,
         properties: isDirectory
           ? ['openDirectory', 'multiSelections']
           : ['openFile', 'multiSelections'],
+        filters: kind === 'image' ? [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }] : undefined,
       })
       return result.canceled ? [] : result.filePaths
     },

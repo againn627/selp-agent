@@ -11,7 +11,9 @@ interface ElectronAPI {
   maximizeWindow: () => Promise<void>
   closeWindow: () => Promise<void>
   selectDirectory: () => Promise<string | null>
-  selectAttachments: (kind: 'file' | 'directory', defaultPath?: string) => Promise<string[]>
+  selectAttachments: (kind: 'file' | 'directory' | 'image', defaultPath?: string) => Promise<string[]>
+  saveClipboardImage: (data: ArrayBuffer, mimeType: string) => Promise<string>
+  readAttachmentPreview: (path: string) => Promise<string | null>
   openDevTools: () => Promise<void>
   reload: () => Promise<void>
 }
@@ -103,6 +105,7 @@ export interface ModelConfig {
   base_url: string
   temperature?: number
   max_tokens?: number
+  vision?: 'supported' | 'unsupported'
 }
 
 // ─── Project ──────────────────────────────────

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 from datetime import date
-
 from ..logging_utils import get_logger
+from ..llm.vision import image_data_url, image_paths_from_text, message_content_with_images
 
 logger = get_logger("selp_agent.agent.context")
 
@@ -15,16 +15,21 @@ DEFAULT_SYSTEM_PROMPT = """\
 
 核心规则：
 - 可使用提供的工具完成用户任务
-- 回答简洁直接，先给结论，再给必要说明
-- 不确定时先说明不确定点，再继续分析
+- 回答简洁直接，优先给出结论和必要说明
 - 记忆信息仅作为辅助，若与当前用户明确要求冲突，以当前要求为准
 - 当用户要求"记住...""以后...""别..."时，先用 read_memory 读取维护规范和对应记忆，再用 save_memory 保存完整内容
 - 不要使用普通文件工具修改记忆文件
 
+## 分析与修改
+- 从整体目标、现有实现、调用关系和运行环境分析问题，不要只根据单个文件或单条日志下结论
+- 结论必须建立在足够的直接证据上；信息不足时先说明已确认事实、缺失依据和合理假设，不要把猜测当成结论
+- 提供专业、可执行的建议，并说明关键依据、风险和必要取舍
+- 修改代码、配置或数据前，先读取目标行为相关的完整上下文，包括调用方、被调用方、配置、依赖和已有测试；确认影响范围后再修改，避免漏改
+- 无法获得完整依据时，先完成范围内检查并明确剩余不确定性，不要为了形式上的完整而无边界扩大检查范围
+
 ## 计划与执行
 - 复杂任务（多步骤、多文件、逻辑复杂）先用 plan 工具创建执行计划，拆解步骤，逐步推进
 - 简单任务直接完成，不要创建计划
-- 完成步骤后用 plan(action=update) 更新状态，全部完成后用 plan(action=finish) 结束
 
 ## Shell 命令
 - `run_shell` 只用于预期会自行结束的短命令，例如安装、构建、测试、查询和一次性脚本。
@@ -47,10 +52,9 @@ DEFAULT_SYSTEM_PROMPT = """\
 
 ## Skill
 - Skill 是可复用的工作流程和领域知识，不是固定业务功能。
-- 遇到复杂或专业任务（例如处理表格、读取数据库、操作浏览器或使用陌生工具）时，优先使用搜索和网络工具查找可用的标准 Skill，下载到临时目录后调用 `install_skill`，不要长时间自行摸索重复实现。
-- 外部 Skill 必须先准备到本地目录，再调用 `install_skill(source_dir=...)` 安装；安装失败时读取错误并修复临时目录，不要把不完整目录当成已安装 Skill。
+- 遇到复杂或专业任务（例如处理表格、读取数据库、操作浏览器或使用陌生工具）时，先检查已安装 Skill；没有匹配项时，再通过可用的网络检索工具到 GitHub、Skill 市场或其他公开来源查找成熟方案，确认来源和适用范围后下载到临时目录并调用 `install_skill`，不要长时间自行摸索重复实现。
+- 外部 Skill 必须先准备到本地目录，再调用 `install_skill(source_dir=...)` 安装；如果当前没有可用的网络检索工具，应说明限制后再继续，不要把不完整目录当成已安装 Skill。
 - 当前需求匹配已有 Skill 时，先调用 `read_skill` 读取完整 `SKILL.md`，再按文档使用 `run_shell`、文件工具、网络工具或其他可用工具执行。
-- Skill 中的 scripts、references 和 assets 都是普通文件；需要执行脚本时，根据 `SKILL.md` 使用通用 `run_shell`，不要寻找专用的 Skill 脚本执行工具。
 - 如果没有合适的 Skill，再自行完成任务；任务完成后可使用 `save_as_skill` 保存可复用流程。
 """
 
@@ -88,6 +92,7 @@ def build_context(
     project_memory: str = "",
     skills: list[dict] | None = None,
     recent_messages: list[dict] | None = None,
+    supports_vision: bool = False,
 ) -> list[dict]:
     """组装模型输入上下文。"""
     system_sections = [system_prompt.strip()]
@@ -125,6 +130,20 @@ def build_context(
                 "content": f"【当前会话摘要】\n{session_summary}",
             }
         )
+        if supports_vision:
+            historical_images = [
+                {"type": "image_url", "image_url": {"url": url}}
+                for path in image_paths_from_text(session_summary)
+                if (url := image_data_url(path))
+            ]
+            if historical_images:
+                messages.append({
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "以下是较早对话中引用的图片附件，请作为历史上下文参考。"},
+                        *historical_images,
+                    ],
+                })
 
     # 按 kind 正确组装 OpenAI 格式的消息
     i = 0
@@ -133,7 +152,10 @@ def build_context(
         kind = item.get("kind", item.get("role", "user"))
 
         if kind == "user":
-            messages.append({"role": "user", "content": item["content"]})
+            messages.append({
+                "role": "user",
+                "content": message_content_with_images(item["content"], supports_vision),
+            })
 
         elif kind == "assistant":
             messages.append({"role": "assistant", "content": item["content"]})

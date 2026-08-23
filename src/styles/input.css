@@ -66,6 +66,13 @@
   font-size: var(--font-xs);
 }
 .input-attachment > svg { color: var(--blue); flex-shrink: 0; }
+.input-attachment__preview {
+  width: 20px;
+  height: 20px;
+  object-fit: cover;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
 .input-attachment > span {
   min-width: 0;
   overflow: hidden;
@@ -154,6 +161,19 @@
   text-align: left;
 }
 .input-bar__attachment-menu button:hover { background: var(--bg-surface1); color: var(--text); }
+.input-bar__attachment-menu button:disabled { opacity: 0.45; cursor: not-allowed; }
+.input-bar__image-action { display: flex; align-items: center; gap: 3px; }
+.input-bar__image-action > button { flex: 1; }
+.input-bar__attachment-tip {
+  display: inline-flex;
+  width: 18px;
+  height: 18px;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-dim);
+  cursor: help;
+}
+.input-bar__attachment-tip:hover { color: var(--text-sub); }
 
 /* 右下角：模型选择 + 发送 */
 .input-bar__actions {

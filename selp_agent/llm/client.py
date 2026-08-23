@@ -21,10 +21,12 @@ class LLMClient:
         model: str,
         temperature: float = 0.7,
         max_tokens: int = 20481,
+        vision: str = "unsupported",
     ):
         self.model = model
         self.temperature = temperature
         self.max_tokens = max_tokens
+        self.vision = vision if vision in {"supported", "unsupported"} else "unsupported"
         self.client = OpenAI(api_key=api_key.strip(), base_url=base_url)
         self._stream_lock = threading.Lock()
         self._current_stream = None
