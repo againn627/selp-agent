@@ -203,6 +203,28 @@
   color: var(--text);
 }
 .input-bar__model-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.input-bar__context {
+  width: 25px;
+  height: 25px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: 50%;
+  color: var(--text-sub);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  cursor: help;
+}
+.input-bar__context > span {
+  width: 19px;
+  height: 19px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--bg-surface0);
+}
 
 .input-bar__actions .model-selector__menu {
   left: auto;

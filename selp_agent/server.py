@@ -111,16 +111,23 @@ class BackendApp:
         memory = self.memory_for_project(project)
         tools = self.build_tools(memory)
         llm, model_id = self.create_llm()
+        memory.on_prompt_tokens = lambda tokens, sid=session_id: self.store.sessions.update_context_tokens(
+            sid, tokens, estimated=False
+        )
         return self.run_manager.create(project, session_id, memory, tools, llm, model_id)
 
     def build_system_prompt(self, run: RunContext) -> str:
+        return self.build_system_prompt_for_project(run.project, run.memory)
+
+    @staticmethod
+    def build_system_prompt_for_project(project: ProjectContext, memory: MemoryManager) -> str:
         memory_paths = {
-            scope: str(run.memory.file_store.path_for(scope).resolve())
+            scope: str(memory.file_store.path_for(scope).resolve())
             for scope in ("rules", "global", "project")
         }
         return build_system_prompt(
-            str(run.project.root_path) if run.project.root_path else "",
-            [str(path) for path in run.project.auxiliary_paths],
+            str(project.root_path) if project.root_path else "",
+            [str(path) for path in project.auxiliary_paths],
             memory_paths,
         )
 

@@ -90,6 +90,7 @@ class LLMClient:
             temperature=self.temperature,
             max_tokens=self.max_tokens,
             stream=True,
+            stream_options={"include_usage": True},
         )
         if tools:
             kwargs["tools"] = tools
@@ -103,6 +104,8 @@ class LLMClient:
                     return
             stream = None
             emitted_event = False
+            usage_reported = False
+            pending_finish: dict | None = None
             # 累积 tool_calls（流式模式下 delta 是增量）
             tool_calls_map: dict[int, dict] = {}
             try:
@@ -114,6 +117,20 @@ class LLMClient:
                     with self._stream_lock:
                         if self._cancel_requested:
                             return
+
+                    usage = getattr(chunk, "usage", None)
+                    if isinstance(usage, dict):
+                        prompt_tokens = usage.get("prompt_tokens")
+                    else:
+                        prompt_tokens = getattr(usage, "prompt_tokens", None) if usage else None
+                    if prompt_tokens is not None:
+                        usage_reported = True
+                        self.logger.info(
+                            "模型返回 prompt token usage: model=%s tokens=%s",
+                            self.model,
+                            prompt_tokens,
+                        )
+                        yield {"type": "usage", "prompt_tokens": int(prompt_tokens)}
 
                     delta = chunk.choices[0].delta if chunk.choices else None
                     if not delta:
@@ -167,12 +184,29 @@ class LLMClient:
                     if fin:
                         self.logger.info("模型返回 finish_reason=%s", fin)
                         emitted_event = True
-                        yield {"type": "finish", "reason": fin, "tool_calls": list(tool_calls_map.values())}
+                        # usage chunk 通常在 finish chunk 之后返回，延迟 finish 事件，
+                        # 让上层先收到实际 prompt token 数。
+                        pending_finish = {
+                            "type": "finish",
+                            "reason": fin,
+                            "tool_calls": list(tool_calls_map.values()),
+                        }
+                if pending_finish is not None:
+                    yield pending_finish
+                if not usage_reported:
+                    self.logger.warning(
+                        "模型未返回 prompt token usage，将使用本地上下文估算: model=%s",
+                        self.model,
+                    )
                 return
             except Exception as error:
                 with self._stream_lock:
                     if self._cancel_requested:
                         return
+                # 部分 OpenAI 兼容服务不支持 stream_options，降级后继续使用流式响应。
+                if "stream_options" in kwargs and isinstance(error, openai.BadRequestError):
+                    kwargs.pop("stream_options", None)
+                    continue
                 can_retry = (
                     not emitted_event
                     and attempt < self.MAX_RETRIES

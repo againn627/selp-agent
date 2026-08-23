@@ -16,7 +16,7 @@ import {
 } from '@/utils/messageAttachments'
 
 export default function InputBar() {
-  const { loading, statusText, editingMessage, sendMessage, stopMessage, rewindMessage, cancelEditing } = useChatStore()
+  const { loading, statusText, contextTokens, contextLimit, contextEstimated, refreshContextTokens, editingMessage, sendMessage, stopMessage, rewindMessage, cancelEditing } = useChatStore()
   const currentSessionId = useSessionStore((s) => s.currentSessionId)
   const { models, activeModelId, status, projects, currentProjectHashId, switchModel } = useAppStore()
   const { modelSelectorOpen, toggleModelSelector, closeModelSelector, openSettings, showNotice, clearNotice } = useUIStore()
@@ -158,7 +158,7 @@ export default function InputBar() {
 
   const handleSwitch = (m: ModelConfig) => {
     clearNotice()
-    switchModel(m.id)
+    void switchModel(m.id).catch(() => undefined)
     closeModelSelector()
   }
 
@@ -166,6 +166,11 @@ export default function InputBar() {
   const compacting = statusText === '上下文压缩中'
   const visionSupported = activeModel?.vision === 'supported'
   const modelLabel = activeModel?.model || status?.model_name || '无模型'
+  const contextLabel = contextTokens === null
+    ? ''
+    : contextTokens >= 1000 ? `${(contextTokens / 1000).toFixed(1)}k` : String(contextTokens)
+  const contextLimitLabel = contextLimit >= 1000 ? `${(contextLimit / 1000).toFixed(0)}k` : String(contextLimit)
+  const contextPercent = contextTokens === null ? 0 : Math.min(100, Math.round((contextTokens / contextLimit) * 100))
 
   return (
     <div className="input-bar">
@@ -256,6 +261,15 @@ export default function InputBar() {
           <div className="input-bar__actions">
             <button className="input-bar__model-btn" onClick={() => { setAttachmentMenuOpen(false); toggleModelSelector() }} disabled={loading}>
               <span className="model-selector__btn-dot" />
+              {contextLabel && (
+                <span
+                  className="input-bar__context"
+                  style={{ background: `conic-gradient(var(--blue) ${contextPercent}%, var(--bg-surface2) 0)` }}
+                  title={`${contextEstimated ? '预估' : '模型返回'}上下文 token 数：${contextLabel}/${contextLimitLabel}`}
+                >
+                  <span>{contextPercent}%</span>
+                </span>
+              )}
               <span className="truncate">{modelLabel}</span>
               <span className="model-selector__btn-arrow">▾</span>
             </button>

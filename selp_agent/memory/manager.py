@@ -27,6 +27,10 @@ MAX_TOOL_RESULT_CHARS = 50_000
 # Skill 注入的 token 上限，超过则只注入名称
 SKILL_MAX_TOKENS = 2000
 
+# DeepSeek Vision 文档中的单图 token 量处于 300 左右；本地无法获知厂商的精确计费结果，
+# 取 500 作为跨模型的保守近似值，避免把图片 base64 当成文本 token 计算。
+IMAGE_TOKEN_ESTIMATE = 500
+
 # 幂等工具：同参数重复调用时只保留最后一次结果
 DEDUP_TOOLS = {
     "read_file",
@@ -55,6 +59,7 @@ class MemoryManager:
         self._compact_lock = threading.Lock()
         self.on_compact_start: Callable[[], None] | None = None
         self.on_compact_end: Callable[[], None] | None = None
+        self.on_prompt_tokens: Callable[[int], None] | None = None
 
     def create_session(self, title: str = "默认会话") -> str:
         return self.store.sessions.create_session(project_id=self.project_id, title=title)
@@ -255,6 +260,8 @@ class MemoryManager:
         session_id: str,
         llm: Any,
         recent_dialogue: list[dict[str, Any]] | None = None,
+        system_prompt: str = "",
+        user_input: str = "",
     ) -> bool:
         """检查上下文大小，超过阈值时同步压缩并返回是否已压缩。"""
         if not llm:
@@ -270,7 +277,11 @@ class MemoryManager:
             )
             recent_dialogue = self._clear_old_tool_results(recent_dialogue)
 
-        total_tokens = sum(self._estimate_message_tokens(m) for m in recent_dialogue)
+        total_tokens = (
+            self.estimate_context_tokens(session_id, system_prompt, llm, user_input=user_input)
+            if system_prompt
+            else sum(self._estimate_message_tokens(m) for m in recent_dialogue)
+        )
         if total_tokens > COMPACT_THRESHOLD:
             compacted = self._compact_sync(session_id, recent_dialogue, llm)
             self.logger.info(
@@ -282,6 +293,66 @@ class MemoryManager:
             )
             return compacted
         return False
+
+    @classmethod
+    def _estimate_prompt_tokens(cls, messages: list[dict[str, Any]]) -> int:
+        """估算已经组装好的模型消息，文本和图片使用统一口径。"""
+        total = 0
+        image_count = 0
+        for message in messages:
+            normalized = dict(message)
+            content = normalized.get("content", "")
+            if isinstance(content, list):
+                parts: list[dict[str, Any]] = []
+                for part in content:
+                    if not isinstance(part, dict):
+                        continue
+                    if part.get("type") == "image_url":
+                        image_count += 1
+                        parts.append({"type": "image_url", "image_url": "[image]"})
+                    else:
+                        parts.append(part)
+                normalized["content"] = parts
+            total += len(_tiktoken_enc.encode(json.dumps(normalized, ensure_ascii=False)))
+        return total + image_count * IMAGE_TOKEN_ESTIMATE
+
+    def estimate_context_tokens(
+        self,
+        session_id: str,
+        system_prompt: str,
+        llm: Any,
+        user_input: str = "",
+    ) -> int:
+        """估算下一次请求的上下文 token 数，不触发压缩或修改状态。"""
+        latest_summary = self.store.summaries.get_latest_summary(session_id)
+        after_message_id = latest_summary["source_until_message_id"] if latest_summary else 0
+        recent_dialogue = self.store.sessions.get_messages_since(
+            session_id=session_id,
+            after_message_id=after_message_id,
+        )
+        recent_dialogue = self._clear_old_tool_results(recent_dialogue)
+
+        skills = self.skill_store.list_enabled()
+        skill_text = "\n".join(f"- {s['name']}：{s['description']}" for s in skills)
+        if len(_tiktoken_enc.encode(skill_text)) > SKILL_MAX_TOKENS:
+            skills = [{"name": s["name"], "description": ""} for s in skills]
+
+        messages = build_context(
+            system_prompt=system_prompt,
+            user_input=user_input,
+            session_summary=latest_summary["summary_text"] if latest_summary else "",
+            global_memory=self.file_store.read("global"),
+            project_memory=self.file_store.read("project"),
+            skills=skills,
+            recent_messages=recent_dialogue,
+            supports_vision=getattr(llm, "vision", "unsupported") == "supported",
+        )
+        total = self._estimate_prompt_tokens(messages)
+        if self.tool_registry is not None:
+            total += len(_tiktoken_enc.encode(json.dumps(
+                self.tool_registry.as_openai_schemas(), ensure_ascii=False,
+            )))
+        return total
 
     def build_prompt_messages(
         self,
@@ -305,7 +376,12 @@ class MemoryManager:
         recent_dialogue = self._clear_old_tool_results(recent_dialogue)
 
         # 检查并同步压缩；压缩完成后重新加载摘要和剩余对话再发给模型。
-        if self.check_and_compact_sync(session_id, llm, recent_dialogue=recent_dialogue):
+        if self.check_and_compact_sync(
+            session_id,
+            llm,
+            recent_dialogue=recent_dialogue,
+            system_prompt=system_prompt,
+        ):
             latest_summary = self.store.summaries.get_latest_summary(session_id)
             after_message_id = latest_summary["source_until_message_id"] if latest_summary else 0
             combined_summary_text = latest_summary["summary_text"] if latest_summary else ""
@@ -409,6 +485,14 @@ class MemoryManager:
 
     def set_tool_registry(self, tool_registry) -> None:
         self.tool_registry = tool_registry
+
+    def record_prompt_tokens(self, tokens: int) -> None:
+        """记录模型返回的实际 prompt token 数，供 UI 优先展示。"""
+        if tokens > 0 and self.on_prompt_tokens:
+            try:
+                self.on_prompt_tokens(tokens)
+            except Exception:
+                self.logger.exception("记录模型 prompt token 失败")
 
     def list_sessions(self, limit: int = 100) -> list[dict[str, Any]]:
         return self.store.sessions.list_sessions(limit=limit, project_id=self.project_id)

@@ -5,6 +5,9 @@ import { useSessionStore } from '@/stores/sessionStore'
 
 interface SessionChat {
   bubbles: ChatBubble[]
+  contextTokens: number | null
+  contextLimit: number
+  contextEstimated: boolean
   loading: boolean
   loadingOlderMessages: boolean
   hasMoreMessages: boolean
@@ -26,7 +29,7 @@ const nextId = () => ++bubbleId
 
 function emptyChat(): SessionChat {
   return {
-    bubbles: [], loading: false, loadingOlderMessages: false,
+    bubbles: [], contextTokens: null, contextLimit: 200000, contextEstimated: true, loading: false, loadingOlderMessages: false,
     hasMoreMessages: false, oldestMessageId: null, statusText: '就绪',
     thinkingId: null, assistantId: null, toolIds: new Map(),
     subAgentId: null, subThinkingId: null, subAssistantId: null, subToolIds: new Map(),
@@ -94,6 +97,9 @@ function mergeHistory(older: ChatBubble[], current: ChatBubble[]): ChatBubble[] 
 
 interface ChatState {
   bubbles: ChatBubble[]
+  contextTokens: number | null
+  contextLimit: number
+  contextEstimated: boolean
   loading: boolean
   loadingOlderMessages: boolean
   hasMoreMessages: boolean
@@ -102,6 +108,7 @@ interface ChatState {
   statusText: string
   editingMessage: { sessionId: string; messageId: number; content: string } | null
   loadMessages: (sessionId: string) => Promise<void>
+  refreshContextTokens: (sessionId: string) => Promise<void>
   loadOlderMessages: (sessionId: string) => Promise<boolean>
   sendMessage: (sessionId: string, text: string) => Promise<void>
   stopMessage: (sessionId: string) => Promise<void>
@@ -116,6 +123,9 @@ interface ChatState {
 function view(chat: SessionChat, sessionId: string) {
   return {
     bubbles: [...chat.bubbles],
+    contextTokens: chat.contextTokens,
+    contextLimit: chat.contextLimit,
+    contextEstimated: chat.contextEstimated,
     loading: chat.loading,
     loadingOlderMessages: chat.loadingOlderMessages,
     hasMoreMessages: chat.hasMoreMessages,
@@ -153,6 +163,21 @@ export const useChatStore = create<ChatState>((set, get) => {
       cached.oldestMessageId = messages[0]?.id ?? null
       cached.loadingOlderMessages = false
       set(view(cached, sessionId))
+      void get().refreshContextTokens(sessionId)
+    },
+
+    refreshContextTokens: async (sessionId) => {
+      try {
+        const { tokens, context_limit, estimated } = await api.getContextTokens(sessionId)
+        const chat = chatFor(sessionId)
+        chat.contextTokens = Number.isFinite(tokens) ? tokens : null
+        chat.contextLimit = Number.isFinite(context_limit) && context_limit > 0 ? context_limit : 200000
+        chat.contextEstimated = estimated !== false
+        sync(sessionId)
+      } catch {
+        // Context estimation is supplementary; a missing model or a transient error
+        // should not interrupt the conversation UI.
+      }
     },
 
     loadOlderMessages: async (sessionId) => {
@@ -377,18 +402,21 @@ export const useChatStore = create<ChatState>((set, get) => {
           chat.loading = false
           chat.statusText = '就绪'
           useSessionStore.getState().setSessionRunning(sessionId, false)
+          void get().refreshContextTokens(sessionId)
           break
         case 'cancelled':
           chat.loading = false
           chat.statusText = '已停止'
           chat.bubbles = chat.bubbles.map(stopBubble)
           useSessionStore.getState().setSessionRunning(sessionId, false)
+          void get().refreshContextTokens(sessionId)
           break
         case 'error':
           chat.loading = false
           chat.statusText = '错误'
           if (event.error) chat.bubbles.push({ id: nextId(), role: 'assistant', content: `错误：${event.error}` })
           useSessionStore.getState().setSessionRunning(sessionId, false)
+          void get().refreshContextTokens(sessionId)
           break
       }
       sync(sessionId)

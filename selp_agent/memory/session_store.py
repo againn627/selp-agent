@@ -32,6 +32,18 @@ class SessionStore:
             (time.time(), session_id),
         )
 
+    def update_context_tokens(self, session_id: str, tokens: int, estimated: bool) -> None:
+        self.db.execute(
+            "UPDATE sessions SET context_tokens = ?, context_tokens_estimated = ? WHERE id = ?",
+            (tokens, int(estimated), session_id),
+        )
+
+    def invalidate_context_tokens(self, session_id: str) -> None:
+        self.db.execute(
+            "UPDATE sessions SET context_tokens = NULL, context_tokens_estimated = 1 WHERE id = ?",
+            (session_id,),
+        )
+
     def move_session(self, session_id: str, project_id: str) -> bool:
         """将会话归属切换到另一个项目，不改动会话消息。"""
         cursor = self.db.execute(
@@ -109,7 +121,7 @@ class SessionStore:
     def get_session(self, session_id: str) -> dict[str, Any] | None:
         row = self.db.fetchone(
             """
-            SELECT id, project_id, title, created_at, updated_at
+            SELECT id, project_id, title, created_at, updated_at, context_tokens, context_tokens_estimated
             FROM sessions
             WHERE id = ?
             """,
@@ -123,6 +135,8 @@ class SessionStore:
             "title": row["title"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
+            "context_tokens": row["context_tokens"],
+            "context_tokens_estimated": bool(row["context_tokens_estimated"]),
         }
 
     def get_first_user_message(self, session_id: str) -> dict[str, Any] | None:
@@ -236,7 +250,7 @@ class SessionStore:
     def get_last_session(self) -> dict[str, Any] | None:
         row = self.db.fetchone(
             """
-            SELECT id, project_id, title, created_at, updated_at
+            SELECT id, project_id, title, created_at, updated_at, context_tokens, context_tokens_estimated
             FROM sessions
             ORDER BY updated_at DESC
             LIMIT 1
@@ -250,6 +264,8 @@ class SessionStore:
             "title": row["title"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
+            "context_tokens": row["context_tokens"],
+            "context_tokens_estimated": bool(row["context_tokens_estimated"]),
         }
 
     def delete_session(self, session_id: str) -> bool:
@@ -281,7 +297,7 @@ class SessionStore:
         params: tuple[Any, ...] = (project_id, limit) if project_id else (limit,)
         rows = self.db.fetchall(
             f"""
-            SELECT id, project_id, title, created_at, updated_at
+            SELECT id, project_id, title, created_at, updated_at, context_tokens, context_tokens_estimated
             FROM sessions
             {where}
             ORDER BY updated_at DESC
@@ -296,6 +312,8 @@ class SessionStore:
                 "title": row["title"],
                 "created_at": row["created_at"],
                 "updated_at": row["updated_at"],
+                "context_tokens": row["context_tokens"],
+                "context_tokens_estimated": bool(row["context_tokens_estimated"]),
             }
             for row in rows
         ]

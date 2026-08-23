@@ -8,6 +8,8 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from .._backend_ref import get_backend
+from ..agent.plan import build_plan_context
+from ..config import COMPACT_THRESHOLD
 from ..llm.vision import ATTACHMENT_MARKER
 
 
@@ -67,6 +69,47 @@ def list_sessions(
     for session in sessions:
         session["running"] = session["id"] in active
     return {"sessions": sessions}
+
+
+@router.get("/api/sessions/{session_id}/context-tokens")
+def get_context_tokens(session_id: str) -> dict[str, Any]:
+    """Return the estimated token count for the next request in this session."""
+    backend = get_backend()
+    session = backend.store.sessions.get_session(session_id)
+    if not session:
+        raise HTTPException(404, "会话不存在")
+    try:
+        project = backend.get_project_context(session["project_id"])
+        memory = backend.memory_for_project(project)
+        backend.build_tools(memory)
+        llm, _ = backend.create_llm()
+        stored_tokens = session.get("context_tokens")
+        if stored_tokens is not None:
+            backend.logger.info(
+                "上下文 token 使用会话缓存值: session_id=%s tokens=%s estimated=%s",
+                session_id,
+                stored_tokens,
+                session.get("context_tokens_estimated", True),
+            )
+            return {
+                "tokens": stored_tokens,
+                "context_limit": COMPACT_THRESHOLD,
+                "estimated": bool(session.get("context_tokens_estimated", True)),
+            }
+        system_prompt = backend.build_system_prompt_for_project(project, memory)
+        plan = backend.store.plans.get_current_plan(session_id)
+        if plan_context := build_plan_context(plan):
+            system_prompt += f"\n\n{plan_context}"
+        tokens = memory.estimate_context_tokens(session_id, system_prompt, llm)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    backend.logger.info(
+        "上下文 token 使用本地估算值: session_id=%s tokens=%s",
+        session_id,
+        tokens,
+    )
+    backend.store.sessions.update_context_tokens(session_id, tokens, estimated=True)
+    return {"tokens": tokens, "context_limit": COMPACT_THRESHOLD, "estimated": True}
 
 
 @router.post("/api/sessions")

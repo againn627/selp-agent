@@ -69,6 +69,9 @@ export function deleteSession(id: string): Promise<{ status: string }> {
 export function moveSession(id: string, projectId: string): Promise<{ status: string; project_id: string }> {
   return post(`/api/sessions/${id}/move`, { project_id: projectId })
 }
+export function getContextTokens(sessionId: string): Promise<{ tokens: number; context_limit: number; estimated: boolean }> {
+  return get(`/api/sessions/${sessionId}/context-tokens`)
+}
 
 // ─── 消息 ─────────────────────────────────────
 export interface MessagePage {

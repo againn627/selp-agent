@@ -64,6 +64,8 @@ class MemoryStore:
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL,
                     current_plan_id TEXT,
+                    context_tokens INTEGER,
+                    context_tokens_estimated INTEGER NOT NULL DEFAULT 1,
                     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
                 );
                 CREATE INDEX IF NOT EXISTS idx_sessions_project_id ON sessions(project_id);
@@ -159,6 +161,15 @@ class MemoryStore:
             if "sort_order" not in columns:
                 self._conn.execute(
                     "ALTER TABLE projects ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0"
+                )
+            session_columns = {
+                row["name"] for row in self._conn.execute("PRAGMA table_info(sessions)").fetchall()
+            }
+            if "context_tokens" not in session_columns:
+                self._conn.execute("ALTER TABLE sessions ADD COLUMN context_tokens INTEGER")
+            if "context_tokens_estimated" not in session_columns:
+                self._conn.execute(
+                    "ALTER TABLE sessions ADD COLUMN context_tokens_estimated INTEGER NOT NULL DEFAULT 1"
                 )
             self._conn.commit()
 

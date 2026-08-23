@@ -117,7 +117,11 @@ def run_agent_sync(
                 # 这样不会打断流式思考，也能确保所有 tool_result 都已进入上下文。
                 if turn > 1 and not is_sub_agent:
                     check_and_compact = getattr(memory, "check_and_compact_sync", None)
-                    if callable(check_and_compact) and check_and_compact(session_id, llm):
+                    if callable(check_and_compact) and check_and_compact(
+                        session_id,
+                        llm,
+                        system_prompt=system_prompt,
+                    ):
                         messages = memory.build_prompt_messages(
                             session_id=session_id,
                             system_prompt=system_prompt,
@@ -189,7 +193,14 @@ def _execute_turn(
 
         etype = event["type"]
 
-        if etype == "thinking_delta":
+        if etype == "usage":
+            prompt_tokens = event.get("prompt_tokens")
+            if isinstance(prompt_tokens, int) and prompt_tokens > 0:
+                recorder = getattr(memory, "record_prompt_tokens", None)
+                if callable(recorder):
+                    recorder(prompt_tokens)
+
+        elif etype == "thinking_delta":
             if not thinking_started:
                 _emit(cb.get("thinking_start"))
                 thinking_started = True

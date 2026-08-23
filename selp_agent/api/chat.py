@@ -104,6 +104,8 @@ async def send_message(session_id: str, req: SendMessageReq) -> StreamingRespons
 
     try:
         message_id = run.memory.record_user_message(session_id, text)
+        # 新一轮请求开始后，旧上下文值只保留在前端暂时展示；完成后由实际 usage 或估算值覆盖。
+        run.memory.store.sessions.invalidate_context_tokens(session_id)
     except Exception:
         backend.run_manager.finish(run.run_id, "error", "保存用户消息失败")
         raise
