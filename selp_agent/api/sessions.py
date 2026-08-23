@@ -31,6 +31,10 @@ class GenerateTitleReq(BaseModel):
     text: str
 
 
+class MoveSessionReq(BaseModel):
+    project_id: str
+
+
 def _normalize(text: str) -> str:
     return " ".join(text.strip().split())
 
@@ -125,6 +129,23 @@ def generate_session_title(session_id: str, req: GenerateTitleReq) -> dict[str, 
     updated = backend.store.sessions.update_default_title(session_id, title)
     latest = backend.store.sessions.get_session(session_id)
     return {"updated": updated, "title": latest["title"] if latest else title}
+
+
+@router.post("/api/sessions/{session_id}/move")
+def move_session(session_id: str, req: MoveSessionReq) -> dict[str, Any]:
+    backend = get_backend()
+    session = backend.store.sessions.get_session(session_id)
+    if not session:
+        raise HTTPException(404, "会话不存在")
+    if not backend.store.projects.get(req.project_id):
+        raise HTTPException(404, "目标项目不存在")
+    if session["project_id"] == req.project_id:
+        return {"status": "ok", "project_id": req.project_id}
+    if backend.run_manager.is_running(session_id):
+        raise HTTPException(409, "会话正在运行，完成后才能移动")
+    if not backend.store.sessions.move_session(session_id, req.project_id):
+        raise HTTPException(404, "会话不存在")
+    return {"status": "ok", "project_id": req.project_id}
 
 
 @router.delete("/api/sessions/{session_id}")

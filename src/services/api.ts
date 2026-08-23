@@ -66,6 +66,9 @@ export function generateSessionTitle(id: string, text: string): Promise<{ update
 export function deleteSession(id: string): Promise<{ status: string }> {
   return del(`/api/sessions/${id}`)
 }
+export function moveSession(id: string, projectId: string): Promise<{ status: string; project_id: string }> {
+  return post(`/api/sessions/${id}/move`, { project_id: projectId })
+}
 
 // ─── 消息 ─────────────────────────────────────
 export interface MessagePage {

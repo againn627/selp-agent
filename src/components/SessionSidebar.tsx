@@ -15,15 +15,17 @@ function formatRelativeTime(timestamp?: number): string {
 }
 
 export default function SessionSidebar() {
-  const { sessions, currentSessionId, createSession, switchSession, deleteSession } = useSessionStore()
+  const { sessions, currentSessionId, createSession, switchSession, deleteSession, moveSession } = useSessionStore()
   const { projects, currentProjectHashId, selectProject, reorderProjects } = useAppStore()
   const { loadMessages, clearBubbles } = useChatStore()
-  const { showConfirm, openSettings } = useUIStore()
+  const { showConfirm, openSettings, showNotice } = useUIStore()
   const collapsed = useUIStore((state) => state.sidebarCollapsed)
   const visibleProjects = useMemo(() => projects.filter((project) => project.enabled), [projects])
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [draggedProjectId, setDraggedProjectId] = useState<string | null>(null)
   const [dropTarget, setDropTarget] = useState<{ id: string; position: 'before' | 'after' } | null>(null)
+  const [draggedSessionId, setDraggedSessionId] = useState<string | null>(null)
+  const [sessionDropTarget, setSessionDropTarget] = useState<string | null>(null)
 
   useEffect(() => {
     setExpanded((current) => {
@@ -118,6 +120,49 @@ export default function SessionSidebar() {
     setDropTarget(null)
   }
 
+  const handleSessionDragStart = (event: DragEvent<HTMLElement>, sessionId: string) => {
+    event.stopPropagation()
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('application/x-selp-session', sessionId)
+    setDraggedSessionId(sessionId)
+  }
+
+  const handleSessionDragEnd = () => {
+    setDraggedSessionId(null)
+    setSessionDropTarget(null)
+  }
+
+  const handleSessionDragOver = (event: DragEvent<HTMLElement>, projectId: string) => {
+    if (!draggedSessionId) return
+    const session = sessions.find((item) => item.id === draggedSessionId)
+    if (!session || session.project_id === projectId) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'move'
+    setSessionDropTarget(projectId)
+  }
+
+  const handleProjectDrop = async (event: DragEvent<HTMLElement>, projectId: string) => {
+    if (draggedSessionId) {
+      event.preventDefault()
+      const sessionId = draggedSessionId
+      setDraggedSessionId(null)
+      setSessionDropTarget(null)
+      const session = sessions.find((item) => item.id === sessionId)
+      if (!session || session.project_id === projectId) return
+      try {
+        await moveSession(sessionId, projectId)
+        selectProject(projectId)
+        setExpanded((current) => new Set(current).add(projectId))
+        const project = projects.find((item) => item.hash_id === projectId)
+        showNotice(`会话已移动到${project?.name || '目标项目'}`)
+      } catch (error) {
+        showNotice(error instanceof Error ? error.message : '移动会话失败', 'error')
+      }
+      return
+    }
+    await handleDrop(event, projectId)
+  }
+
   return (
     <aside className={`sidebar ${collapsed ? 'sidebar--collapsed' : ''}`}>
       <div className="sidebar__header">
@@ -134,10 +179,10 @@ export default function SessionSidebar() {
           const runningCount = projectSessions.filter((session) => session.running).length
           return (
             <section
-              className={`sidebar-project ${draggedProjectId === project.hash_id ? 'sidebar-project--dragging' : ''} ${dropTarget?.id === project.hash_id ? `sidebar-project--drop-${dropTarget.position}` : ''}`}
+              className={`sidebar-project ${draggedProjectId === project.hash_id ? 'sidebar-project--dragging' : ''} ${dropTarget?.id === project.hash_id ? `sidebar-project--drop-${dropTarget.position}` : ''} ${sessionDropTarget === project.hash_id ? 'sidebar-project--session-drop' : ''}`}
               key={project.hash_id}
-              onDragOver={(event) => handleDragOver(event, project.hash_id)}
-              onDrop={(event) => void handleDrop(event, project.hash_id)}
+              onDragOver={(event) => { handleSessionDragOver(event, project.hash_id); handleDragOver(event, project.hash_id) }}
+              onDrop={(event) => void handleProjectDrop(event, project.hash_id)}
             >
               <button className={`sidebar-project__header ${project.hash_id === currentProjectHashId ? 'sidebar-project__header--selected' : ''}`} onClick={() => { selectProject(project.hash_id); toggleProject(project.hash_id) }} title={project.path || project.name}>
                 <ChevronRight className={`sidebar-project__chevron ${isExpanded ? 'sidebar-project__chevron--open' : ''}`} size={14} />
@@ -168,6 +213,9 @@ export default function SessionSidebar() {
                       className={`sidebar__item ${session.id === currentSessionId ? 'sidebar__item--active' : ''}`}
                       onClick={() => void handleSelect(session.id, project.hash_id)}
                       title={formatRelativeTime(session.updated_at || session.created_at)}
+                      draggable={!session.running}
+                      onDragStart={(event) => handleSessionDragStart(event, session.id)}
+                      onDragEnd={handleSessionDragEnd}
                     >
                       {session.running && <span className="sidebar__running" title="正在运行" />}
                       <div className="sidebar__item-info">

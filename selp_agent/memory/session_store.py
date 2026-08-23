@@ -32,6 +32,16 @@ class SessionStore:
             (time.time(), session_id),
         )
 
+    def move_session(self, session_id: str, project_id: str) -> bool:
+        """将会话归属切换到另一个项目，不改动会话消息。"""
+        cursor = self.db.execute(
+            "UPDATE sessions SET project_id = ? WHERE id = ?",
+            (project_id, session_id),
+        )
+        if cursor.rowcount > 0:
+            self.logger.info("移动会话: session_id=%s project_id=%s", session_id, project_id)
+        return cursor.rowcount > 0
+
     def add_message(
         self,
         session_id: str,

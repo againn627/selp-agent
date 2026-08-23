@@ -68,6 +68,11 @@
 }
 .sidebar-project--drop-before::before { top: -3px; }
 .sidebar-project--drop-after::after { bottom: -3px; }
+.sidebar-project--session-drop .sidebar-project__header {
+  color: var(--text);
+  background: rgba(137, 180, 250, 0.14);
+  outline: 1px solid rgba(137, 180, 250, 0.42);
+}
 
 .sidebar-project__header {
   width: 100%;
@@ -141,6 +146,8 @@
 }
 .sidebar__item:hover { background: var(--bg-hover); }
 .sidebar__item--active { background: var(--bg-surface0); }
+.sidebar__item[draggable="true"] { cursor: grab; }
+.sidebar__item[draggable="true"]:active { cursor: grabbing; }
 
 .sidebar__item-info {
   flex: 1;

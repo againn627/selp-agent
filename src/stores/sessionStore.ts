@@ -9,6 +9,7 @@ interface SessionState {
   createSession: (projectId: string) => Promise<string>
   switchSession: (id: string) => void
   deleteSession: (id: string) => Promise<void>
+  moveSession: (id: string, projectId: string) => Promise<void>
   updateSessionTitle: (id: string, title: string) => void
   setSessionRunning: (id: string, running: boolean) => void
   setSessions: (sessions: Session[], currentId: string) => void
@@ -40,6 +41,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   deleteSession: async (id: string) => {
     await api.deleteSession(id)
+    await get().fetchSessions()
+  },
+
+  moveSession: async (id: string, projectId: string) => {
+    await api.moveSession(id, projectId)
     await get().fetchSessions()
   },
 
