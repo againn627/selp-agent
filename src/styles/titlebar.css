@@ -50,11 +50,6 @@
   transition: background var(--transition);
 }
 .model-selector__btn:hover { background: var(--bg-surface1); }
-.model-selector__btn-dot {
-  width: 6px; height: 6px;
-  border-radius: 50%;
-  background: var(--green);
-}
 .model-selector__btn-arrow {
   font-size: 10px;
   color: var(--text-dim);

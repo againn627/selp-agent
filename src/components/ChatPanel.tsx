@@ -79,6 +79,8 @@ export default function ChatPanel() {
   const loadingOlderMessages = useChatStore((state) => state.loadingOlderMessages)
   const hasMoreMessages = useChatStore((state) => state.hasMoreMessages)
   const loadOlderMessages = useChatStore((state) => state.loadOlderMessages)
+  const loadUntilMessage = useChatStore((state) => state.loadUntilMessage)
+  const turnSummaries = useChatStore((state) => state.turnSummaries)
   const startEditing = useChatStore((state) => state.startEditing)
   const messageSessionId = useChatStore((state) => state.messageSessionId)
   const currentSessionId = useSessionStore((state) => state.currentSessionId)
@@ -164,9 +166,6 @@ export default function ChatPanel() {
   }
 
   const currentSession = sessions.find((session) => session.id === currentSessionId)
-  const getTurnLabel = (turn: ChatTurn, index: number) => (
-    `第 ${index + 1} 轮${turn.user?.content ? `：${turn.user.content.slice(0, 60)}` : ''}`
-  )
 
   const showTurnTooltip = (event: React.MouseEvent<HTMLButtonElement>, label: string) => {
     const shell = event.currentTarget.closest('.chat-scroll-shell')
@@ -180,11 +179,15 @@ export default function ChatPanel() {
     })
   }
 
-  const jumpToTurn = (turn: ChatTurn) => {
-    const node = turnRefs.current.get(turn.id)
+  const jumpToTurn = async (turnId: number) => {
+    if (currentSessionId && !turnRefs.current.has(turnId)) {
+      await loadUntilMessage(currentSessionId, turnId)
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    }
+    const node = turnRefs.current.get(turnId)
     if (!node) return
     node.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    setActiveTurnId(turn.id)
+    setActiveTurnId(turnId)
   }
 
   return (
@@ -197,18 +200,18 @@ export default function ChatPanel() {
       </div>
 
       <div className="chat-scroll-shell">
-        {turns.length > 1 && (
+        {turnSummaries.length > 1 && (
           <nav className="chat-turn-nav" aria-label="会话轮次导航">
-            {turns.map((turn, index) => (
+            {turnSummaries.map((summary, index) => (
               <button
-                key={turn.id}
-                className={`chat-turn-nav__item ${activeTurnId === turn.id ? 'chat-turn-nav__item--active' : ''}`}
-                onClick={() => jumpToTurn(turn)}
-                onMouseEnter={(event) => showTurnTooltip(event, getTurnLabel(turn, index))}
-                onFocus={(event) => showTurnTooltip(event, getTurnLabel(turn, index))}
+                key={summary.id}
+                className={`chat-turn-nav__item ${activeTurnId === summary.id ? 'chat-turn-nav__item--active' : ''}`}
+                onClick={() => void jumpToTurn(summary.id)}
+                onMouseEnter={(event) => showTurnTooltip(event, `第 ${index + 1} 轮${summary.content ? `：${summary.content.slice(0, 60)}` : ''}`)}
+                onFocus={(event) => showTurnTooltip(event, `第 ${index + 1} 轮${summary.content ? `：${summary.content.slice(0, 60)}` : ''}`)}
                 onMouseLeave={() => setHoveredTurn(null)}
                 onBlur={() => setHoveredTurn(null)}
-                aria-label={getTurnLabel(turn, index)}
+                aria-label={`第 ${index + 1} 轮${summary.content ? `：${summary.content.slice(0, 60)}` : ''}`}
               >
                 <span aria-hidden="true" />
               </button>

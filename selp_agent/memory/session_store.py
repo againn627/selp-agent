@@ -118,6 +118,26 @@ class SessionStore:
         )
         return int(row["message_count"]) if row else 0
 
+    def get_user_turns(self, session_id: str) -> list[dict[str, Any]]:
+        """Return a lightweight index of every user turn for navigation."""
+        rows = self.db.fetchall(
+            """
+            SELECT id, content, created_at
+            FROM messages
+            WHERE session_id = ? AND role = 'user' AND kind = 'user'
+            ORDER BY id ASC
+            """,
+            (session_id,),
+        )
+        return [
+            {
+                "id": row["id"],
+                "content": str(row["content"] or "")[:200],
+                "created_at": row["created_at"],
+            }
+            for row in rows
+        ]
+
     def get_session(self, session_id: str) -> dict[str, Any] | None:
         row = self.db.fetchone(
             """

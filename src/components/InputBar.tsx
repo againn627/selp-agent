@@ -260,7 +260,6 @@ export default function InputBar() {
 
           <div className="input-bar__actions">
             <button className="input-bar__model-btn" onClick={() => { setAttachmentMenuOpen(false); toggleModelSelector() }} disabled={loading}>
-              <span className="model-selector__btn-dot" />
               {contextLabel && (
                 <span
                   className="input-bar__context"

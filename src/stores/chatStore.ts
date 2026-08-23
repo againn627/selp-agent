@@ -5,6 +5,7 @@ import { useSessionStore } from '@/stores/sessionStore'
 
 interface SessionChat {
   bubbles: ChatBubble[]
+  turnSummaries: api.TurnSummary[]
   contextTokens: number | null
   contextLimit: number
   contextEstimated: boolean
@@ -29,7 +30,7 @@ const nextId = () => ++bubbleId
 
 function emptyChat(): SessionChat {
   return {
-    bubbles: [], contextTokens: null, contextLimit: 200000, contextEstimated: true, loading: false, loadingOlderMessages: false,
+    bubbles: [], turnSummaries: [], contextTokens: null, contextLimit: 200000, contextEstimated: true, loading: false, loadingOlderMessages: false,
     hasMoreMessages: false, oldestMessageId: null, statusText: '就绪',
     thinkingId: null, assistantId: null, toolIds: new Map(),
     subAgentId: null, subThinkingId: null, subAssistantId: null, subToolIds: new Map(),
@@ -97,6 +98,7 @@ function mergeHistory(older: ChatBubble[], current: ChatBubble[]): ChatBubble[] 
 
 interface ChatState {
   bubbles: ChatBubble[]
+  turnSummaries: api.TurnSummary[]
   contextTokens: number | null
   contextLimit: number
   contextEstimated: boolean
@@ -110,6 +112,7 @@ interface ChatState {
   loadMessages: (sessionId: string) => Promise<void>
   refreshContextTokens: (sessionId: string) => Promise<void>
   loadOlderMessages: (sessionId: string) => Promise<boolean>
+  loadUntilMessage: (sessionId: string, messageId: number) => Promise<void>
   sendMessage: (sessionId: string, text: string) => Promise<void>
   stopMessage: (sessionId: string) => Promise<void>
   startEditing: (sessionId: string, messageId: number, content: string) => void
@@ -123,6 +126,7 @@ interface ChatState {
 function view(chat: SessionChat, sessionId: string) {
   return {
     bubbles: [...chat.bubbles],
+    turnSummaries: [...chat.turnSummaries],
     contextTokens: chat.contextTokens,
     contextLimit: chat.contextLimit,
     contextEstimated: chat.contextEstimated,
@@ -157,8 +161,12 @@ export const useChatStore = create<ChatState>((set, get) => {
         set(view(cached, sessionId))
         return
       }
-      const { messages, has_more } = await api.loadMessages(sessionId)
+      const [{ messages, has_more }, { turns }] = await Promise.all([
+        api.loadMessages(sessionId),
+        api.loadTurns(sessionId),
+      ])
       cached.bubbles = messagesToBubbles(messages)
+      cached.turnSummaries = turns
       cached.hasMoreMessages = has_more
       cached.oldestMessageId = messages[0]?.id ?? null
       cached.loadingOlderMessages = false
@@ -194,6 +202,14 @@ export const useChatStore = create<ChatState>((set, get) => {
       } finally {
         chat.loadingOlderMessages = false
         sync(sessionId)
+      }
+    },
+
+    loadUntilMessage: async (sessionId, messageId) => {
+      const chat = chatFor(sessionId)
+      while (!chat.bubbles.some((bubble) => bubble.message_id === messageId) && chat.hasMoreMessages) {
+        const loaded = await get().loadOlderMessages(sessionId)
+        if (!loaded) break
       }
     },
 
@@ -355,6 +371,13 @@ export const useChatStore = create<ChatState>((set, get) => {
       switch (event.type) {
         case 'user_message':
           chat.bubbles.push({ id: nextId(), role: 'user', content: event.text || '', message_id: event.message_id, created_at: Date.now() / 1000 })
+          if (event.message_id) {
+            chat.turnSummaries = [...chat.turnSummaries, {
+              id: event.message_id,
+              content: event.text || '',
+              created_at: Date.now() / 1000,
+            }]
+          }
           break
         case 'thinking_start':
           chat.thinkingId = nextId()

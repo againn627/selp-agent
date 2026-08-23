@@ -77,6 +77,12 @@ def _enrich_sub_agent(messages: list[dict], sub_memory: SubMemory) -> None:
         item["sub_agent_messages"] = children
 
 
+@router.get("/api/sessions/{session_id}/turns")
+def get_turns(session_id: str) -> dict:
+    b = get_backend()
+    return {"session_id": session_id, "turns": b.store.sessions.get_user_turns(session_id)}
+
+
 @router.get("/api/sessions/{session_id}/messages")
 def get_messages(
     session_id: str,

@@ -80,6 +80,16 @@ export interface MessagePage {
   has_more: boolean
 }
 
+export interface TurnSummary {
+  id: number
+  content: string
+  created_at?: number
+}
+
+export function loadTurns(sessionId: string): Promise<{ session_id: string; turns: TurnSummary[] }> {
+  return get(`/api/sessions/${sessionId}/turns`)
+}
+
 export function loadMessages(sessionId: string, beforeId?: number): Promise<MessagePage> {
   const query = beforeId === undefined ? '' : `?before_id=${encodeURIComponent(beforeId)}`
   return get(`/api/sessions/${sessionId}/messages${query}`)
