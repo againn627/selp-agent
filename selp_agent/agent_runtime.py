@@ -40,6 +40,7 @@ class RunContext:
     llm: Any
     model_id: str
     runner: Any | None = None
+    cancel_requested: bool = False
     started_at: float = field(default_factory=time.time)
 
 
@@ -76,7 +77,11 @@ class RunManager:
         return run
 
     def attach(self, run: RunContext, runner: Any) -> None:
-        run.runner = runner
+        with self._lock:
+            run.runner = runner
+            cancel_requested = run.cancel_requested
+        if cancel_requested:
+            runner.cancel(timeout=0.1)
 
     def finish(self, run_id: str, status: str, error: str = "") -> None:
         with self._lock:
@@ -92,8 +97,14 @@ class RunManager:
         with self._lock:
             run_id = self._by_session.get(session_id)
             run = self._runs.get(run_id or "")
-        if not run or not run.runner or not run.runner.is_alive():
+        if not run:
             return False
+        if not run.runner:
+            with self._lock:
+                run.cancel_requested = True
+            return False
+        if not run.runner.is_alive():
+            return True
         run.runner.cancel(timeout=timeout)
         return not run.runner.is_alive()
 

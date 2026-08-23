@@ -14,8 +14,9 @@ from ..logging_utils import get_logger
 class SubMemory:
     """使用 sub_sessions/sub_messages，避免子 Agent 污染主会话列表。"""
 
-    def __init__(self, store):
+    def __init__(self, store, project_context=None):
         self.store = store
+        self.project_context = project_context
         self.logger = get_logger("selp_agent.memory.sub_manager")
         self.on_compact_start = None
         self.on_compact_end = None

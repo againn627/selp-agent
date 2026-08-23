@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, MessagesSquare } from 'lucide-react'
+import { ArrowDown, LoaderCircle, MessagesSquare } from 'lucide-react'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import type { ChatBubble as ChatBubbleType } from '@/types'
@@ -75,6 +75,7 @@ function ProcessGroup({ items, active, answerComplete }: { items: ChatBubbleType
 export default function ChatPanel() {
   const bubbles = useChatStore((state) => state.bubbles)
   const loading = useChatStore((state) => state.loading)
+  const statusText = useChatStore((state) => state.statusText)
   const loadingOlderMessages = useChatStore((state) => state.loadingOlderMessages)
   const hasMoreMessages = useChatStore((state) => state.hasMoreMessages)
   const loadOlderMessages = useChatStore((state) => state.loadOlderMessages)
@@ -279,6 +280,12 @@ export default function ChatPanel() {
         )}
       </div>
 
+      {statusText === '上下文压缩中' && (
+        <div className="chat-compression-status" role="status" aria-live="polite">
+          <LoaderCircle className="chat-compression-status__spinner" size={15} strokeWidth={2} />
+          <span>上下文压缩中</span>
+        </div>
+      )}
       <InputBar />
     </div>
   )

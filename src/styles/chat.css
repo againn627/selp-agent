@@ -168,6 +168,29 @@
   font-size: var(--font-sm);
 }
 
+.chat-compression-status {
+  width: min(880px, calc(100% - clamp(24px, 5vw, 72px) - clamp(24px, 5vw, 72px)));
+  min-height: 30px;
+  margin: 0 auto 2px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border-left: 2px solid var(--blue);
+  color: var(--text-sub);
+  font-size: var(--font-xs);
+}
+
+.chat-compression-status__spinner {
+  flex-shrink: 0;
+  color: var(--blue);
+  animation: chat-compression-spin 0.9s linear infinite;
+}
+
+@keyframes chat-compression-spin {
+  to { transform: rotate(360deg); }
+}
+
 .chat-turn {
   display: flex;
   flex-direction: column;
@@ -748,6 +771,7 @@ code.process-item__preview { font-family: var(--font-mono); }
 
 @media (max-width: 760px) {
   .chat-panel { padding: 18px 16px 8px; }
+  .chat-compression-status { width: calc(100% - 32px); }
   .chat-turn-nav { display: none; }
   .chat-turn-tooltip { display: none; }
   .chat-scroll-bottom { right: 18px; bottom: 14px; }

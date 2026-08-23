@@ -238,15 +238,34 @@ export const useChatStore = create<ChatState>((set, get) => {
     },
 
     stopMessage: async (sessionId) => {
-      try { await api.cancelMessage(sessionId) } catch { /* best effort */ }
+      let cancelStatus = 'stopping'
+      try { cancelStatus = (await api.cancelMessage(sessionId)).status } catch { /* best effort */ }
       controllers.get(sessionId)?.abort()
       controllers.delete(sessionId)
       const chat = chatFor(sessionId)
-      chat.loading = false
-      chat.statusText = '已停止'
-      chat.bubbles = chat.bubbles.map(stopBubble)
-      useSessionStore.getState().setSessionRunning(sessionId, false)
+      const finishStop = () => {
+        chat.loading = false
+        chat.statusText = '已停止'
+        chat.bubbles = chat.bubbles.map(stopBubble)
+        useSessionStore.getState().setSessionRunning(sessionId, false)
+        sync(sessionId)
+      }
+      if (cancelStatus === 'cancelled' || cancelStatus === 'nothing') {
+        finishStop()
+        return
+      }
+      chat.statusText = '停止中...'
       sync(sessionId)
+      for (let attempt = 0; attempt < 120; attempt += 1) {
+        await new Promise((resolve) => window.setTimeout(resolve, 500))
+        try {
+          const { sessions } = await api.listSessions()
+          if (!sessions.some((session) => session.id === sessionId && session.running)) {
+            finishStop()
+            return
+          }
+        } catch { /* keep waiting for backend cleanup */ }
+      }
     },
 
     startEditing: (sessionId, messageId, content) => {

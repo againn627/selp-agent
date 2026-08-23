@@ -138,6 +138,20 @@ def _run_shell(
     context: dict[str, Any] | None = None,
 ) -> str:
     """Run a foreground command that is expected to exit."""
+    # Only guard high-confidence package-manager service scripts. Build/test/lint
+    # scripts remain valid foreground commands and are intentionally untouched.
+    long_running_script = re.search(
+        r"(?ix)(?:^|[;&|]\s*)"
+        r"(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?"
+        r"(?:dev|local|start|serve|watch|preview)\b",
+        command,
+    )
+    if long_running_script:
+        return (
+            "检测到常驻型包管理器启动命令，不能使用 run_shell。"
+            "请改用 manage_background_process(action=\"start\")，"
+            "启动后使用返回的 process_id 查询或停止。"
+        )
     tmp_path = None
     process: subprocess.Popen | None = None
     try:
@@ -444,9 +458,10 @@ def register_shell_tools(registry: ToolRegistry) -> None:
         description=(
             "执行预期会自行结束的前台 shell 命令，timeout 为超时秒数(默认30)。"
             "超时或用户停止任务时会终止完整进程树。服务器、代理、watch、"
-            "开发服务器和持续监听程序必须使用 manage_background_process。"
-            "\nPython、pip、Node.js、npm 和 npx 会自动使用所有 Skill 共用的运行环境；"
-            "首次使用对应运行时时会自动下载，无需手动指定解释器路径。"
+            "开发服务器、启动脚本和其他持续监听程序不要使用此工具，"
+            "必须使用 manage_background_process。"
+            "\nSelpAgent 自身工具可以直接使用内置共享运行时，无需手动指定解释器路径；"
+            "操作外部 Python/Node 项目时，应优先使用项目自己的绝对路径和依赖目录，避免污染共享环境。"
         ),
         parameters={
             "type": "object",
@@ -461,10 +476,11 @@ def register_shell_tools(registry: ToolRegistry) -> None:
     registry.register(ToolDef(
         name="manage_background_process",
         description=(
-            "管理不会自行结束的常驻命令。action=start 时提供 command，启动后立即返回 process_id；"
+            "常驻命令和开发服务的唯一推荐入口。管理不会自行结束的常驻命令。"
+            "action=start 时提供 command，启动后立即返回 process_id；"
             "action=status 或 stop 时提供 process_id。适用于服务器、代理、watch、开发服务器和持续监听程序。"
-            "命令中的 Python、pip、Node.js、npm 和 npx 会自动使用所有 Skill 共用的运行环境；"
-            "不要手动指定共享运行时路径。"
+            "SelpAgent 自身工具可以直接使用内置共享运行时，无需手动指定解释器路径；"
+            "操作外部 Python/Node 项目时，应优先使用项目自己的绝对路径和依赖目录，避免污染共享环境。"
         ),
         parameters={
             "type": "object",

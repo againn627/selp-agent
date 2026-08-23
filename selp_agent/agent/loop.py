@@ -76,6 +76,7 @@ def run_agent_sync(
     max_turns: int | None = None,
     callbacks: dict[str, Callable] | None = None,
     cancelled: dict[str, bool] | None = None,
+    is_sub_agent: bool = False,
 ) -> str:
     """同步执行 ReAct 循环（在当前线程跑，用于 threading.Thread 包装或测试）。
 
@@ -112,8 +113,20 @@ def run_agent_sync(
                 return final_text
             logger.info("Agent 开始新一轮执行: turn=%s", turn)
             try:
+                # 工具调用批次全部完成后、下一次模型请求前再检查压缩。
+                # 这样不会打断流式思考，也能确保所有 tool_result 都已进入上下文。
+                if turn > 1 and not is_sub_agent:
+                    check_and_compact = getattr(memory, "check_and_compact_sync", None)
+                    if callable(check_and_compact) and check_and_compact(session_id, llm):
+                        messages = memory.build_prompt_messages(
+                            session_id=session_id,
+                            system_prompt=system_prompt,
+                            user_input="",
+                            llm=llm,
+                        )
                 turn_final = _execute_turn(
-                    llm, tools, memory, session_id, messages, cb, cancelled, logger
+                    llm, tools, memory, session_id, messages, cb, cancelled, logger,
+                    is_sub_agent,
                 )
                 if turn_final is not None:
                     final_text = turn_final
@@ -145,6 +158,7 @@ def _execute_turn(
     cb: dict[str, Callable],
     cancelled: dict[str, bool],
     logger,
+    is_sub_agent: bool = False,
 ) -> str | None:
     """执行单轮。返回 None = 继续下一轮，返回 str = 最终文本结束。"""
     thinking_started = False
@@ -322,6 +336,7 @@ def _execute_turn(
                                 "session_id": session_id,
                                 "cancelled": cancelled,
                                 "plan_store": memory.store.plans,
+                                "is_sub_agent": is_sub_agent,
                             }
                             project = getattr(memory, "project_context", None)
                             if project is not None:

@@ -38,7 +38,10 @@ def run_explore_agent(
     cancelled: 共享的取消标志。
     """
     sub_tools = tools.subset(ALLOWED_TOOLS)
-    sub_memory = SubMemory(memory.store)
+    sub_memory = SubMemory(
+        memory.store,
+        project_context=getattr(memory, "project_context", None),
+    )
     sub_session_id = sub_memory.create_session(
         parent_session_id=session_id,
         agent_type="explore",
@@ -81,6 +84,7 @@ def run_explore_agent(
             max_turns=None,
             callbacks=make_callbacks(),
             cancelled=cancelled,
+            is_sub_agent=True,
         )
     except Exception as e:
         logger.exception("探索 Agent 执行异常")

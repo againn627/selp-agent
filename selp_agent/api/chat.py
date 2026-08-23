@@ -180,8 +180,10 @@ async def send_message(session_id: str, req: SendMessageReq) -> StreamingRespons
 @router.post("/api/sessions/{session_id}/cancel")
 def cancel_session(session_id: str) -> dict[str, Any]:
     try:
-        cancelled = get_backend().run_manager.cancel_session(session_id)
+        manager = get_backend().run_manager
+        cancelled = manager.cancel_session(session_id)
+        stopping = manager.is_running(session_id)
     except Exception:
         get_backend().logger.exception("取消 Agent 失败")
         return {"status": "error"}
-    return {"status": "cancelled" if cancelled else "nothing"}
+    return {"status": "cancelled" if cancelled else ("stopping" if stopping else "nothing")}

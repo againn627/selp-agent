@@ -354,6 +354,9 @@ class MemoryManager:
 
     @staticmethod
     def _estimate_message_tokens(msg: dict[str, Any]) -> int:
+        # thinking 不会注入后续模型上下文，也不应触发历史压缩。
+        if msg.get("kind") == "thinking":
+            return 0
         content = msg.get("content", "") or ""
         return max(1, len(_tiktoken_enc.encode(content)))
 

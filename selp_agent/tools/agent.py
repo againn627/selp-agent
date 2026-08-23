@@ -12,6 +12,8 @@ def register_agent_tools(registry: ToolRegistry) -> None:
     """注册 call_agent 工具。"""
 
     def _call_agent(context: dict[str, Any], agent_type: str, task: str) -> str:
+        if context.get("is_sub_agent"):
+            return "错误：子 Agent 不能继续调用子 Agent"
         if agent_type != "explore":
             return f"不支持的 agent 类型: {agent_type}，目前仅支持 explore"
         if not task:

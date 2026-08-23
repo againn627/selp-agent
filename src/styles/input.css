@@ -51,26 +51,6 @@
   overflow-y: auto;
 }
 
-.input-bar__compacting {
-  min-height: 24px;
-  margin: -2px 0 7px;
-  padding-left: 7px;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  border-left: 2px solid var(--blue);
-  color: var(--text-sub);
-  font-size: var(--font-xs);
-}
-.input-bar__compacting-spinner {
-  flex-shrink: 0;
-  color: var(--blue);
-  animation: input-bar-compacting-spin 0.9s linear infinite;
-}
-@keyframes input-bar-compacting-spin {
-  to { transform: rotate(360deg); }
-}
-
 .input-attachment {
   min-width: 0;
   max-width: min(100%, 360px);

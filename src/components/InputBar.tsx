@@ -1,5 +1,5 @@
 import { useRef, useCallback, useEffect, useState } from 'react'
-import { FileText, FolderOpen, LoaderCircle, Plus, X } from 'lucide-react'
+import { FileText, FolderOpen, Plus, X } from 'lucide-react'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useAppStore } from '@/stores/appStore'
@@ -164,12 +164,6 @@ export default function InputBar() {
                 </button>
               </div>
             ))}
-          </div>
-        )}
-        {compacting && (
-          <div className="input-bar__compacting" role="status" aria-live="polite">
-            <LoaderCircle className="input-bar__compacting-spinner" size={15} strokeWidth={2} />
-            <span>上下文压缩中</span>
           </div>
         )}
         <textarea
