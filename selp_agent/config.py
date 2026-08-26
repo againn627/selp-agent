@@ -18,6 +18,13 @@ PROJECTS_DIR = USER_DATA_DIR / "projects"
 COMMON_PROJECT_DIR = PROJECTS_DIR / "common"
 DATABASE_PATH = USER_DATA_DIR / "data" / "selp-agent.db"
 
+# 压缩配置的可调范围。保留目标始终留出一小段空间用于摘要和固定提示词。
+COMPACT_THRESHOLD_MIN = 50_000
+COMPACT_THRESHOLD_MAX = 200_000
+KEEP_TOKENS_MIN = 20_000
+KEEP_TOKENS_MAX = 120_000
+COMPACTION_HEADROOM = 10_000
+
 DEFAULT_CONFIG: dict[str, Any] = {
     "llm": {
         "active_model_id": "",
@@ -26,6 +33,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "agent": {},
     "memory": {
         "db_path": str(DATABASE_PATH),
+        "compact_threshold": 150_000,
+        "keep_tokens": 70_000,
     },
 }
 
@@ -42,11 +51,30 @@ def get_project_dir(hash_id: str) -> Path:
 
 
 # 压缩与上下文配置
-COMPACT_THRESHOLD = 200000
+COMPACT_THRESHOLD = 150000
 """超过此 token 数触发历史压缩。"""
 
-KEEP_TOKENS = 100000
+KEEP_TOKENS = 70000
 """压缩时保留的最近 token 数。"""
+
+
+def get_compaction_settings(memory_config: dict[str, Any] | None = None) -> tuple[int, int]:
+    """读取并约束压缩配置，返回 (threshold, keep_tokens)。"""
+    config = memory_config or {}
+    try:
+        threshold = int(config.get("compact_threshold", COMPACT_THRESHOLD))
+    except (TypeError, ValueError):
+        threshold = COMPACT_THRESHOLD
+    threshold = max(COMPACT_THRESHOLD_MIN, min(COMPACT_THRESHOLD_MAX, threshold))
+
+    try:
+        keep_tokens = int(config.get("keep_tokens", KEEP_TOKENS))
+    except (TypeError, ValueError):
+        keep_tokens = KEEP_TOKENS
+    max_keep_tokens = min(KEEP_TOKENS_MAX, threshold - COMPACTION_HEADROOM)
+    max_keep_tokens = max(KEEP_TOKENS_MIN, max_keep_tokens)
+    keep_tokens = max(KEEP_TOKENS_MIN, min(max_keep_tokens, keep_tokens))
+    return threshold, keep_tokens
 
 
 def get_work_dir(project: Any | None = None) -> Path:

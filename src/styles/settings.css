@@ -219,6 +219,71 @@
   text-align: center;
 }
 
+/* ─── 通用配置 ─── */
+.general-settings__controls {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 14px 0 6px;
+}
+
+.general-setting {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  color: var(--text-sub);
+  font-size: var(--font-sm);
+}
+
+.general-setting__heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.general-setting__heading output {
+  color: var(--blue);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.general-setting__range {
+  width: 100%;
+  accent-color: var(--blue);
+  cursor: pointer;
+}
+
+.general-setting__range:disabled { cursor: not-allowed; }
+
+.general-setting__range-labels {
+  display: flex;
+  justify-content: space-between;
+  color: var(--text-dim);
+  font-size: var(--font-xs);
+}
+
+.general-setting__hint {
+  margin-top: 12px;
+  color: var(--text-dim);
+  font-size: var(--font-xs);
+  line-height: 1.55;
+}
+
+.general-settings__footer {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 18px;
+}
+
+.general-message {
+  margin: 8px 0;
+  font-size: var(--font-xs);
+}
+
+.general-message--error { color: var(--red); }
+.general-message--success { color: var(--green); }
+
 .section-header--skills { gap: 12px; }
 
 .skill-search {

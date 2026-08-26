@@ -9,7 +9,6 @@ from pydantic import BaseModel
 
 from .._backend_ref import get_backend
 from ..agent.plan import build_plan_context
-from ..config import COMPACT_THRESHOLD
 from ..llm.vision import ATTACHMENT_MARKER
 
 
@@ -93,7 +92,7 @@ def get_context_tokens(session_id: str) -> dict[str, Any]:
             )
             return {
                 "tokens": stored_tokens,
-                "context_limit": COMPACT_THRESHOLD,
+                "context_limit": memory.compact_threshold,
                 "estimated": bool(session.get("context_tokens_estimated", True)),
             }
         system_prompt = backend.build_system_prompt_for_project(project, memory)
@@ -109,7 +108,7 @@ def get_context_tokens(session_id: str) -> dict[str, Any]:
         tokens,
     )
     backend.store.sessions.update_context_tokens(session_id, tokens, estimated=True)
-    return {"tokens": tokens, "context_limit": COMPACT_THRESHOLD, "estimated": True}
+    return {"tokens": tokens, "context_limit": memory.compact_threshold, "estimated": True}
 
 
 @router.post("/api/sessions")

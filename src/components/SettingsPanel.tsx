@@ -1,6 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useUIStore, type SettingsTab } from '@/stores/uiStore'
 import { useAppStore } from '@/stores/appStore'
+import { useChatStore } from '@/stores/chatStore'
+import { useSessionStore } from '@/stores/sessionStore'
 import * as api from '@/services/api'
 import type { MemoryOverview, MemoryScope, ProjectConfig, RuntimeComponentId, RuntimeComponentStatus, RuntimeStatus, Skill } from '@/types'
 import { LoaderCircle } from 'lucide-react'
@@ -10,8 +12,15 @@ const TABS: { key: SettingsTab; label: string }[] = [
   { key: 'projects', label: '项目' },
   { key: 'memory', label: '记忆' },
   { key: 'skills', label: '技能' },
+  { key: 'general', label: '通用' },
   { key: 'runtime', label: '运行环境' },
 ]
+
+const COMPACT_THRESHOLD_MIN = 50_000
+const COMPACT_THRESHOLD_MAX = 200_000
+const KEEP_TOKENS_MIN = 20_000
+const KEEP_TOKENS_MAX = 120_000
+const COMPACTION_HEADROOM = 10_000
 
 const RUNTIME_PHASE_LABELS: Record<NonNullable<RuntimeComponentStatus['phase']>, string> = {
   waiting: '等待安装',
@@ -24,7 +33,9 @@ const RUNTIME_PHASE_LABELS: Record<NonNullable<RuntimeComponentStatus['phase']>,
 
 export default function SettingsPanel() {
   const { settingsOpen, settingsTab, closeSettings, setSettingsTab, openModelDialog, openProjectDialog, showConfirm } = useUIStore()
-  const { models, activeModelId, projects, currentProjectHashId, skills, fetchModels, fetchProjects, fetchSkills, switchModel, setProjectEnabled } = useAppStore()
+  const { models, activeModelId, projects, currentProjectHashId, skills, config, fetchModels, fetchProjects, fetchSkills, fetchConfig, saveAppConfig, switchModel, setProjectEnabled } = useAppStore()
+  const currentSessionId = useSessionStore((state) => state.currentSessionId)
+  const refreshContextTokens = useChatStore((state) => state.refreshContextTokens)
   const [selectedSkill, setSelectedSkill] = useState<Skill | null>(null)
   const [skillQuery, setSkillQuery] = useState('')
   const [memoryOverview, setMemoryOverview] = useState<MemoryOverview | null>(null)
@@ -38,12 +49,35 @@ export default function SettingsPanel() {
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatus | null>(null)
   const [runtimeError, setRuntimeError] = useState('')
   const [runtimeAction, setRuntimeAction] = useState<RuntimeComponentId | null>(null)
+  const [compactThreshold, setCompactThreshold] = useState(150_000)
+  const [keepTokens, setKeepTokens] = useState(70_000)
+  const [generalLoading, setGeneralLoading] = useState(false)
+  const [generalSaving, setGeneralSaving] = useState(false)
+  const [generalError, setGeneralError] = useState('')
+  const [generalNotice, setGeneralNotice] = useState('')
 
   useEffect(() => {
     if (settingsOpen && settingsTab === 'skills') {
       void fetchSkills()
     }
   }, [settingsOpen, settingsTab, fetchSkills])
+
+  useEffect(() => {
+    if (settingsOpen && settingsTab === 'general') {
+      setGeneralLoading(true)
+      void fetchConfig()
+        .catch(() => setGeneralError('无法获取通用配置'))
+        .finally(() => setGeneralLoading(false))
+    }
+  }, [settingsOpen, settingsTab, fetchConfig])
+
+  useEffect(() => {
+    if (!config || settingsTab !== 'general') return
+    const threshold = Number(config.memory?.compact_threshold)
+    const keep = Number(config.memory?.keep_tokens)
+    if (Number.isFinite(threshold)) setCompactThreshold(threshold)
+    if (Number.isFinite(keep)) setKeepTokens(keep)
+  }, [config, settingsTab])
 
   useEffect(() => {
     if (!settingsOpen) {
@@ -171,6 +205,34 @@ export default function SettingsPanel() {
       setMemoryError(error instanceof Error ? error.message : '无法保存记忆')
     } finally {
       setMemorySaving(null)
+    }
+  }
+
+  const handleCompactThresholdChange = (value: number) => {
+    setCompactThreshold(value)
+    setKeepTokens((current) => Math.min(current, Math.min(KEEP_TOKENS_MAX, value - COMPACTION_HEADROOM)))
+  }
+
+  const handleSaveGeneral = async () => {
+    const maxKeepTokens = Math.min(KEEP_TOKENS_MAX, compactThreshold - COMPACTION_HEADROOM)
+    const normalizedKeepTokens = Math.max(KEEP_TOKENS_MIN, Math.min(maxKeepTokens, keepTokens))
+    setKeepTokens(normalizedKeepTokens)
+    setGeneralSaving(true)
+    setGeneralError('')
+    setGeneralNotice('')
+    try {
+      await saveAppConfig({
+        memory: {
+          compact_threshold: compactThreshold,
+          keep_tokens: normalizedKeepTokens,
+        },
+      })
+      if (currentSessionId) await refreshContextTokens(currentSessionId)
+      setGeneralNotice('通用配置已保存')
+    } catch (error) {
+      setGeneralError(error instanceof Error ? error.message : '无法保存通用配置')
+    } finally {
+      setGeneralSaving(false)
     }
   }
 
@@ -349,6 +411,20 @@ export default function SettingsPanel() {
             </div>
           )}
 
+          {settingsTab === 'general' && (
+            <GeneralSettings
+              compactThreshold={compactThreshold}
+              keepTokens={keepTokens}
+              loading={generalLoading}
+              saving={generalSaving}
+              error={generalError}
+              notice={generalNotice}
+              onCompactThresholdChange={handleCompactThresholdChange}
+              onKeepTokensChange={setKeepTokens}
+              onSave={() => { void handleSaveGeneral() }}
+            />
+          )}
+
           {settingsTab === 'runtime' && (
             <RuntimeSettings
               status={runtimeStatus}
@@ -498,6 +574,74 @@ function RuntimeSettings({ status, error, action, onInstall }: {
       {status && <div className="runtime-root" title={status.root}>安装目录：{status.root}</div>}
     </div>
   )
+}
+
+function GeneralSettings({ compactThreshold, keepTokens, loading, saving, error, notice, onCompactThresholdChange, onKeepTokensChange, onSave }: {
+  compactThreshold: number
+  keepTokens: number
+  loading: boolean
+  saving: boolean
+  error: string
+  notice: string
+  onCompactThresholdChange: (value: number) => void
+  onKeepTokensChange: (value: number) => void
+  onSave: () => void
+}) {
+  const maxKeepTokens = Math.min(KEEP_TOKENS_MAX, compactThreshold - COMPACTION_HEADROOM)
+  const disabled = loading || saving
+  return (
+    <div className="settings-section general-settings">
+      <div className="section-header">
+        <SectionHeading title="通用" count={2} />
+      </div>
+      {error && <div className="general-message general-message--error">{error}</div>}
+      {notice && <div className="general-message general-message--success">{notice}</div>}
+      <div className="general-settings__controls">
+        <label className="general-setting">
+          <span className="general-setting__heading">
+            <span>上下文压缩阈值</span>
+            <output>{formatTokenCount(compactThreshold)}</output>
+          </span>
+          <input
+            className="general-setting__range"
+            type="range"
+            min={COMPACT_THRESHOLD_MIN}
+            max={COMPACT_THRESHOLD_MAX}
+            step={10_000}
+            value={compactThreshold}
+            onChange={(event) => onCompactThresholdChange(Number(event.target.value))}
+            disabled={disabled}
+          />
+          <span className="general-setting__range-labels"><span>50k</span><span>200k</span></span>
+        </label>
+        <label className="general-setting">
+          <span className="general-setting__heading">
+            <span>压缩后保留对话</span>
+            <output>{formatTokenCount(keepTokens)}</output>
+          </span>
+          <input
+            className="general-setting__range"
+            type="range"
+            min={KEEP_TOKENS_MIN}
+            max={maxKeepTokens}
+            step={10_000}
+            value={Math.min(keepTokens, maxKeepTokens)}
+            onChange={(event) => onKeepTokensChange(Number(event.target.value))}
+            disabled={disabled}
+          />
+          <span className="general-setting__range-labels"><span>20k</span><span>{formatTokenCount(maxKeepTokens)}</span></span>
+        </label>
+      </div>
+      <div className="general-setting__hint">系统提示词、工具定义和记忆不会被压缩；滑块控制历史对话的压缩触发和保留目标。</div>
+      <div className="general-settings__footer">
+        <button className="btn btn--primary" onClick={onSave} disabled={disabled}>保存配置</button>
+      </div>
+    </div>
+  )
+}
+
+function formatTokenCount(tokens: number): string {
+  return tokens >= 1000 ? `${Math.round(tokens / 1000)}k` : String(tokens)
 }
 
 function getRuntimeStatusText(component: RuntimeComponentStatus): string {

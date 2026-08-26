@@ -13,7 +13,7 @@ import uvicorn
 
 from .agent.context import build_system_prompt
 from .agent_runtime import ProjectContext, RunContext, RunManager
-from .config import DATABASE_PATH, USER_DATA_DIR, _hash_path, get_active_model, load_config_dict
+from .config import DATABASE_PATH, USER_DATA_DIR, _hash_path, get_active_model, get_compaction_settings, load_config_dict
 from .llm.client import LLMClient
 from .logging_utils import get_logger, setup_logging
 from .memory import MemoryManager
@@ -84,10 +84,13 @@ class BackendApp:
 
     def memory_for_project(self, project: ProjectContext | str) -> MemoryManager:
         context = self.get_project_context(project) if isinstance(project, str) else project
+        compact_threshold, keep_tokens = get_compaction_settings(self.memory_config)
         return MemoryManager(
             store=self.store,
             project_id=context.project_id,
             project_context=context,
+            compact_threshold=compact_threshold,
+            keep_tokens=keep_tokens,
         )
 
     def build_tools(self, memory: MemoryManager) -> ToolRegistry:

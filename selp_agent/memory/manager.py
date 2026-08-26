@@ -46,11 +46,15 @@ class MemoryManager:
         store: MemoryStore | None = None,
         project_id: str = "default",
         project_context: Any | None = None,
+        compact_threshold: int = COMPACT_THRESHOLD,
+        keep_tokens: int = KEEP_TOKENS,
     ):
         self._owns_store = store is None
         self.store = store or MemoryStore(db_path=db_path)
         self.project_id = project_id
         self.project_context = project_context
+        self.compact_threshold = compact_threshold
+        self.keep_tokens = keep_tokens
         self.file_store = MemoryFileStore(project_id=project_id, max_chars=2000)
         self.skill_store = SkillFileStore()
         self.logger = get_logger("selp_agent.memory.manager")
@@ -191,7 +195,7 @@ class MemoryManager:
         llm: Any,
     ) -> bool:
         """同步压缩历史，完成后才允许当前请求继续。"""
-        keep_target = KEEP_TOKENS
+        keep_target = self.keep_tokens
         kept_tokens = 0
         split_idx = 0
         for i in range(len(all_messages) - 1, -1, -1):
@@ -282,13 +286,13 @@ class MemoryManager:
             if system_prompt
             else sum(self._estimate_message_tokens(m) for m in recent_dialogue)
         )
-        if total_tokens > COMPACT_THRESHOLD:
+        if total_tokens > self.compact_threshold:
             compacted = self._compact_sync(session_id, recent_dialogue, llm)
             self.logger.info(
                 "触发同步压缩: session_id=%s total_tokens=%s threshold=%s compacted=%s",
                 session_id,
                 total_tokens,
-                COMPACT_THRESHOLD,
+                self.compact_threshold,
                 compacted,
             )
             return compacted

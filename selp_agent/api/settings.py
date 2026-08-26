@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from ..config import load_config_dict, save_config_dict
+from ..config import get_compaction_settings, load_config_dict, save_config_dict
 from ..config import DATABASE_PATH
 from .._backend_ref import get_backend
 
@@ -23,9 +23,15 @@ class SaveConfigReq(BaseModel):
 @router.get("/api/config")
 def get_config() -> dict[str, Any]:
     cfg = load_config_dict()
+    compact_threshold, keep_tokens = get_compaction_settings(cfg.get("memory"))
     return {
         "agent": cfg.get("agent", {}),
-        "memory": {**cfg.get("memory", {}), "db_path": str(DATABASE_PATH)},
+        "memory": {
+            **cfg.get("memory", {}),
+            "compact_threshold": compact_threshold,
+            "keep_tokens": keep_tokens,
+            "db_path": str(DATABASE_PATH),
+        },
     }
 
 
@@ -46,11 +52,20 @@ def save_config(req: SaveConfigReq) -> dict[str, Any]:
     if req.memory is not None:
         cfg.setdefault("memory", {})
         cfg["memory"].update(req.memory)
+        compact_threshold, keep_tokens = get_compaction_settings(cfg["memory"])
+        cfg["memory"]["compact_threshold"] = compact_threshold
+        cfg["memory"]["keep_tokens"] = keep_tokens
         cfg["memory"]["db_path"] = str(DATABASE_PATH)
         if b:
             b.memory_config = cfg["memory"]
     save_config_dict(cfg)
+    compact_threshold, keep_tokens = get_compaction_settings(cfg.get("memory"))
     return {"status": "ok", "config": {
         "agent": cfg.get("agent", {}),
-        "memory": {**cfg.get("memory", {}), "db_path": str(DATABASE_PATH)},
+        "memory": {
+            **cfg.get("memory", {}),
+            "compact_threshold": compact_threshold,
+            "keep_tokens": keep_tokens,
+            "db_path": str(DATABASE_PATH),
+        },
     }}

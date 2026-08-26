@@ -30,7 +30,7 @@ const nextId = () => ++bubbleId
 
 function emptyChat(): SessionChat {
   return {
-    bubbles: [], turnSummaries: [], contextTokens: null, contextLimit: 200000, contextEstimated: true, loading: false, loadingOlderMessages: false,
+    bubbles: [], turnSummaries: [], contextTokens: null, contextLimit: 150000, contextEstimated: true, loading: false, loadingOlderMessages: false,
     hasMoreMessages: false, oldestMessageId: null, statusText: '就绪',
     thinkingId: null, assistantId: null, toolIds: new Map(),
     subAgentId: null, subThinkingId: null, subAssistantId: null, subToolIds: new Map(),
@@ -179,7 +179,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         const { tokens, context_limit, estimated } = await api.getContextTokens(sessionId)
         const chat = chatFor(sessionId)
         chat.contextTokens = Number.isFinite(tokens) ? tokens : null
-        chat.contextLimit = Number.isFinite(context_limit) && context_limit > 0 ? context_limit : 200000
+        chat.contextLimit = Number.isFinite(context_limit) && context_limit > 0 ? context_limit : 150000
         chat.contextEstimated = estimated !== false
         sync(sessionId)
       } catch {

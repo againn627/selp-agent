@@ -101,7 +101,7 @@ def build_context(
     today = date.today()
     weekday_names = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
     weekday = weekday_names[today.weekday()]
-    system_sections.append(f"当前日期: {today.isoformat()} {weekday}")
+    system_sections.append(f"当前环境: Windows\n当前日期: {today.isoformat()} {weekday}")
 
     if global_memory.strip():
         system_sections.append(f"【全局记忆】\n{global_memory.strip()}")

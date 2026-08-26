@@ -121,7 +121,11 @@ export interface ProjectConfig {
 // ─── Config ───────────────────────────────────
 export interface AppConfig {
   agent: Record<string, unknown>
-  memory: { db_path?: string }
+  memory: {
+    db_path?: string
+    compact_threshold?: number
+    keep_tokens?: number
+  }
 }
 
 // ─── Memory ──────────────────────────────────
