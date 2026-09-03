@@ -84,6 +84,10 @@ class LLMClient:
             len(messages),
             len(tools or []),
         )
+        self.logger.info(
+            "发送给模型的原样上下文:\n%s",
+            json.dumps(messages, ensure_ascii=False, indent=2),
+        )
         kwargs = dict(
             model=self.model,
             messages=messages,
@@ -142,12 +146,15 @@ class LLMClient:
                         yield {"type": "text_delta", "text": delta.content}
 
                     # 思考增量
-                    think = getattr(delta, "reasoning_content", None) or getattr(
-                        delta, "thinking", None
-                    )
+                    reasoning_content = getattr(delta, "reasoning_content", None)
+                    think = reasoning_content or getattr(delta, "thinking", None)
                     if think:
                         emitted_event = True
-                        yield {"type": "thinking_delta", "text": think}
+                        yield {
+                            "type": "thinking_delta",
+                            "text": think,
+                            "reasoning_content": reasoning_content is not None,
+                        }
 
                     # 工具调用增量
                     if delta.tool_calls:
@@ -240,6 +247,10 @@ class LLMClient:
             self.model,
             len(messages),
             bool(response_format),
+        )
+        self.logger.info(
+            "发送给模型的原样上下文:\n%s",
+            json.dumps(messages, ensure_ascii=False, indent=2),
         )
         kwargs = {
             "model": self.model,

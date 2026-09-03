@@ -1,7 +1,7 @@
 import { app, BrowserWindow, ipcMain, dialog } from 'electron'
 import path from 'path'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs'
-import { spawn, ChildProcess } from 'child_process'
+import { execFileSync, spawn, ChildProcess } from 'child_process'
 import { randomUUID } from 'crypto'
 
 let mainWindow: BrowserWindow | null = null
@@ -90,8 +90,16 @@ async function startBackend(): Promise<void> {
     if (!isSamePath(existing.user_data_dir, expectedDir)) {
       throw new Error(`端口 ${BACKEND_PORT} 已被另一套 Selp Agent 后端占用，其用户数据目录为：${existing.user_data_dir || '未知'}`)
     }
-    console.log(`[electron] 复用已有后端: ${expectedDir}`)
-    return
+    if (isDev) {
+      console.log(`[electron] 发现旧后端，正在重启: ${expectedDir}`)
+      stopExistingBackendOnWindows()
+      for (let attempt = 0; attempt < 20 && await probeBackend(); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 100))
+      }
+    } else {
+      console.log(`[electron] 复用已有后端: ${expectedDir}`)
+      return
+    }
   }
 
   return new Promise((resolve, reject) => {
@@ -152,11 +160,34 @@ async function startBackend(): Promise<void> {
   })
 }
 
+function stopExistingBackendOnWindows(): void {
+  if (process.platform !== 'win32') return
+  try {
+    const output = execFileSync(
+      'powershell.exe',
+      ['-NoProfile', '-Command',
+        `$pids = Get-NetTCPConnection -LocalPort ${BACKEND_PORT} -State Listen -ErrorAction SilentlyContinue | ` +
+        'Select-Object -ExpandProperty OwningProcess -Unique; $pids -join " "'
+      ],
+      { encoding: 'utf8', windowsHide: true },
+    ).trim()
+    for (const pid of output.split(/\s+/).filter(Boolean)) {
+      spawn('taskkill.exe', ['/PID', pid, '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+    }
+  } catch {
+    // The subsequent health probe reports a useful startup error if cleanup fails.
+  }
+}
+
 function stopBackend(): void {
   if (backendProcess && !backendProcess.killed) {
     console.log('[electron] 正在停止后端服务...')
     backendStopRequested = true
-    backendProcess.kill('SIGTERM')
+    if (process.platform === 'win32' && backendProcess.pid) {
+      spawn('taskkill.exe', ['/PID', String(backendProcess.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+    } else {
+      backendProcess.kill('SIGTERM')
+    }
     backendProcess = null
   }
 }

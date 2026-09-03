@@ -26,6 +26,7 @@ release/
 .selp-agent-data/
 
 # Editors and operating-system files
+.env
 .idea/
 .vscode/
 .trae/

@@ -160,7 +160,8 @@ def build_context(
             messages.append({"role": "assistant", "content": item["content"]})
 
         elif kind == "thinking":
-            # thinking 对后续轮次无意义，跳过
+            # DeepSeek 的 reasoning_content 只在同一轮工具调用后的下一次请求中回传；
+            # 历史 thinking 不注入上下文，避免无谓增加 token 消耗。
             pass
 
         elif kind == "tool_call":
@@ -262,5 +263,4 @@ def build_context(
 
     if user_input:
         messages.append({"role": "user", "content": user_input})
-    logger.info("装载上下文完整内容:\n%s", json.dumps(messages, ensure_ascii=False, indent=2))
     return messages

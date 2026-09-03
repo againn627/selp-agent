@@ -122,12 +122,29 @@ def run_agent_sync(
                         llm,
                         system_prompt=system_prompt,
                     ):
+                        # 压缩后从数据库重建上下文时，历史 thinking 会被省略；
+                        # 但本轮刚完成的 tool_call 仍需要临时回传 reasoning_content。
+                        current_reasoning = next(
+                            (
+                                message.get("reasoning_content")
+                                for message in reversed(messages)
+                                if message.get("role") == "assistant"
+                                and message.get("tool_calls")
+                                and message.get("reasoning_content")
+                            ),
+                            None,
+                        )
                         messages = memory.build_prompt_messages(
                             session_id=session_id,
                             system_prompt=system_prompt,
                             user_input="",
                             llm=llm,
                         )
+                        if current_reasoning:
+                            for message in reversed(messages):
+                                if message.get("role") == "assistant" and message.get("tool_calls"):
+                                    message["reasoning_content"] = current_reasoning
+                                    break
                 turn_final = _execute_turn(
                     llm, tools, memory, session_id, messages, cb, cancelled, logger,
                     is_sub_agent,
@@ -169,6 +186,7 @@ def _execute_turn(
     text_started = False
     text_buffer: list[str] = []
     thinking_buffer: list[str] = []
+    reasoning_content_buffer: list[str] = []
 
     def _persist_thinking() -> None:
         if thinking_buffer:
@@ -205,6 +223,8 @@ def _execute_turn(
                 _emit(cb.get("thinking_start"))
                 thinking_started = True
             thinking_buffer.append(event["text"])
+            if event.get("reasoning_content"):
+                reasoning_content_buffer.append(event["text"])
             _emit(cb.get("thinking_delta"), event["text"])
 
         elif etype == "text_delta":
@@ -306,11 +326,17 @@ def _execute_turn(
                         },
                     })
                 tool_calls = normalized_tool_calls
-                messages.append({
+                assistant_message = {
                     "role": "assistant",
                     "content": full_text,
                     "tool_calls": tool_calls,
-                })
+                }
+                # DeepSeek 思考模式要求在带 tool_calls 的 assistant 消息中
+                # 回传本轮流式响应的 reasoning_content。
+                reasoning_content = "".join(reasoning_content_buffer)
+                if reasoning_content:
+                    assistant_message["reasoning_content"] = reasoning_content
+                messages.append(assistant_message)
 
                 for tc in tool_calls:
                     if cancelled["value"]:
