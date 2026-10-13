@@ -1,13 +1,19 @@
 import { useUIStore } from '@/stores/uiStore'
-import { Settings } from 'lucide-react'
+import { PanelLeftClose, PanelLeftOpen, Settings } from 'lucide-react'
 
 export default function TitleBar() {
   const settingsOpen = useUIStore((s) => s.settingsOpen)
-  const { openSettings, closeSettings } = useUIStore()
+  const sidebarCollapsed = useUIStore((s) => s.sidebarCollapsed)
+  const { openSettings, closeSettings, toggleSidebar } = useUIStore()
 
   return (
     <div className="titlebar">
       <div className="titlebar__left">
+        <button className="titlebar__sidebar-toggle" onClick={toggleSidebar}
+          title={sidebarCollapsed ? '展开侧栏' : '收起侧栏'}
+          aria-label={sidebarCollapsed ? '展开侧栏' : '收起侧栏'}>
+          {sidebarCollapsed ? <PanelLeftOpen size={17} strokeWidth={1.8} /> : <PanelLeftClose size={17} strokeWidth={1.8} />}
+        </button>
         <img className="titlebar__icon" src="icon.png" alt="" draggable={false} />
         <span className="titlebar__title">Selp Agent</span>
       </div>
@@ -15,10 +21,10 @@ export default function TitleBar() {
       <div className="titlebar__right">
         <button
           className={`titlebar__settings-btn ${settingsOpen ? 'titlebar__settings-btn--active' : ''}`}
-          onClick={() => settingsOpen ? closeSettings() : openSettings('models')}
+          onClick={() => settingsOpen ? closeSettings() : openSettings('providers')}
           title="设置"
         >
-          <Settings size={17} strokeWidth={1.8} aria-hidden="true" />
+          <Settings size={16} strokeWidth={1.8} aria-hidden="true" />
         </button>
         <button className="titlebar__btn" onClick={() => window.electronAPI?.minimizeWindow()} title="最小化">
           <svg width="12" height="12" viewBox="0 0 12 12"><rect y="5" width="12" height="2" fill="currentColor"/></svg>

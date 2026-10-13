@@ -1,25 +1,28 @@
 import { create } from 'zustand'
-import type { ModelConfig, ProjectConfig, AppConfig, Skill, AppStatus } from '@/types'
+import type { ProviderConfig, ActiveModel, CodeBuddyCatalogModel, ProjectConfig, AppConfig, Skill, AppStatus } from '@/types'
 import * as api from '@/services/api'
 import { useSessionStore } from './sessionStore'
 import { useChatStore } from './chatStore'
 
 interface AppDataState {
-  models: ModelConfig[]
-  activeModelId: string
+  providers: ProviderConfig[]
+  activeModel: ActiveModel | null
+  codeBuddyModels: CodeBuddyCatalogModel[]
   projects: ProjectConfig[]
   currentProjectHashId: string
   config: AppConfig | null
   skills: Skill[]
   status: AppStatus | null
 
-  fetchModels: () => Promise<void>
+  fetchProviders: () => Promise<void>
+  fetchCodeBuddyModels: () => Promise<void>
+  clearCodeBuddyModels: () => void
   fetchProjects: () => Promise<void>
   fetchConfig: () => Promise<void>
   fetchSkills: () => Promise<void>
   fetchStatus: () => Promise<void>
   fetchAll: () => Promise<void>
-  switchModel: (modelId: string) => Promise<void>
+  switchModel: (providerId: string, modelId: string) => Promise<void>
   selectProject: (hashId: string) => void
   setProjectEnabled: (hashId: string, enabled: boolean) => Promise<void>
   reorderProjects: (projectIds: string[]) => Promise<void>
@@ -27,19 +30,25 @@ interface AppDataState {
 }
 
 export const useAppStore = create<AppDataState>((set, get) => ({
-  models: [],
-  activeModelId: '',
+  providers: [],
+  activeModel: null,
+  codeBuddyModels: [],
   projects: [],
   currentProjectHashId: '',
   config: null,
   skills: [],
   status: null,
 
-  fetchModels: async () => {
-    const data = await api.listModels()
-    const active = await api.getActiveModel()
-    set({ models: data.models, activeModelId: active?.id || '' })
+  fetchProviders: async () => {
+    const data = await api.listProviders()
+    set({ providers: data.providers, activeModel: data.active })
   },
+
+  fetchCodeBuddyModels: async () => {
+    const data = await api.listCodeBuddyModels()
+    set({ codeBuddyModels: data.models })
+  },
+  clearCodeBuddyModels: () => set({ codeBuddyModels: [] }),
 
   fetchProjects: async () => {
     const data = await api.listProjects()
@@ -68,7 +77,7 @@ export const useAppStore = create<AppDataState>((set, get) => ({
 
   fetchAll: async () => {
     await Promise.all([
-      get().fetchModels(),
+      get().fetchProviders(),
       get().fetchProjects(),
       get().fetchConfig(),
       get().fetchSkills(),
@@ -76,9 +85,9 @@ export const useAppStore = create<AppDataState>((set, get) => ({
     ])
   },
 
-  switchModel: async (modelId: string) => {
-    await api.switchModel(modelId)
-    set({ activeModelId: modelId })
+  switchModel: async (providerId: string, modelId: string) => {
+    await api.switchModel(providerId, modelId)
+    set({ activeModel: { provider_id: providerId, model_id: modelId } })
     await get().fetchStatus()
   },
 

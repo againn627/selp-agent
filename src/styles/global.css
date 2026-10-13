@@ -14,6 +14,12 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+button:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
 .app-layout {
   display: flex;
   flex-direction: column;
@@ -27,10 +33,10 @@ body {
 }
 
 /* ─── 滚动条 ─── */
-::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar { width: 7px; height: 7px; }
 ::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: var(--bg-surface1); border-radius: 3px; }
-::-webkit-scrollbar-thumb:hover { background: var(--bg-surface2); }
+::-webkit-scrollbar-thumb { background: #d8dde5; border-radius: 8px; }
+::-webkit-scrollbar-thumb:hover { background: #bac3d0; }
 
 /* ─── 通用 ─── */
 .truncate {
@@ -77,7 +83,7 @@ input, textarea {
   border: 1px solid var(--border-light);
   border-radius: var(--radius-sm);
   color: var(--text);
-  background: var(--bg-surface1);
+  background: var(--bg-base);
   box-shadow: var(--shadow);
   font-size: var(--font-sm);
   transform: translateX(-50%);
@@ -85,7 +91,7 @@ input, textarea {
 }
 .app-toast svg { flex-shrink: 0; }
 .app-toast--info svg { color: var(--blue); }
-.app-toast--error { border-color: rgba(243, 139, 168, 0.45); }
+.app-toast--error { border-color: rgba(199, 73, 85, 0.35); }
 .app-toast--error svg { color: var(--red); }
 @keyframes toast-in {
   from { opacity: 0; transform: translate(-50%, -5px); }

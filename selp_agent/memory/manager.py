@@ -349,7 +349,6 @@ class MemoryManager:
             project_memory=self.file_store.read("project"),
             skills=skills,
             recent_messages=recent_dialogue,
-            supports_vision=getattr(llm, "vision", "unsupported") == "supported",
         )
         total = self._estimate_prompt_tokens(messages)
         if self.tool_registry is not None:
@@ -421,7 +420,6 @@ class MemoryManager:
             project_memory=project_memory,
             skills=skills,
             recent_messages=recent_dialogue,
-            supports_vision=getattr(llm, "vision", "unsupported") == "supported",
         )
         self.logger.info(
             "构建上下文: session_id=%s summaries=%s recent_messages=%s global_chars=%s project_chars=%s skills=%s",

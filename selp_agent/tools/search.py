@@ -78,7 +78,9 @@ def _glob_files(pattern: str, path: str = ".", context=None) -> str:
     if not lines:
         return f"未找到匹配的文件: {pattern}"
 
-    return f"找到 {len(lines)} 个文件（模式: {pattern}）:\n" + "\n".join(lines)
+    shown = lines[:300]
+    remainder = f"\n仅显示前 300 个文件；请缩小路径或搜索模式。" if len(lines) > 300 else ""
+    return f"找到 {len(lines)} 个文件（模式: {pattern}）:\n" + "\n".join(shown) + remainder
 
 
 def _grep_files(

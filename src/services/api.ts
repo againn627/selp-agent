@@ -1,4 +1,4 @@
-import type { Session, ModelConfig, ProjectConfig, AppConfig, Skill, AppStatus, Message, MemoryOverview, MemoryScope, RuntimeComponentId, RuntimeStatus } from '@/types'
+import type { Session, ProviderConfig, ProviderModel, ActiveModel, ProjectConfig, AppConfig, Skill, AppStatus, Message, MemoryOverview, MemoryScope, RuntimeComponentId, RuntimeStatus, CodeBuddyStatus, CodeBuddyCatalogModel, CodeBuddyUsage } from '@/types'
 
 let backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://127.0.0.1:6790'
 
@@ -28,7 +28,10 @@ async function req<T>(method: string, endpoint: string, body?: unknown): Promise
     opts.body = JSON.stringify(body)
   }
   const res = await fetch(`${backendUrl}${endpoint}`, opts)
-  if (!res.ok) throw new Error(`${method} ${endpoint} failed: ${res.status}`)
+  if (!res.ok) {
+    const failure = await res.json().catch(() => null)
+    throw new Error(failure?.detail || `${method} ${endpoint} failed: ${res.status}`)
+  }
   return res.json()
 }
 
@@ -108,18 +111,38 @@ export async function rewindMessage(sessionId: string, messageId: number): Promi
   return response.json()
 }
 
-// ─── 模型 ─────────────────────────────────────
-export function listModels(): Promise<{ models: ModelConfig[] }> {
-  return get('/api/models')
+// ─── 模型提供商 ──────────────────────────────
+export function listProviders(): Promise<{ providers: ProviderConfig[]; active: ActiveModel | null }> {
+  return get('/api/providers')
 }
-export function getActiveModel(): Promise<ModelConfig | null> {
-  return get('/api/models/active')
+export function saveProviders(providers: ProviderConfig[], active: ActiveModel | null): Promise<{ status: string }> {
+  return put('/api/providers', { providers, active })
 }
-export function saveModels(models: ModelConfig[], activeId?: string): Promise<{ status: string }> {
-  return put('/api/models', { models, active_id: activeId })
+export function switchModel(providerId: string, modelId: string): Promise<{ status: string }> {
+  return put('/api/providers/active', { provider_id: providerId, model_id: modelId })
 }
-export function switchModel(modelId: string): Promise<{ status: string }> {
-  return put('/api/models/active', { model_id: modelId })
+export function discoverModels(baseUrl: string, apiKey: string): Promise<{ models: ProviderModel[] }> {
+  return post('/api/providers/catalog', { base_url: baseUrl, api_key: apiKey })
+}
+
+// ─── CodeBuddy 模型提供方 ───────────────────
+export function getCodeBuddyStatus(): Promise<CodeBuddyStatus> {
+  return get('/api/providers/codebuddy/status')
+}
+export function startCodeBuddyLogin(site: 'cn' | 'intl'): Promise<{ state: string; auth_url: string }> {
+  return post('/api/providers/codebuddy/login', { site })
+}
+export function pollCodeBuddyLogin(state: string): Promise<{ status: 'pending' | 'complete'; account?: CodeBuddyStatus }> {
+  return get(`/api/providers/codebuddy/login/${encodeURIComponent(state)}`)
+}
+export function logoutCodeBuddy(): Promise<{ status: string }> {
+  return post('/api/providers/codebuddy/logout')
+}
+export function listCodeBuddyModels(): Promise<{ models: CodeBuddyCatalogModel[] }> {
+  return get('/api/providers/codebuddy/models')
+}
+export function getCodeBuddyUsage(): Promise<{ usage: CodeBuddyUsage | null }> {
+  return get('/api/providers/codebuddy/usage')
 }
 
 // ─── 项目 ─────────────────────────────────────

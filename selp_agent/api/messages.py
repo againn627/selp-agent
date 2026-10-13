@@ -11,6 +11,7 @@ from ..memory.sub_manager import SubMemory
 router = APIRouter()
 RETRYABLE_TOOLS = {
     "read_file",
+    "read_image",
     "list_files",
     "glob_files",
     "grep_files",
@@ -27,6 +28,7 @@ def _enrich_sub_agent(messages: list[dict], sub_memory: SubMemory) -> None:
         sub_session_id = item.get("sub_session_id")
         if not sub_session_id or item.get("tool_name") != "call_agent":
             continue
+        item["sub_agent_status"] = sub_memory.get_session_status(sub_session_id)
         children: list[dict] = []
         pending: dict[str, dict] = {}
         for message in sub_memory.get_messages_since(sub_session_id):

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import uuid
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -27,8 +26,8 @@ COMPACTION_HEADROOM = 10_000
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "llm": {
-        "active_model_id": "",
-        "models": [],
+        "active": None,
+        "providers": [],
     },
     "agent": {},
     "memory": {
@@ -120,44 +119,37 @@ def _deep_merge(base: dict[str, Any], incoming: dict[str, Any]) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 模型配置辅助函数
+# 提供商配置辅助函数
 # ---------------------------------------------------------------------------
 
-def get_models() -> list[dict[str, Any]]:
-    """返回所有已保存的模型配置列表。"""
-    cfg = load_config_dict()
-    return cfg.get("llm", {}).get("models", [])
+def get_providers() -> list[dict[str, Any]]:
+    """返回已配置的模型提供商。"""
+    return load_config_dict().get("llm", {}).get("providers", [])
 
 
-def get_active_model() -> dict[str, Any] | None:
-    """返回当前激活的模型配置，没有则返回 None。"""
+def get_active_model() -> tuple[dict[str, Any], str] | None:
+    """返回当前提供商和模型 ID。"""
     cfg = load_config_dict()
     llm_cfg = cfg.get("llm", {})
-    active_id = llm_cfg.get("active_model_id", "")
-    for m in llm_cfg.get("models", []):
-        if m.get("id") == active_id:
-            return m
+    active = llm_cfg.get("active")
+    if not isinstance(active, dict) or not active.get("model_id"):
+        return None
+    for provider in llm_cfg.get("providers", []):
+        if provider.get("id") == active.get("provider_id"):
+            return provider, active["model_id"]
     return None
 
 
-def set_active_model(model_id: str) -> None:
-    """设置当前激活的模型 ID 并保存。"""
+def set_active_model(provider_id: str, model_id: str) -> None:
     cfg = load_config_dict()
-    cfg.setdefault("llm", {})
-    cfg["llm"]["active_model_id"] = model_id
+    cfg["llm"] = {
+        "providers": cfg["llm"].get("providers", []),
+        "active": {"provider_id": provider_id, "model_id": model_id},
+    }
     save_config_dict(cfg)
 
 
-def save_models(models: list[dict[str, Any]], active_id: str | None = None) -> None:
-    """保存完整的模型列表，并可同时更新激活 ID。"""
+def save_providers(providers: list[dict[str, Any]], active: dict[str, str] | None) -> None:
     cfg = load_config_dict()
-    cfg.setdefault("llm", {})
-    cfg["llm"]["models"] = models
-    if active_id is not None:
-        cfg["llm"]["active_model_id"] = active_id
+    cfg["llm"] = {"providers": providers, "active": active}
     save_config_dict(cfg)
-
-
-def generate_model_id() -> str:
-    """生成唯一的模型 ID。"""
-    return uuid.uuid4().hex[:8]

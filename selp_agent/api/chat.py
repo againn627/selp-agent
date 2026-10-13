@@ -18,7 +18,6 @@ from ..agent.plan import build_plan_context
 
 
 router = APIRouter()
-CONVERSATION_WARNING_TURN = 50
 
 
 class SendMessageReq(BaseModel):
@@ -113,7 +112,6 @@ async def send_message(session_id: str, req: SendMessageReq) -> StreamingRespons
     event_queue: queue.Queue = queue.Queue()
     bridge = _EventBridge(event_queue, run.run_id, run.project.project_id, session_id)
     bridge._put({"type": "user_message", "message_id": message_id, "text": text})
-    conversation_turn = run.memory.store.sessions.count_user_messages(session_id)
 
     def start_agent() -> None:
         runner: AgentRunner | None = None
@@ -147,8 +145,6 @@ async def send_message(session_id: str, req: SendMessageReq) -> StreamingRespons
             elif bridge.error_text:
                 status = "error"
                 error = bridge.error_text
-            if bridge.finished and conversation_turn == CONVERSATION_WARNING_TURN:
-                bridge._put({"type": "turn_warning", "turn": conversation_turn})
         except Exception as exc:
             status = "error"
             error = str(exc)

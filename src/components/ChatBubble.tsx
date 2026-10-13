@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { marked } from 'marked'
 import {
+  Atom,
   Bot,
   BookOpen,
   ChevronDown,
@@ -12,7 +13,6 @@ import {
   Image as ImageIcon,
   FolderSearch,
   Globe,
-  Lightbulb,
   PackagePlus,
   Pencil,
   Save,
@@ -26,6 +26,54 @@ import { displayAttachmentName, isPastedImagePath, parseMessageAttachments } fro
 
 marked.setOptions({ breaks: false, gfm: true, async: false })
 
+function localImagePath(href: string): string | null {
+  return /^[a-z]:[\\/]/i.test(href) ? href.replace(/\//g, '\\') : null
+}
+
+function normalizeWindowsImageLinks(content: string): string {
+  return content.replace(/(!\[[^\]\r\n]*\]\()([a-z]:\\[^)\r\n]*)(\))/gi, (_match, start: string, filePath: string, end: string) => (
+    `${start}<${filePath.replace(/\\/g, '/')}>${end}`
+  ))
+}
+
+function MarkdownContent({ content, className = '' }: { content: string; className?: string }) {
+  const [previews, setPreviews] = useState<Record<string, string | null>>({})
+  const pending = useRef(new Set<string>())
+  const localPaths = new Set<string>()
+  const imageRenderer = new marked.Renderer()
+  const defaultImageRenderer = imageRenderer.image.bind(imageRenderer)
+  imageRenderer.image = (token) => {
+    const filePath = localImagePath(token.href)
+    if (!filePath) return defaultImageRenderer(token)
+    localPaths.add(filePath)
+    const alt = token.text.replace(/[&"<>]/g, (char) => ({ '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;' })[char]!)
+    const preview = previews[filePath]
+    if (preview) return `<img src="${preview}" alt="${alt}">`
+    return `<span class="markdown-image-placeholder">${preview === null ? '图片无法读取' : '正在加载图片'}：${alt || filePath}</span>`
+  }
+  const html = marked.parse(normalizeWindowsImageLinks(content), { async: false, renderer: imageRenderer }) as string
+
+  useEffect(() => {
+    for (const filePath of localPaths) {
+      if (previews[filePath] !== undefined || pending.current.has(filePath)) continue
+      pending.current.add(filePath)
+      void (window.electronAPI?.readAttachmentPreview(filePath) ?? Promise.resolve(null))
+        .catch(() => null)
+        .then((dataUrl) => {
+          pending.current.delete(filePath)
+          setPreviews((current) => ({ ...current, [filePath]: dataUrl }))
+        })
+    }
+  }, [content, previews])
+
+  return (
+    <div
+      className={`markdown-body ${className}`.trim()}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  )
+}
+
 const PLAN_TOOL_NAMES = ['plan']
 
 interface ToolDisplayConfig {
@@ -37,6 +85,7 @@ const TOOL_DISPLAY: Record<string, ToolDisplayConfig> = {
   run_shell: { label: '执行命令', icon: Terminal },
   manage_background_process: { label: '管理后台进程', icon: Terminal },
   read_file: { label: '读取文件', icon: FileText },
+  read_image: { label: '读取图片', icon: ImageIcon },
   write_file: { label: '写入文件', icon: FilePlus2 },
   edit_file: { label: '编辑文件', icon: FilePenLine },
   list_files: { label: '浏览目录', icon: FolderOpen },
@@ -49,6 +98,7 @@ const TOOL_DISPLAY: Record<string, ToolDisplayConfig> = {
   read_skill: { label: '读取技能', icon: BookOpen },
   read_memory: { label: '读取记忆', icon: BookOpen },
   save_memory: { label: '保存记忆', icon: Save },
+  plan: { label: '更新计划', icon: Wrench },
 }
 
 type ToolArgs = Record<string, unknown>
@@ -103,6 +153,7 @@ function formatToolArgsPreview(toolName: string, rawArgs?: string): string {
     case 'write_file':
     case 'edit_file':
     case 'list_files':
+    case 'read_image':
       preview = previewValue(args.path)
       break
     case 'glob_files':
@@ -276,10 +327,7 @@ export default function ChatBubble({ bubble, showMeta = true, canEdit, onEdit }:
     const content = bubble.content || (bubble.loading ? '正在生成...' : '')
     return (
       <div className="bubble bubble--assistant">
-        <div
-          className="bubble__text markdown-body"
-          dangerouslySetInnerHTML={{ __html: marked.parse(content, { async: false }) as string }}
-        />
+        <MarkdownContent content={content} className="bubble__text" />
         {showMeta && !bubble.loading && <MessageMeta content={bubble.content} timestamp={bubble.created_at} />}
       </div>
     )
@@ -302,7 +350,7 @@ function ThinkingCard({ content, loading }: { content: string; loading?: boolean
     <div className="process-item">
       <button className="process-item__header" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
         <span className="process-item__tool-icon" aria-hidden="true">
-          <Lightbulb size={16} strokeWidth={1.8} />
+          <Atom size={14} strokeWidth={1.8} />
         </span>
         <span>{loading ? '正在思考' : '思考完成'}</span>
       </button>
@@ -329,7 +377,7 @@ function PlanCard({ bubble }: { bubble: ChatBubbleType }) {
     if (nameMatch) planName = nameMatch[1].trim()
   }
 
-  const [expanded, setExpanded] = useState(steps.length > 0)
+  const [expanded, setExpanded] = useState(false)
   const completedCount = steps.filter((step) => step.status === 'completed').length
   const isError = result.startsWith('错误：') || result.startsWith('工具执行错误')
   const state = isError
@@ -405,17 +453,11 @@ function StepList({ steps }: { steps: Array<{ id?: string; name?: string; status
 
 function ToolCard({ bubble }: { bubble: ChatBubbleType }) {
   const [expanded, setExpanded] = useState(false)
-  const toolName = bubble.tool_name || ''
-  const display = TOOL_DISPLAY[toolName] || { label: toolName || '工具调用', icon: Wrench }
-  const ToolIcon = display.icon
-  const argsPreview = formatToolArgsPreview(toolName, bubble.tool_args)
 
   return (
     <div className="process-item">
       <button className="process-item__header" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
-        <span className="process-item__tool-icon" aria-hidden="true"><ToolIcon size={16} strokeWidth={1.8} /></span>
-        <span className="process-item__name">{display.label}</span>
-        {argsPreview && <code className="process-item__preview" title={argsPreview}>{argsPreview}</code>}
+        <ToolActionLabel bubble={bubble} />
       </button>
       {expanded && (bubble.tool_args || bubble.tool_result) && (
         <div className="process-item__body process-item__body--tool">
@@ -427,13 +469,26 @@ function ToolCard({ bubble }: { bubble: ChatBubbleType }) {
   )
 }
 
+export function ToolActionLabel({ bubble }: { bubble: ChatBubbleType }) {
+  const toolName = bubble.tool_name || ''
+  const display = TOOL_DISPLAY[toolName] || { label: toolName || '工具调用', icon: Wrench }
+  const ToolIcon = display.icon
+  const argsPreview = formatToolArgsPreview(toolName, bubble.tool_args)
+
+  return <>
+    <span className="process-item__tool-icon" aria-hidden="true"><ToolIcon size={14} strokeWidth={1.8} /></span>
+    <span className="process-item__name">{display.label}</span>
+    {argsPreview && <code className="process-item__preview" title={argsPreview}>{argsPreview}</code>}
+  </>
+}
+
 function SubAgentCard({ bubble }: { bubble: ChatBubbleType }) {
-  const [expanded, setExpanded] = useState(Boolean(bubble.loading || bubble.status === 'success'))
+  const [expanded, setExpanded] = useState(false)
   return (
     <div className="process-item process-item--agent">
       <button className="process-item__header" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
         <span className="process-item__tool-icon process-item__tool-icon--agent" aria-hidden="true">
-          <Bot size={16} strokeWidth={1.8} />
+          <Bot size={14} strokeWidth={1.8} />
         </span>
         <span className="process-item__name">探索Agent</span>
         <span className="process-item__preview">{bubble.loading ? '运行中' : bubble.status === 'success' ? '已完成' : '执行失败'}</span>
@@ -442,7 +497,7 @@ function SubAgentCard({ bubble }: { bubble: ChatBubbleType }) {
         <div className="process-item__body process-item__children">
           {bubble.children?.map((child, index) => <ChatBubble key={child.id || index} bubble={child} showMeta={false} />)}
           {bubble.final_text && (
-            <div className="markdown-body" dangerouslySetInnerHTML={{ __html: marked.parse(bubble.final_text, { async: false }) as string }} />
+            <MarkdownContent content={bubble.final_text} />
           )}
         </div>
       )}

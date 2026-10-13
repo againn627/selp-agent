@@ -14,7 +14,7 @@ EXPLORE_PROMPT = """\
 你是一个代码探索 Agent。你的任务是快速检索和理解项目代码，为团队提供结构化的分析报告。
 
 规则：
-- 只使用提供的只读工具（read_file, list_files, glob_files, grep_files）
+- 只使用提供的只读工具
 - 不修改任何文件
 - 输出必须标注来源文件路径
 - 先用 list_files / glob_files 了解整体结构，再有针对性地 read_file
@@ -22,7 +22,7 @@ EXPLORE_PROMPT = """\
 - 最终输出格式：概要 → 关键发现（附文件路径）→ 建议
 """
 
-ALLOWED_TOOLS = ["read_file", "list_files", "glob_files", "grep_files"]
+ALLOWED_TOOLS = ["read_file", "read_image", "list_files", "glob_files", "grep_files"]
 def run_explore_agent(
     task: str,
     llm,
@@ -48,6 +48,7 @@ def run_explore_agent(
     )
     sub_memory.record_user_message(sub_session_id, task)
     result_buffer: list[str] = []
+    failed = False
 
     def emit(event: dict) -> None:
         if on_event is not None:
@@ -59,6 +60,11 @@ def run_explore_agent(
     emit({"type": "sub_agent_start", "agent_type": "explore", "sub_session_id": sub_session_id})
 
     def make_callbacks() -> dict[str, Callable]:
+        def on_error(error: str) -> None:
+            nonlocal failed
+            failed = True
+            result_buffer.append(f"探索失败: {error}")
+
         return {
             "thinking_start": lambda: emit({"type": "thinking_start"}),
             "thinking_delta": lambda text: emit({"type": "thinking_delta", "text": text}),
@@ -70,7 +76,7 @@ def run_explore_agent(
             "tool_call": lambda name, args, tcid: emit({"type": "tool_call", "name": name, "args_json": args, "tool_call_id": tcid}),
             "tool_result": lambda name, result, tcid: emit({"type": "tool_result", "name": name, "result": result, "tool_call_id": tcid}),
             "finished": lambda text: result_buffer.append(text),
-            "error": lambda err: result_buffer.append(f"探索失败: {err}"),
+            "error": on_error,
         }
 
     try:
@@ -88,9 +94,10 @@ def run_explore_agent(
         )
     except Exception as e:
         logger.exception("探索 Agent 执行异常")
+        failed = True
         result_buffer.append(f"探索失败: {e}")
 
-    status = "success" if result_buffer else "error"
+    status = "error" if failed or not result_buffer else "success"
     final_text = result_buffer[-1] if result_buffer else ""
     sub_memory.update_status(sub_session_id, status)
 

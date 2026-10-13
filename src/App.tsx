@@ -7,7 +7,7 @@ import TitleBar from '@/components/TitleBar'
 import SessionSidebar from '@/components/SessionSidebar'
 import ChatPanel from '@/components/ChatPanel'
 import SettingsPanel from '@/components/SettingsPanel'
-import ModelDialog from '@/components/ModelDialog'
+import ProviderDialog from '@/components/ProviderDialog'
 import ProjectDialog from '@/components/ProjectDialog'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import Toast from '@/components/Toast'
@@ -62,7 +62,7 @@ export default function App() {
         <ChatPanel />
       </div>
       <SettingsPanel />
-      <ModelDialog />
+      <ProviderDialog />
       <ProjectDialog />
       <ConfirmDialog />
       <Toast />

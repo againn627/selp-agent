@@ -80,11 +80,20 @@ function messagesToBubbles(messages: Message[]): ChatBubble[] {
       created_at: message.created_at,
     }
     if (!existing) bubbles.push(tool)
-    if (kind === 'tool_result') tool.tool_result = message.tool_result || message.content
-    if (message.sub_agent_messages?.length) {
+    if (kind === 'tool_result') {
+      tool.tool_result = message.tool_result || message.content
+      if (message.tool_name === 'call_agent' && /^(探索失败|工具执行失败)/.test(tool.tool_result)) {
+        const subAgent = bubbles.find((bubble) => bubble.role === 'sub_agent' && bubble.tool_call_id === message.tool_call_id)
+        if (subAgent) {
+          subAgent.status = 'error'
+          subAgent.final_text = tool.tool_result
+        }
+      }
+    }
+    if (kind === 'tool_call' && message.sub_session_id) {
       bubbles.push({
-        id: nextId(), role: 'sub_agent', content: 'explore', status: 'success',
-        tool_call_id: message.tool_call_id, children: messagesToBubbles(message.sub_agent_messages),
+        id: nextId(), role: 'sub_agent', content: 'explore', status: message.sub_agent_status || 'error',
+        tool_call_id: message.tool_call_id, children: messagesToBubbles(message.sub_agent_messages || []),
       })
     }
   }
@@ -418,12 +427,13 @@ export const useChatStore = create<ChatState>((set, get) => {
         }
         case 'compact_start': chat.statusText = '上下文压缩中'; break
         case 'compact_end': chat.statusText = '思考中...'; break
-        case 'turn_warning':
-          chat.bubbles.push({ id: nextId(), role: 'assistant', content: `已进行 ${event.turn || 50} 轮对话，建议开启新会话。` })
-          break
         case 'finished':
           chat.loading = false
           chat.statusText = '就绪'
+          if (chat.bubbles.length && chat.bubbles[chat.bubbles.length - 1].role !== 'user') {
+            const last = chat.bubbles.length - 1
+            chat.bubbles[last] = { ...chat.bubbles[last], created_at: Date.now() / 1000 }
+          }
           useSessionStore.getState().setSessionRunning(sessionId, false)
           void get().refreshContextTokens(sessionId)
           break

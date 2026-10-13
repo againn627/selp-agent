@@ -22,8 +22,8 @@ import uuid
 from typing import Any, Callable
 
 from ..logging_utils import get_logger
-from ..llm.client import LLMClient
-from ..tools.base import ToolRegistry
+from ..llm.provider import ModelProvider
+from ..tools.base import ToolRegistry, ToolResult
 
 
 # 安全上限，防止异常情况下无限循环
@@ -67,7 +67,7 @@ def _emit(cb: Callable | None, *args):
 
 
 def run_agent_sync(
-    llm: LLMClient,
+    llm: ModelProvider,
     tools: ToolRegistry,
     memory: Any,
     session_id: str,
@@ -171,7 +171,7 @@ def run_agent_sync(
 
 
 def _execute_turn(
-    llm: LLMClient,
+    llm: ModelProvider,
     tools: ToolRegistry,
     memory: Any,
     session_id: str,
@@ -403,7 +403,7 @@ def _execute_turn(
                                 tool_call_id,
                             )
                             result = f"工具执行失败（{type(exc).__name__}）: {exc}"
-                    raw_result = str(result)
+                    raw_result = result.text if isinstance(result, ToolResult) else str(result)
                     try:
                         display_result = memory.format_large_tool_result(
                             session_id, tool_call_id, raw_result,
@@ -439,7 +439,7 @@ def _execute_turn(
                     messages.append({
                         "role": "tool",
                         "tool_call_id": tool_call_id,
-                        "content": display_result,
+                        "content": result.model_content() if isinstance(result, ToolResult) else display_result,
                     })
 
                 if text_started:
@@ -463,7 +463,7 @@ class AgentRunner:
 
     def __init__(
         self,
-        llm: LLMClient,
+        llm: ModelProvider,
         tools: ToolRegistry,
         memory: Any,
         session_id: str,
@@ -518,7 +518,7 @@ class AgentRunner:
 
 
 def run_agent_in_thread(
-    llm: LLMClient,
+    llm: ModelProvider,
     tools: ToolRegistry,
     memory: Any,
     session_id: str,

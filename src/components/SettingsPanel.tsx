@@ -6,9 +6,10 @@ import { useSessionStore } from '@/stores/sessionStore'
 import * as api from '@/services/api'
 import type { MemoryOverview, MemoryScope, ProjectConfig, RuntimeComponentId, RuntimeComponentStatus, RuntimeStatus, Skill } from '@/types'
 import { LoaderCircle } from 'lucide-react'
+import ProviderSettings from './ProviderSettings'
 
 const TABS: { key: SettingsTab; label: string }[] = [
-  { key: 'models', label: '模型' },
+  { key: 'providers', label: '提供商' },
   { key: 'projects', label: '项目' },
   { key: 'memory', label: '记忆' },
   { key: 'skills', label: '技能' },
@@ -32,8 +33,8 @@ const RUNTIME_PHASE_LABELS: Record<NonNullable<RuntimeComponentStatus['phase']>,
 }
 
 export default function SettingsPanel() {
-  const { settingsOpen, settingsTab, closeSettings, setSettingsTab, openModelDialog, openProjectDialog, showConfirm } = useUIStore()
-  const { models, activeModelId, projects, currentProjectHashId, skills, config, fetchModels, fetchProjects, fetchSkills, fetchConfig, saveAppConfig, switchModel, setProjectEnabled } = useAppStore()
+  const { settingsOpen, settingsTab, closeSettings, setSettingsTab, openProjectDialog, showConfirm } = useUIStore()
+  const { projects, currentProjectHashId, skills, config, fetchProjects, fetchSkills, fetchConfig, saveAppConfig, setProjectEnabled } = useAppStore()
   const currentSessionId = useSessionStore((state) => state.currentSessionId)
   const refreshContextTokens = useChatStore((state) => state.refreshContextTokens)
   const [selectedSkill, setSelectedSkill] = useState<Skill | null>(null)
@@ -140,19 +141,6 @@ export default function SettingsPanel() {
   }, [settingsOpen, settingsTab])
 
   if (!settingsOpen) return null
-
-  const handleDeleteModel = (id: string, name: string) => {
-    if (models.length <= 1) return
-    showConfirm({
-      message: `确定要删除模型"${name}"吗？`, danger: true, confirmText: '删除',
-      onConfirm: async () => {
-        const newModels = models.filter((model) => model.id !== id)
-        const newActive = activeModelId === id ? newModels[0]?.id : activeModelId
-        await api.saveModels(newModels, newActive)
-        await fetchModels()
-      },
-    })
-  }
 
   const handleDeleteProject = (hashId: string, path: string) => {
     showConfirm({
@@ -300,28 +288,7 @@ export default function SettingsPanel() {
         </div>
 
         <div className="settings-panel__body">
-          {settingsTab === 'models' && (
-            <SettingsSection title="模型" count={models.length} onAdd={() => openModelDialog()}>
-              {models.length === 0 ? <EmptyState text="暂无模型，点击添加创建。" /> : (
-                <div className="settings-list">
-                  {models.map((model) => {
-                    const active = model.id === activeModelId
-                    return (
-                      <div key={model.id} className={`settings-list__item ${active ? 'settings-list__item--active' : ''}`}>
-                        <StatusDot active={active} />
-                        <ListInfo title={model.model} description={model.base_url} />
-                        <div className="settings-list__actions">
-                          {!active && <IconButton title="设为当前模型" onClick={() => switchModel(model.id)}><CheckIcon /></IconButton>}
-                          <IconButton title="编辑模型" onClick={() => openModelDialog(model)}><EditIcon /></IconButton>
-                          <IconButton title="删除模型" danger disabled={models.length <= 1} onClick={() => handleDeleteModel(model.id, model.model)}><TrashIcon /></IconButton>
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-            </SettingsSection>
-          )}
+          {settingsTab === 'providers' && <ProviderSettings />}
 
           {settingsTab === 'projects' && (
             <SettingsSection title="项目" count={projects.length} onAdd={() => openProjectDialog()}>
@@ -670,7 +637,6 @@ function IconButton({ title, onClick, danger, disabled, children }: { title: str
   return <button className={`icon-action ${danger ? 'icon-action--danger' : ''}`} onClick={onClick} disabled={disabled} title={title} aria-label={title}>{children}</button>
 }
 
-const CheckIcon = () => <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M5 12.5l4.25 4.25L19 7" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
 const EditIcon = () => <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M13.5 5.5l5 5M4.75 19.25l3.1-.6L19 7.5a1.4 1.4 0 000-2l-.5-.5a1.4 1.4 0 00-2 0L5.35 16.15l-.6 3.1z" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg>
 const TrashIcon = () => <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M4 7h16M9 7V4.75h6V7M7 7l.75 12.25h8.5L17 7M10 10.5v5M14 10.5v5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg>
 const PowerIcon = () => <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M12 3v9M7.3 5.8a8 8 0 109.4 0" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>

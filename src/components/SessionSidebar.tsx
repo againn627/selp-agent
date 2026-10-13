@@ -185,8 +185,8 @@ export default function SessionSidebar() {
               onDrop={(event) => void handleProjectDrop(event, project.hash_id)}
             >
               <button className={`sidebar-project__header ${project.hash_id === currentProjectHashId ? 'sidebar-project__header--selected' : ''}`} onClick={() => { selectProject(project.hash_id); toggleProject(project.hash_id) }} title={project.path || project.name}>
-                <ChevronRight className={`sidebar-project__chevron ${isExpanded ? 'sidebar-project__chevron--open' : ''}`} size={14} />
-                <Folder size={16} />
+                <ChevronRight className={`sidebar-project__chevron ${isExpanded ? 'sidebar-project__chevron--open' : ''}`} size={13} />
+                <Folder size={15} />
                 <span className="sidebar-project__name">{project.name}</span>
                 {runningCount > 0 && (
                   <span className="sidebar-project__count" title={`正在运行 ${runningCount} 个会话`}>
@@ -235,7 +235,7 @@ export default function SessionSidebar() {
 
       <div className="sidebar__footer">
         <button className="sidebar__project-btn" onClick={() => openSettings('projects')}>
-          <Settings2 size={16} />
+          <Settings2 size={15} />
           <span>管理项目</span>
           {projects.length > visibleProjects.length && <span className="sidebar__hidden-count">已隐藏 {projects.length - visibleProjects.length}</span>}
         </button>

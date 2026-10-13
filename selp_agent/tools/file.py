@@ -4,8 +4,9 @@ import os
 import sys
 from pathlib import Path
 
-from .base import ToolDef, ToolRegistry
+from .base import ToolDef, ToolRegistry, ToolResult
 from ..config import resolve_project_path
+from ..llm.vision import IMAGE_EXTENSIONS, IMAGE_RESULT_PREFIX, MAX_IMAGE_BYTES, image_data_url
 from ..memory.file_memory import RULES_PATH
 
 
@@ -67,6 +68,28 @@ def _read_file(path: str, lines: int | None = None, offset: int = 1, context=Non
         return f"无法以文本方式读取: {p}"
     except Exception as e:
         return f"读取失败: {e}"
+
+
+def _read_image(path: str, context=None) -> str | ToolResult:
+    try:
+        p = resolve_project_path(path, (context or {}).get("project"))
+    except ValueError as exc:
+        return str(exc)
+    if _is_restricted_path(p):
+        return f"不允许访问 selp-agent 项目目录: {p}"
+    if not p.is_file():
+        return f"图片文件不存在: {p}"
+    if p.suffix.lower() not in IMAGE_EXTENSIONS:
+        return f"不支持的图片格式: {p.suffix}"
+    try:
+        if p.stat().st_size > MAX_IMAGE_BYTES:
+            return f"图片超过 {MAX_IMAGE_BYTES // 1024 // 1024} MB 限制: {p}"
+    except OSError as exc:
+        return f"读取图片失败: {exc}"
+    image_url = image_data_url(str(p))
+    if image_url is None:
+        return f"读取图片失败: {p}"
+    return ToolResult(f"{IMAGE_RESULT_PREFIX}{p}", image_url=image_url)
 
 
 def _write_file(path: str, content: str, context=None) -> str:
@@ -186,6 +209,16 @@ def register_file_tools(registry: ToolRegistry) -> None:
             "required": ["path"],
         },
         handler=_read_file,
+    ))
+    registry.register(ToolDef(
+        name="read_image",
+        description="读取本地图片并把图片内容交给模型查看。支持 PNG、JPEG、WebP、GIF，最大 20 MB。",
+        parameters={
+            "type": "object",
+            "properties": {"path": {"type": "string", "description": "图片路径"}},
+            "required": ["path"],
+        },
+        handler=_read_image,
     ))
     registry.register(ToolDef(
         name="write_file",

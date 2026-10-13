@@ -6,6 +6,7 @@ interface ElectronAPI {
   apiDelete: (endpoint: string) => Promise<any>
   apiPatch: (endpoint: string, body: unknown) => Promise<any>
   getBackendUrl: () => Promise<string>
+  openExternal: (url: string) => Promise<void>
   logError: (message: string) => void
   minimizeWindow: () => Promise<void>
   maximizeWindow: () => Promise<void>
@@ -45,6 +46,7 @@ export interface Message {
   turn_id?: string
   created_at?: number
   sub_session_id?: string
+  sub_agent_status?: string
   sub_agent_messages?: Message[]
 }
 
@@ -53,7 +55,7 @@ export type SSEEventType =
   | 'user_message' | 'thinking_start' | 'thinking_delta' | 'thinking_end'
   | 'text_start' | 'text_delta' | 'text_end'
   | 'tool_call_start' | 'tool_call' | 'tool_result'
-  | 'compact_start' | 'compact_end' | 'turn_warning'
+  | 'compact_start' | 'compact_end'
   | 'finished' | 'error'
   | 'cancelled'
   | 'sub_agent_start' | 'sub_agent_end'
@@ -97,15 +99,59 @@ export interface ChatBubble {
   created_at?: number
 }
 
-// ─── Model ────────────────────────────────────
-export interface ModelConfig {
+// ─── 模型提供商 ───────────────────────────────
+export interface ProviderModel {
   id: string
-  model: string
-  api_key: string
+  name: string
+}
+
+export interface OpenAIProvider {
+  id: string
+  type: 'openai'
+  name: string
   base_url: string
-  temperature?: number
-  max_tokens?: number
-  vision?: 'supported' | 'unsupported'
+  api_key: string
+  models: ProviderModel[]
+  temperature: number
+  max_tokens: number
+}
+
+export interface CodeBuddyProvider {
+  id: string
+  type: 'codebuddy'
+  name: string
+}
+
+export type ProviderConfig = OpenAIProvider | CodeBuddyProvider
+
+export interface ActiveModel {
+  provider_id: string
+  model_id: string
+}
+
+export interface CodeBuddyStatus {
+  logged_in: boolean
+  site?: 'cn' | 'intl'
+  nickname?: string
+  enterprise_name?: string
+}
+
+export interface CodeBuddyCatalogModel {
+  id: string
+  name?: string
+}
+
+export interface CodeBuddyUsageWindow {
+  name: string
+  used?: number
+  limit?: number
+  remaining?: number
+  resets_at?: string
+}
+
+export interface CodeBuddyUsage {
+  primary: CodeBuddyUsageWindow | null
+  windows: CodeBuddyUsageWindow[]
 }
 
 // ─── Project ──────────────────────────────────

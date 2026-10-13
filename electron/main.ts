@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, shell } from 'electron'
 import path from 'path'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs'
 import { execFileSync, spawn, ChildProcess } from 'child_process'
@@ -196,7 +196,7 @@ function stopBackend(): void {
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
-    width: 1020, height: 680, minWidth: 680, minHeight: 400,
+    width: 1140, height: 760, minWidth: 760, minHeight: 500,
     title: 'Selp Agent',
     icon: isDev ? path.join(__dirname, '../public/icon.png') : path.join(__dirname, '../dist/icon.png'),
     frame: false, show: false,
@@ -218,33 +218,38 @@ function createWindow(): void {
 // ─── IPC ─────────────────────────────────────
 
 function setupIPC(): void {
+  const backendRequest = async (endpoint: string, init?: RequestInit) => {
+    const res = await fetch(`${BACKEND_URL}${endpoint}`, init)
+    const body = await res.json().catch(() => null)
+    if (!res.ok) throw new Error(body?.detail || `后端请求失败（HTTP ${res.status}）`)
+    return body
+  }
   ipcMain.handle('api:get', async (_e, endpoint: string) => {
-    const res = await fetch(`${BACKEND_URL}${endpoint}`)
-    return res.json()
+    return backendRequest(endpoint)
   })
   ipcMain.handle('api:post', async (_e, endpoint: string, body: unknown) => {
-    const res = await fetch(`${BACKEND_URL}${endpoint}`, {
+    return backendRequest(endpoint, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     })
-    return res.json()
   })
   ipcMain.handle('api:put', async (_e, endpoint: string, body: unknown) => {
-    const res = await fetch(`${BACKEND_URL}${endpoint}`, {
+    return backendRequest(endpoint, {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     })
-    return res.json()
   })
   ipcMain.handle('api:delete', async (_e, endpoint: string) => {
-    const res = await fetch(`${BACKEND_URL}${endpoint}`, { method: 'DELETE' })
-    return res.json()
+    return backendRequest(endpoint, { method: 'DELETE' })
   })
   ipcMain.handle('api:patch', async (_e, endpoint: string, body: unknown) => {
-    const res = await fetch(`${BACKEND_URL}${endpoint}`, {
+    return backendRequest(endpoint, {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     })
-    return res.json()
   })
   ipcMain.handle('get:backendUrl', () => BACKEND_URL)
+  ipcMain.handle('browser:open-external', async (_e, url: string) => {
+    if (new URL(url).protocol !== 'https:') throw new Error('只允许打开 HTTPS 登录地址')
+    await shell.openExternal(url)
+  })
   ipcMain.on('log:error', (_event, message: unknown) => {
     const text = typeof message === 'string' ? message.slice(0, 16 * 1024) : String(message)
     writeElectronLog(`[renderer error] ${text}`)

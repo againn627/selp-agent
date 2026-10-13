@@ -11,6 +11,7 @@ from typing import Any
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
+IMAGE_RESULT_PREFIX = "已读取图片："
 ATTACHMENT_MARKER = "\n\n附件：\n"
 ATTACHMENT_LINE = re.compile(r"^- (文件|图片|目录)：(.+)$")
 
@@ -31,6 +32,19 @@ def image_data_url(path_text: str) -> str | None:
     return f"data:{mime};base64,{encoded}"
 
 
+def image_result_content(text: str) -> str | list[dict[str, Any]]:
+    """从持久化的路径重建 read_image 的多模态工具结果。"""
+    if not text.startswith(IMAGE_RESULT_PREFIX):
+        return text
+    image_url = image_data_url(text[len(IMAGE_RESULT_PREFIX):])
+    if not image_url:
+        return text
+    return [
+        {"type": "text", "text": text},
+        {"type": "image_url", "image_url": {"url": image_url}},
+    ]
+
+
 def image_paths_from_text(content: str) -> list[str]:
     paths: list[str] = []
     for line in content.splitlines():
@@ -43,12 +57,12 @@ def image_paths_from_text(content: str) -> list[str]:
     return paths
 
 
-def message_content_with_images(content: str, supports_vision: bool) -> str | list[dict[str, Any]]:
-    """保留附件路径文本，并在视觉模型请求中追加图片内容。"""
-    if not supports_vision or ATTACHMENT_MARKER not in content:
+def message_content_with_images(content: str) -> str | list[dict[str, Any]]:
+    """保留附件路径文本，并在请求中追加图片内容。"""
+    if ATTACHMENT_MARKER not in content:
         return content
 
-    text, attachment_text = content.rsplit(ATTACHMENT_MARKER, 1)
+    _, attachment_text = content.rsplit(ATTACHMENT_MARKER, 1)
     image_urls: list[str] = []
     for path in image_paths_from_text(attachment_text):
         image_url = image_data_url(path)

@@ -1,41 +1,41 @@
 :root {
-  /* ─── Catppuccin Mocha ─── */
-  --bg-base: #1e1e2e;
-  --bg-mantle: #181825;
-  --bg-crust: #11111b;
-  --bg-surface0: #313244;
-  --bg-surface1: #45475a;
-  --bg-surface2: #585b70;
-  --bg-hover: #313244;
-  --bg-active: #45475a;
+  /* 浅色工作台：白色内容区、柔和侧栏、清晰的文字层级。 */
+  --bg-base: #ffffff;
+  --bg-mantle: #f7f8fa;
+  --bg-crust: #f2f4f7;
+  --bg-surface0: #ffffff;
+  --bg-surface1: #f4f6f9;
+  --bg-surface2: #e9edf3;
+  --bg-hover: #eef2f7;
+  --bg-active: #e9eef7;
 
-  --text: #cdd6f4;
-  --text-sub: #a6adc8;
-  --text-dim: #6c7086;
-  --text-placeholder: #585b70;
+  --text: #202631;
+  --text-sub: #526072;
+  --text-dim: #687587;
+  --text-placeholder: #a2aab6;
 
-  --blue: #89b4fa;
-  --blue-hover: #74a0f0;
-  --pink: #f5c2e7;
-  --green: #a6e3a1;
-  --yellow: #f9e2af;
-  --red: #f38ba8;
-  --mauve: #cba6f7;
-  --teal: #94e2d5;
+  --blue: #4b75d8;
+  --blue-hover: #365fc3;
+  --pink: #b94e8d;
+  --green: #198367;
+  --yellow: #a86c18;
+  --red: #c74955;
+  --mauve: #795bb5;
+  --teal: #237e80;
 
-  --border: #313244;
-  --border-light: #45475a;
+  --border: #e8ebf0;
+  --border-light: #dce2ea;
 
   /* ─── 尺寸 ─── */
-  --titlebar-h: 36px;
+  --titlebar-h: 38px;
   --statusbar-h: 24px;
-  --sidebar-w: 220px;
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
+  --sidebar-w: 270px;
+  --radius-sm: 8px;
+  --radius-md: 14px;
+  --radius-lg: 18px;
 
   /* ─── 字体 ─── */
-  --font-sans: 'Microsoft YaHei', 'Segoe UI', system-ui, sans-serif;
+  --font-sans: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
   --font-mono: 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
   --font-xs: 11px;
   --font-sm: 12px;
@@ -44,5 +44,5 @@
 
   /* ─── 过渡 ─── */
   --transition: 0.15s ease;
-  --shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+  --shadow: 0 12px 36px rgba(28, 43, 68, 0.12), 0 2px 8px rgba(28, 43, 68, 0.04);
 }

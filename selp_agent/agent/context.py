@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from datetime import date
 from ..logging_utils import get_logger
-from ..llm.vision import image_data_url, image_paths_from_text, message_content_with_images
+from ..llm.vision import image_data_url, image_paths_from_text, image_result_content, message_content_with_images
 
 logger = get_logger("selp_agent.agent.context")
 
@@ -91,7 +91,6 @@ def build_context(
     project_memory: str = "",
     skills: list[dict] | None = None,
     recent_messages: list[dict] | None = None,
-    supports_vision: bool = False,
 ) -> list[dict]:
     """组装模型输入上下文。"""
     system_sections = [system_prompt.strip()]
@@ -129,20 +128,19 @@ def build_context(
                 "content": f"【当前会话摘要】\n{session_summary}",
             }
         )
-        if supports_vision:
-            historical_images = [
-                {"type": "image_url", "image_url": {"url": url}}
-                for path in image_paths_from_text(session_summary)
-                if (url := image_data_url(path))
-            ]
-            if historical_images:
-                messages.append({
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": "以下是较早对话中引用的图片附件，请作为历史上下文参考。"},
-                        *historical_images,
-                    ],
-                })
+        historical_images = [
+            {"type": "image_url", "image_url": {"url": url}}
+            for path in image_paths_from_text(session_summary)
+            if (url := image_data_url(path))
+        ]
+        if historical_images:
+            messages.append({
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "以下是较早对话中引用的图片附件，请作为历史上下文参考。"},
+                    *historical_images,
+                ],
+            })
 
     # 按 kind 正确组装 OpenAI 格式的消息
     i = 0
@@ -153,7 +151,7 @@ def build_context(
         if kind == "user":
             messages.append({
                 "role": "user",
-                "content": message_content_with_images(item["content"], supports_vision),
+                "content": message_content_with_images(item["content"]),
             })
 
         elif kind == "assistant":
@@ -188,10 +186,13 @@ def build_context(
                 })
 
         elif kind == "tool_result":
+            content = item["content"]
+            if item.get("tool_name") == "read_image":
+                content = image_result_content(content)
             messages.append({
                 "role": "tool",
                 "tool_call_id": item.get("tool_call_id") or "",
-                "content": item["content"],
+                "content": content,
             })
 
         i += 1

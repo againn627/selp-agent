@@ -1,13 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, LoaderCircle, MessagesSquare } from 'lucide-react'
+import { ArrowDown, Atom, ChevronDown, FileText, LoaderCircle, MessagesSquare, Terminal, Wrench } from 'lucide-react'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import type { ChatBubble as ChatBubbleType } from '@/types'
-import ChatBubble from './ChatBubble'
+import ChatBubble, { ToolActionLabel } from './ChatBubble'
 import InputBar from './InputBar'
 
 const RETRYABLE_TOOLS = new Set([
   'read_file',
+  'read_image',
   'list_files',
   'glob_files',
   'grep_files',
@@ -45,29 +46,124 @@ function groupIntoTurns(bubbles: ChatBubbleType[]): ChatTurn[] {
   return turns
 }
 
-function ProcessGroup({ items, active, answerComplete }: { items: ChatBubbleType[]; active: boolean; answerComplete: boolean }) {
-  const running = active || items.some((item) => item.loading)
-  const [expanded, setExpanded] = useState(!answerComplete || running)
+const TOOL_SUMMARIES: Record<string, string> = {
+  run_shell: '执行了命令',
+  manage_background_process: '管理了进程',
+  read_file: '读取了文件',
+  read_image: '读取了图片',
+  write_file: '写入了文件',
+  edit_file: '编辑了文件',
+  list_files: '浏览了目录',
+  glob_files: '查找了文件',
+  grep_files: '搜索了代码',
+  web_fetch: '获取了网页',
+  call_agent: '探索了项目',
+  install_skill: '安装了技能',
+  save_as_skill: '保存了技能',
+  read_skill: '读取了技能',
+  read_memory: '读取了记忆',
+  save_memory: '保存了记忆',
+  plan: '更新了计划',
+}
+
+function completedAction(item: ChatBubbleType): string {
+  if (item.role === 'thinking') return '完成了分析'
+  if (item.role === 'sub_agent') return '探索了项目'
+  return TOOL_SUMMARIES[item.tool_name || ''] || `使用了 ${item.tool_name || '工具'}`
+}
+
+function formatElapsed(seconds: number): string {
+  const value = Math.max(0, Math.floor(seconds))
+  if (value < 60) return `${value}秒`
+  const minutes = Math.floor(value / 60)
+  return `${minutes}分${value % 60}秒`
+}
+
+function ProcessStepGroup({ items }: { items: ChatBubbleType[] }) {
+  const [expanded, setExpanded] = useState(false)
+  const current = [...items].reverse().find((item) => item.loading)
+  const actions = new Set<string>()
+  for (const item of items) {
+    if (item.role === 'thinking') continue
+    actions.add(completedAction(item))
+  }
+  const labels = [...actions]
+  const activeItem = current?.role === 'sub_agent'
+    ? [...(current.children || [])].reverse().find((item) => item.loading && (item.role === 'tool' || item.role === 'thinking')) || current
+    : current
+  const summary = activeItem
+    ? activeItem.role === 'thinking' ? '正在分析' : '探索项目'
+    : labels.length ? labels.join('、') : '已完成分析'
+  const tool = [...items].reverse().find((item) => item.role === 'tool')?.tool_name
+  const Icon = activeItem?.role === 'thinking' ? Atom : activeItem?.role === 'sub_agent' ? Wrench
+    : tool === 'run_shell' || tool === 'manage_background_process'
+    ? Terminal : tool?.includes('file') ? FileText : tool ? Wrench : Atom
+
+  return (
+    <div className="process-step-group">
+      <button className="process-step-group__summary" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
+        {activeItem?.role === 'tool'
+          ? <ToolActionLabel bubble={activeItem} />
+          : <><Icon size={15} strokeWidth={1.8} aria-hidden="true" /><span title={summary}>{summary}</span></>}
+        <ChevronDown className={`process-group__chevron ${expanded ? 'process-group__chevron--open' : ''}`} size={14} aria-hidden="true" />
+      </button>
+      {expanded && <div className="process-step-group__details">
+        {items.map((item) => <ChatBubble key={item.id} bubble={item} showMeta={false} />)}
+      </div>}
+    </div>
+  )
+}
+
+function ProcessGroup({ items, active, startedAt, completedAt }: {
+  items: ChatBubbleType[]
+  active: boolean
+  startedAt?: number
+  completedAt?: number
+}) {
+  const [expanded, setExpanded] = useState(true)
+  const [now, setNow] = useState(() => Date.now() / 1000)
 
   useEffect(() => {
-    if (running) setExpanded(true)
-    else if (answerComplete) setExpanded(false)
-  }, [running, answerComplete])
+    if (!active || !startedAt) return
+    const timer = window.setInterval(() => setNow(Date.now() / 1000), 1000)
+    return () => window.clearInterval(timer)
+  }, [active, startedAt])
 
-  if (items.length === 0) return null
+  const steps = items.filter((item) => item.role !== 'assistant').length
+  const elapsed = startedAt && (active || completedAt)
+    ? formatElapsed((active ? now : completedAt!) - startedAt)
+    : null
+  const segments: Array<{ id: number; message?: ChatBubbleType; steps?: ChatBubbleType[] }> = []
+  let pending: ChatBubbleType[] = []
+  for (const item of items) {
+    if (item.role === 'assistant') {
+      if (pending.length) {
+        segments.push({ id: pending[0].id, steps: pending })
+        pending = []
+      }
+      segments.push({ id: item.id, message: item })
+    } else {
+      pending.push(item)
+    }
+  }
+  if (pending.length) segments.push({ id: pending[0].id, steps: pending })
 
   return (
     <div className={`process-group ${expanded ? 'process-group--expanded' : ''}`}>
-      <button className="process-group__summary" onClick={() => setExpanded(!expanded)}>
-        <span className={`disclosure-icon ${expanded ? 'disclosure-icon--open' : ''}`} aria-hidden="true" />
-        {running && <span className="process-group__indicator process-group__indicator--running" aria-hidden="true" />}
-        <span>{running ? '正在处理' : `已完成 ${items.length} 个步骤`}</span>
+      <button className="process-group__summary" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
+        <span className="process-group__state">{active ? '处理中' : '已完成'}</span>
+        {elapsed && <span className="process-group__meta">用时 {elapsed}</span>}
+        <span className="process-group__meta">{steps} 个步骤</span>
+        <ChevronDown className={`process-group__chevron ${expanded ? 'process-group__chevron--open' : ''}`} size={14} aria-hidden="true" />
       </button>
-      {expanded && (
-        <div className="process-group__content">
-          {items.map((item) => <ChatBubble key={item.id} bubble={item} showMeta={false} />)}
-        </div>
-      )}
+      {expanded && <div className="process-group__timeline">
+        {segments.map((segment) => segment.message
+          ? <ChatBubble key={segment.id} bubble={segment.message} showMeta={false} />
+          : <ProcessStepGroup
+              key={segment.id}
+              items={segment.steps!}
+            />)}
+      </div>}
     </div>
   )
 }
@@ -167,7 +263,7 @@ export default function ChatPanel() {
 
   const currentSession = sessions.find((session) => session.id === currentSessionId)
 
-  const showTurnTooltip = (event: React.MouseEvent<HTMLButtonElement>, label: string) => {
+  const showTurnTooltip = (event: { currentTarget: HTMLButtonElement }, label: string) => {
     const shell = event.currentTarget.closest('.chat-scroll-shell')
     if (!shell) return
     const buttonRect = event.currentTarget.getBoundingClientRect()
@@ -230,7 +326,11 @@ export default function ChatPanel() {
         )}
 
         <div className="chat-panel" ref={scrollRef} onScroll={handleScroll}>
-          {turns.length === 0 && !loading && <div className="chat-empty">开始与 AI 对话</div>}
+          {turns.length === 0 && !loading && <div className="chat-empty">
+            <div className="chat-empty__mark"><MessagesSquare size={25} strokeWidth={1.7} /></div>
+            <h2>开始一段新对话</h2>
+            <p>在下方输入问题，或添加文件与图片。</p>
+          </div>}
           {loadingOlderMessages && <div className="chat-history-loading">正在加载更早消息...</div>}
           <div className="chat-thread">
             {turns.map((turn, index) => {
@@ -263,7 +363,12 @@ export default function ChatPanel() {
                       onEdit={() => startEditing(currentSessionId, turn.user!.message_id!, turn.user!.content)}
                     />
                   )}
-                  <ProcessGroup items={process} active={active} answerComplete={Boolean(answer)} />
+                  {(process.length > 0 || answer) && <ProcessGroup
+                    items={process}
+                    active={active}
+                    startedAt={turn.user?.created_at}
+                    completedAt={answer?.created_at || lastItem?.created_at}
+                  />}
                   {answer && <ChatBubble bubble={answer} />}
                 </section>
               )

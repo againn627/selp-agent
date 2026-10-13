@@ -71,13 +71,29 @@ class SubMemory:
         llm: Any | None = None,
         tool_call_id: str | None = None,
     ) -> int:
+        content = self.format_large_tool_result(session_id, tool_call_id, result)
         return self._add_message(
-            session_id, "tool", "tool_result", result,
+            session_id, "tool", "tool_result", content,
             tool_name=name, tool_call_id=tool_call_id,
         )
 
     def format_large_tool_result(self, session_id: str, tool_call_id: str | None, result: str) -> str:
-        return result
+        max_chars = 12_000
+        if len(result) <= max_chars:
+            return result
+        self.logger.info(
+            "子 Agent 工具结果已截断: session_id=%s tool_call_id=%s chars=%s",
+            session_id, tool_call_id, len(result),
+        )
+        return (
+            f"工具结果过长（共 {len(result)} 字符），仅显示前 10000 字符。"
+            "请缩小路径或搜索模式后重试，不要根据截断结果推断完整文件列表。\n\n"
+            + result[:10_000]
+        )
+
+    def get_session_status(self, session_id: str) -> str:
+        row = self.store.fetchone("SELECT status FROM sub_sessions WHERE id = ?", (session_id,))
+        return str(row["status"]) if row else "error"
 
     def build_prompt_messages(
         self,

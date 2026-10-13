@@ -15,6 +15,8 @@ from .agent.context import build_system_prompt
 from .agent_runtime import ProjectContext, RunContext, RunManager
 from .config import DATABASE_PATH, USER_DATA_DIR, _hash_path, get_active_model, get_compaction_settings, load_config_dict
 from .llm.client import LLMClient
+from .llm.codebuddy import CodeBuddyClient
+from .llm.provider import ModelProvider
 from .logging_utils import get_logger, setup_logging
 from .memory import MemoryManager
 from .memory.store import MemoryStore
@@ -56,25 +58,29 @@ class BackendApp:
             self.store.sessions.create_session("default", "默认会话")
 
     def _init_llm(self) -> None:
-        model = get_active_model()
-        self.model_name = model.get("model", "未知模型") if model else "无模型"
+        selected = get_active_model()
+        self.model_name = selected[1] if selected else "无模型"
 
     @staticmethod
-    def _llm_from_config(model: dict[str, Any]) -> LLMClient:
+    def _llm_from_config(provider: dict[str, Any], model_id: str) -> ModelProvider:
+        if provider["type"] == "codebuddy":
+            return CodeBuddyClient(
+                model=model_id,
+            )
         return LLMClient(
-            api_key=model.get("api_key", ""),
-            base_url=model.get("base_url", ""),
-            model=model.get("model", ""),
-            temperature=model.get("temperature", 0.7),
-            max_tokens=model.get("max_tokens", 20481),
-            vision=model.get("vision", "unsupported"),
+            api_key=provider["api_key"],
+            base_url=provider["base_url"],
+            model=model_id,
+            temperature=provider.get("temperature", 0.7),
+            max_tokens=provider.get("max_tokens", 8192),
         )
 
-    def create_llm(self) -> tuple[LLMClient, str]:
-        model = get_active_model()
-        if not model:
-            raise ValueError("尚未配置模型，请先添加模型")
-        return self._llm_from_config(model), str(model.get("id") or "")
+    def create_llm(self) -> tuple[ModelProvider, str]:
+        selected = get_active_model()
+        if not selected:
+            raise ValueError("尚未选择模型，请先添加提供商")
+        provider, model_id = selected
+        return self._llm_from_config(provider, model_id), f"{provider['id']}:{model_id}"
 
     def get_project_context(self, project_id: str) -> ProjectContext:
         record = self.store.projects.get(project_id)
@@ -190,13 +196,14 @@ def status() -> dict[str, Any]:
     }
 
 
-from .api import chat, memories, messages, models, projects, runtime, sessions, settings, skills  # noqa: E402
+from .api import chat, codebuddy, memories, messages, providers, projects, runtime, sessions, settings, skills  # noqa: E402
 
 app.include_router(sessions.router)
 app.include_router(messages.router)
 app.include_router(chat.router)
 app.include_router(memories.router)
-app.include_router(models.router)
+app.include_router(providers.router)
+app.include_router(codebuddy.router)
 app.include_router(projects.router)
 app.include_router(runtime.router)
 app.include_router(settings.router)

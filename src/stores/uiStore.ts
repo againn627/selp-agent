@@ -1,7 +1,5 @@
 import { create } from 'zustand'
-import type { ModelConfig } from '@/types'
-
-export type SettingsTab = 'models' | 'projects' | 'memory' | 'skills' | 'general' | 'runtime'
+export type SettingsTab = 'providers' | 'projects' | 'memory' | 'skills' | 'general' | 'runtime'
 
 interface ConfirmConfig {
   message: string
@@ -25,11 +23,11 @@ interface UIState {
   closeSettings: () => void
   setSettingsTab: (tab: SettingsTab) => void
 
-  // 模型弹窗
-  modelDialogOpen: boolean
-  editingModel: ModelConfig | null
-  openModelDialog: (model?: ModelConfig) => void
-  closeModelDialog: () => void
+  // 提供商弹窗
+  providerDialogOpen: boolean
+  editingProviderId: string | null
+  openProviderDialog: (providerId?: string) => void
+  closeProviderDialog: () => void
 
   // 项目弹窗
   projectDialogOpen: boolean
@@ -59,15 +57,15 @@ interface UIState {
 
 export const useUIStore = create<UIState>((set) => ({
   settingsOpen: false,
-  settingsTab: 'models',
-  openSettings: (tab) => set({ settingsOpen: true, settingsTab: tab || 'models' }),
+  settingsTab: 'providers',
+  openSettings: (tab) => set({ settingsOpen: true, settingsTab: tab || 'providers' }),
   closeSettings: () => set({ settingsOpen: false }),
   setSettingsTab: (tab) => set({ settingsTab: tab }),
 
-  modelDialogOpen: false,
-  editingModel: null,
-  openModelDialog: (model) => set({ modelDialogOpen: true, editingModel: model || null }),
-  closeModelDialog: () => set({ modelDialogOpen: false, editingModel: null }),
+  providerDialogOpen: false,
+  editingProviderId: null,
+  openProviderDialog: (providerId) => set({ providerDialogOpen: true, editingProviderId: providerId || null }),
+  closeProviderDialog: () => set({ providerDialogOpen: false, editingProviderId: null }),
 
   projectDialogOpen: false,
   editingProjectHashId: null,

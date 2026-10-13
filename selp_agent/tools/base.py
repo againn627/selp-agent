@@ -4,9 +4,24 @@ from __future__ import annotations
 
 import inspect
 import json
+from dataclasses import dataclass
 from typing import Any, Callable
 
 from ..logging_utils import get_logger
+
+
+@dataclass
+class ToolResult:
+    text: str
+    image_url: str | None = None
+
+    def model_content(self) -> str | list[dict]:
+        if not self.image_url:
+            return self.text
+        return [
+            {"type": "text", "text": self.text},
+            {"type": "image_url", "image_url": {"url": self.image_url}},
+        ]
 
 
 class ToolDef:
@@ -15,7 +30,7 @@ class ToolDef:
         name: str,
         description: str,
         parameters: dict,
-        handler: Callable[..., str],
+        handler: Callable[..., str | ToolResult],
     ):
         self.name = name
         self.description = description
@@ -56,7 +71,7 @@ class ToolRegistry:
                 new_registry._tools[name] = tool
         return new_registry
 
-    def execute(self, name: str, context: dict[str, Any] | None = None, **kwargs: Any) -> str:
+    def execute(self, name: str, context: dict[str, Any] | None = None, **kwargs: Any) -> str | ToolResult:
         tool = self._tools.get(name)
         if not tool:
             self.logger.warning("调用未知工具: %s", name)

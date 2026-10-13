@@ -2,7 +2,7 @@
 .dialog-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.4);
+  background: rgba(27, 39, 58, 0.28);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -18,7 +18,7 @@
   box-shadow: var(--shadow);
   min-width: 400px;
   max-width: 90vw;
-  max-height: 80vh;
+  max-height: 86vh;
   display: flex;
   flex-direction: column;
   animation: dialog-in 0.2s ease;
@@ -52,7 +52,7 @@
   font-size: 18px;
   transition: background var(--transition);
 }
-.dialog__close:hover { background: var(--bg-surface0); color: var(--text); }
+.dialog__close:hover { background: var(--bg-hover); color: var(--text); }
 
 .dialog__body {
   padding: 20px;
@@ -83,36 +83,34 @@
   font-size: var(--font-xs);
 }
 
-.vision-options {
-  display: inline-flex;
-  gap: 3px;
-  padding: 3px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-surface0);
-}
-.vision-option {
-  min-width: 72px;
-  height: 28px;
-  padding: 0 12px;
-  border-radius: 4px;
-  color: var(--text-dim);
-  font-size: var(--font-sm);
-}
-.vision-option:hover { color: var(--text); background: var(--bg-surface1); }
-.vision-option--active {
-  color: var(--text);
-  background: var(--bg-surface2);
-  box-shadow: 0 0 0 1px var(--border-light) inset;
-}
+.provider-dialog { width: min(600px, 92vw); }
+.provider-kind-list { display: flex; gap: 8px; }
+.provider-kind { flex: 1; padding: 8px; border: 1px solid var(--border-light); border-radius: var(--radius-sm); background: var(--bg-base); color: var(--text-sub); font-size: var(--font-sm); }
+.provider-kind:hover, .provider-kind--active { border-color: #adc4ef; background: #f2f6ff; color: var(--blue); }
+.provider-kind--active { box-shadow: inset 0 0 0 1px #adc4ef; font-weight: 600; }
+.provider-kind:disabled { opacity: 0.4; cursor: not-allowed; }
+.provider-models-heading, .provider-catalog__actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 16px 0 10px; }
+.provider-models-heading { color: var(--text-sub); font-size: var(--font-sm); }
+.provider-model-row { display: flex; gap: 6px; margin-bottom: 8px; }
+.provider-model-row > :first-child { flex: 1.2; min-width: 0; }
+.provider-model-row > :nth-child(2) { flex: 1; min-width: 0; }
+.provider-catalog { padding: 12px; margin: 10px 0; border: 1px solid var(--border-light); border-radius: var(--radius-sm); background: var(--bg-mantle); }
+.provider-catalog__heading { color: var(--text-sub); font-size: var(--font-sm); margin-bottom: 6px; }
+.provider-catalog__toolbar { display: flex; gap: 8px; margin-bottom: 8px; }
+.provider-catalog__toolbar .form-input { flex: 1; min-width: 0; }
+.provider-catalog__list { max-height: 240px; overflow-y: auto; }
+.provider-catalog__row { display: flex; align-items: center; gap: 8px; padding: 6px 2px; font-size: var(--font-sm); }
+.provider-catalog__row small { margin-left: auto; color: var(--text-dim); }
+.provider-catalog__actions { justify-content: flex-end; margin-bottom: 0; }
+.provider-advanced-toggle { display: block; margin: 16px 0 8px; color: var(--text-dim); font-size: var(--font-sm); }
 
 .form-input,
 .form-select,
 .form-textarea {
   width: 100%;
   padding: 8px 12px;
-  background: var(--bg-surface0);
-  border: 1px solid var(--border);
+  background: var(--bg-base);
+  border: 1px solid var(--border-light);
   border-radius: var(--radius-sm);
   font-size: var(--font-base);
   color: var(--text);
@@ -120,7 +118,7 @@
 }
 .form-input:focus,
 .form-select:focus,
-.form-textarea:focus { border-color: var(--blue); }
+.form-textarea:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(75, 117, 216, 0.1); }
 
 .form-textarea {
   resize: vertical;
@@ -180,16 +178,16 @@
 
 .btn--primary {
   background: var(--blue);
-  color: var(--bg-crust);
+  color: #fff;
 }
 .btn--primary:hover { background: var(--blue-hover); }
 
 .btn--secondary {
-  background: var(--bg-surface0);
+  background: var(--bg-base);
   color: var(--text);
   border-color: var(--border);
 }
-.btn--secondary:hover { background: var(--bg-surface1); }
+.btn--secondary:hover { background: var(--bg-hover); border-color: #cbd6e4; }
 
 .btn--danger {
   background: var(--red);
@@ -200,7 +198,7 @@
 .btn--ghost {
   color: var(--text-sub);
 }
-.btn--ghost:hover { background: var(--bg-surface0); color: var(--text); }
+.btn--ghost:hover { background: var(--bg-hover); color: var(--text); }
 
 .btn:disabled { opacity: 0.4; cursor: not-allowed; }
 
