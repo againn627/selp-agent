@@ -22,6 +22,22 @@ RETRYABLE_TOOLS = {
 }
 
 
+@router.get("/api/sessions/{session_id}/changes")
+def list_changes(session_id: str) -> dict:
+    backend = get_backend()
+    if not backend.store.sessions.get_session(session_id):
+        raise HTTPException(404, "会话不存在")
+    return {"changes": backend.store.changes.list(session_id)}
+
+
+@router.get("/api/sessions/{session_id}/changes/{run_id}")
+def get_changes(session_id: str, run_id: str) -> dict:
+    changes = get_backend().store.changes.get(session_id, run_id)
+    if changes is None:
+        raise HTTPException(404, "变更记录不存在")
+    return changes
+
+
 def _enrich_sub_agent(messages: list[dict], sub_memory: SubMemory) -> None:
     import json
     for item in messages:

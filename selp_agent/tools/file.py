@@ -101,6 +101,9 @@ def _write_file(path: str, content: str, context=None) -> str:
         return f"不允许访问 selp-agent 项目目录: {p}"
     if _is_memory_rules_path(p):
         return f"不允许修改记忆维护规范文件: {p}"
+    recorder = (context or {}).get("change_recorder")
+    if recorder is not None:
+        recorder.capture_before(p)
     p.parent.mkdir(parents=True, exist_ok=True)
     try:
         with open(p, "w", encoding="utf-8") as f:
@@ -119,6 +122,9 @@ def _edit_file(path: str, old_string: str, new_string: str, replace_all: bool = 
         return f"不允许访问 selp-agent 项目目录: {p}"
     if _is_memory_rules_path(p):
         return f"不允许修改记忆维护规范文件: {p}"
+    recorder = (context or {}).get("change_recorder")
+    if recorder is not None:
+        recorder.capture_before(p)
 
     # 文件不存在时，空 old_string 表示创建新文件
     if not p.exists():

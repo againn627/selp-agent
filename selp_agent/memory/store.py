@@ -10,6 +10,7 @@ from typing import Any, Iterator
 
 from ..config import DATABASE_PATH
 from ..logging_utils import get_logger
+from .change_store import ChangeStore
 from .plan_store import PlanStore
 from .project_store import ProjectStore
 from .session_store import SessionStore
@@ -36,6 +37,7 @@ class MemoryStore:
 
         self.projects = ProjectStore(self)
         self.sessions = SessionStore(self)
+        self.changes = ChangeStore(self)
         self.summaries = SummaryStore(self)
         self.plans = PlanStore(self)
         self.projects.ensure_default()
@@ -152,6 +154,18 @@ class MemoryStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_runs_project_id ON runs(project_id);
                 CREATE INDEX IF NOT EXISTS idx_runs_session_id ON runs(session_id);
+
+                CREATE TABLE IF NOT EXISTS run_changes (
+                    run_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    user_message_id INTEGER NOT NULL,
+                    summary_json TEXT NOT NULL,
+                    details_json TEXT NOT NULL,
+                    partial INTEGER NOT NULL DEFAULT 0,
+                    FOREIGN KEY (run_id) REFERENCES runs(id) ON DELETE CASCADE,
+                    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_run_changes_session_id ON run_changes(session_id);
 
                 """
             )

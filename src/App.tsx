@@ -33,16 +33,6 @@ export default function App() {
     init()
   }, [])
 
-  // 消息完成后刷新会话列表（更新标题）
-  const loading = useChatStore((s) => s.loading)
-  const prevLoadingRef = useState({ val: false })[0]
-  useEffect(() => {
-    if (prevLoadingRef.val && !loading) {
-      useSessionStore.getState().fetchSessions()
-    }
-    prevLoadingRef.val = loading
-  }, [loading])
-
   if (!ready) {
     return (
       <div style={{

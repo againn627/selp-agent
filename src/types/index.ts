@@ -58,6 +58,7 @@ export type SSEEventType =
   | 'compact_start' | 'compact_end'
   | 'finished' | 'error'
   | 'cancelled'
+  | 'changes_updated'
   | 'sub_agent_start' | 'sub_agent_end'
 
 export interface SSEEvent {

@@ -374,6 +374,7 @@ def _execute_turn(
                                 "cancelled": cancelled,
                                 "plan_store": memory.store.plans,
                                 "is_sub_agent": is_sub_agent,
+                                "change_recorder": getattr(memory, "change_recorder", None),
                             }
                             project = getattr(memory, "project_context", None)
                             if project is not None:

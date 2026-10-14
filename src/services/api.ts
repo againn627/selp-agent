@@ -93,6 +93,30 @@ export function loadTurns(sessionId: string): Promise<{ session_id: string; turn
   return get(`/api/sessions/${sessionId}/turns`)
 }
 
+export interface ChangedFile {
+  path: string
+  status: 'added' | 'modified' | 'deleted'
+  added: number
+  deleted: number
+  note: string
+  diff?: string
+}
+
+export interface ChangeSummary {
+  run_id: string
+  user_message_id: number
+  files: ChangedFile[]
+  partial: boolean
+}
+
+export function loadChanges(sessionId: string): Promise<{ changes: ChangeSummary[] }> {
+  return get(`/api/sessions/${sessionId}/changes`)
+}
+
+export function loadChangeDetail(sessionId: string, runId: string): Promise<{ files: ChangedFile[]; partial: boolean }> {
+  return get(`/api/sessions/${sessionId}/changes/${runId}`)
+}
+
 export function loadMessages(sessionId: string, beforeId?: number): Promise<MessagePage> {
   const query = beforeId === undefined ? '' : `?before_id=${encodeURIComponent(beforeId)}`
   return get(`/api/sessions/${sessionId}/messages${query}`)

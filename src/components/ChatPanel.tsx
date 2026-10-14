@@ -4,7 +4,9 @@ import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import type { ChatBubble as ChatBubbleType } from '@/types'
 import ChatBubble, { ToolActionLabel } from './ChatBubble'
+import ChangeReview from './ChangeReview'
 import InputBar from './InputBar'
+import * as api from '@/services/api'
 
 const RETRYABLE_TOOLS = new Set([
   'read_file',
@@ -170,6 +172,7 @@ function ProcessGroup({ items, active, startedAt, completedAt }: {
 
 export default function ChatPanel() {
   const bubbles = useChatStore((state) => state.bubbles)
+  const changesVersion = useChatStore((state) => state.changesVersion)
   const loading = useChatStore((state) => state.loading)
   const statusText = useChatStore((state) => state.statusText)
   const loadingOlderMessages = useChatStore((state) => state.loadingOlderMessages)
@@ -187,8 +190,19 @@ export default function ChatPanel() {
   const turnRefs = useRef(new Map<number, HTMLElement>())
   const [showScrollToBottom, setShowScrollToBottom] = useState(false)
   const [activeTurnId, setActiveTurnId] = useState<number | null>(null)
+  const [changes, setChanges] = useState<Record<number, api.ChangeSummary>>({})
   const [hoveredTurn, setHoveredTurn] = useState<{ text: string; top: number; left: number } | null>(null)
   const turns = useMemo(() => groupIntoTurns(bubbles), [bubbles])
+
+  useEffect(() => {
+    setChanges({})
+    if (!currentSessionId) return
+    let current = true
+    void api.loadChanges(currentSessionId).then(({ changes: reports }) => {
+      if (current) setChanges(Object.fromEntries(reports.map((report) => [report.user_message_id, report])))
+    }).catch(() => undefined)
+    return () => { current = false }
+  }, [currentSessionId, changesVersion])
 
   const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
     const element = scrollRef.current
@@ -370,6 +384,10 @@ export default function ChatPanel() {
                     completedAt={answer?.created_at || lastItem?.created_at}
                   />}
                   {answer && <ChatBubble bubble={answer} />}
+                  {turn.user?.message_id && changes[turn.user.message_id] && <ChangeReview
+                    sessionId={currentSessionId}
+                    summary={changes[turn.user.message_id]}
+                  />}
                 </section>
               )
             })}

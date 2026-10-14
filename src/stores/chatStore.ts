@@ -5,6 +5,7 @@ import { useSessionStore } from '@/stores/sessionStore'
 
 interface SessionChat {
   bubbles: ChatBubble[]
+  changesVersion: number
   turnSummaries: api.TurnSummary[]
   contextTokens: number | null
   contextLimit: number
@@ -30,7 +31,7 @@ const nextId = () => ++bubbleId
 
 function emptyChat(): SessionChat {
   return {
-    bubbles: [], turnSummaries: [], contextTokens: null, contextLimit: 150000, contextEstimated: true, loading: false, loadingOlderMessages: false,
+    bubbles: [], changesVersion: 0, turnSummaries: [], contextTokens: null, contextLimit: 150000, contextEstimated: true, loading: false, loadingOlderMessages: false,
     hasMoreMessages: false, oldestMessageId: null, statusText: '就绪',
     thinkingId: null, assistantId: null, toolIds: new Map(),
     subAgentId: null, subThinkingId: null, subAssistantId: null, subToolIds: new Map(),
@@ -107,6 +108,7 @@ function mergeHistory(older: ChatBubble[], current: ChatBubble[]): ChatBubble[] 
 
 interface ChatState {
   bubbles: ChatBubble[]
+  changesVersion: number
   turnSummaries: api.TurnSummary[]
   contextTokens: number | null
   contextLimit: number
@@ -135,6 +137,7 @@ interface ChatState {
 function view(chat: SessionChat, sessionId: string) {
   return {
     bubbles: [...chat.bubbles],
+    changesVersion: chat.changesVersion,
     turnSummaries: [...chat.turnSummaries],
     contextTokens: chat.contextTokens,
     contextLimit: chat.contextLimit,
@@ -284,6 +287,13 @@ export const useChatStore = create<ChatState>((set, get) => {
         if (error?.name !== 'AbortError') get().handleSSEEvent(sessionId, { type: 'error', error: error?.message || String(error) })
       } finally {
         controllers.delete(sessionId)
+        // The backend closes the SSE stream only after it clears the run's
+        // running state. Refreshing on the earlier "finished" event races it.
+        try {
+          await useSessionStore.getState().fetchSessions()
+        } catch {
+          // The local terminal event has already updated this session's status.
+        }
       }
     },
 
@@ -296,11 +306,12 @@ export const useChatStore = create<ChatState>((set, get) => {
       const finishStop = () => {
         chat.loading = false
         chat.statusText = '已停止'
+        chat.changesVersion += 1
         chat.bubbles = chat.bubbles.map(stopBubble)
         useSessionStore.getState().setSessionRunning(sessionId, false)
         sync(sessionId)
       }
-      if (cancelStatus === 'cancelled' || cancelStatus === 'nothing') {
+      if (cancelStatus === 'nothing') {
         finishStop()
         return
       }
@@ -378,6 +389,9 @@ export const useChatStore = create<ChatState>((set, get) => {
       }
 
       switch (event.type) {
+        case 'changes_updated':
+          chat.changesVersion += 1
+          break
         case 'user_message':
           chat.bubbles.push({ id: nextId(), role: 'user', content: event.text || '', message_id: event.message_id, created_at: Date.now() / 1000 })
           if (event.message_id) {
