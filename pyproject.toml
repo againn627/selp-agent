@@ -17,9 +17,6 @@ dependencies = [
 [project.scripts]
 selp = "selp_agent.server:main"
 
-[project.optional-dependencies]
-test = ["pytest>=8.0"]
-
 [tool.setuptools.packages.find]
 include = ["selp_agent*"]
 exclude = ["selp_data*"]

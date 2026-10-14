@@ -92,6 +92,16 @@ def _read_image(path: str, context=None) -> str | ToolResult:
     return ToolResult(f"{IMAGE_RESULT_PREFIX}{p}", image_url=image_url)
 
 
+def _write_text(path: Path, content: str, recorder) -> None:
+    before = recorder.capture_before(path) if recorder is not None else None
+    try:
+        with open(path, "w", encoding="utf-8") as file:
+            file.write(content)
+    finally:
+        if recorder is not None:
+            recorder.capture_after(path, before)
+
+
 def _write_file(path: str, content: str, context=None) -> str:
     try:
         p = resolve_project_path(path, (context or {}).get("project"))
@@ -102,12 +112,9 @@ def _write_file(path: str, content: str, context=None) -> str:
     if _is_memory_rules_path(p):
         return f"不允许修改记忆维护规范文件: {p}"
     recorder = (context or {}).get("change_recorder")
-    if recorder is not None:
-        recorder.capture_before(p)
     p.parent.mkdir(parents=True, exist_ok=True)
     try:
-        with open(p, "w", encoding="utf-8") as f:
-            f.write(content)
+        _write_text(p, content, recorder)
         return f"已写入: {p} ({len(content)} 字符)"
     except Exception as e:
         return f"写入失败: {e}"
@@ -123,16 +130,13 @@ def _edit_file(path: str, old_string: str, new_string: str, replace_all: bool = 
     if _is_memory_rules_path(p):
         return f"不允许修改记忆维护规范文件: {p}"
     recorder = (context or {}).get("change_recorder")
-    if recorder is not None:
-        recorder.capture_before(p)
 
     # 文件不存在时，空 old_string 表示创建新文件
     if not p.exists():
         if old_string == "":
             p.parent.mkdir(parents=True, exist_ok=True)
             try:
-                with open(p, "w", encoding="utf-8") as f:
-                    f.write(new_string)
+                _write_text(p, new_string, recorder)
                 return f"已创建: {p} ({len(new_string)} 字符)"
             except Exception as e:
                 return f"创建文件失败: {e}"
@@ -154,8 +158,7 @@ def _edit_file(path: str, old_string: str, new_string: str, replace_all: bool = 
         if content != "":
             return " old_string 为空时只能用于创建新文件或覆盖空文件"
         try:
-            with open(p, "w", encoding="utf-8") as f:
-                f.write(new_string)
+            _write_text(p, new_string, recorder)
             return f"已写入: {p} ({len(new_string)} 字符)"
         except Exception as e:
             return f"写入失败: {e}"
@@ -176,8 +179,7 @@ def _edit_file(path: str, old_string: str, new_string: str, replace_all: bool = 
     updated = content.replace(old_string, new_string) if replace_all else content.replace(old_string, new_string, 1)
 
     try:
-        with open(p, "w", encoding="utf-8") as f:
-            f.write(updated)
+        _write_text(p, updated, recorder)
         return f"已更新: {p}（替换 {'全部' if replace_all else '1'} 处，共 {len(updated)} 字符）"
     except Exception as e:
         return f"写入失败: {e}"

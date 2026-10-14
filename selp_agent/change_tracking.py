@@ -1,31 +1,23 @@
-"""Capture a bounded before/after view of files changed during one agent run."""
+"""Record net file changes made by file editing tools during one agent run."""
 
 from __future__ import annotations
 
 import difflib
-import os
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from .agent_runtime import ProjectContext
 from .tools.file import _is_restricted_path
 
 
-MAX_FILES = 10_000
 MAX_FILE_BYTES = 256 * 1024
-MAX_TOTAL_BYTES = 32 * 1024 * 1024
 MAX_DIFF_CHARS = 200_000
 MAX_TOTAL_DIFF_CHARS = 2_000_000
 MAX_CHANGES = 200
 MAX_LINES = 6_000
-SKIP_DIRS = {".git", ".svn", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".next"}
 
 
 @dataclass(frozen=True)
 class FileState:
-    size: int
-    modified_ns: int
     data: bytes | None
 
 
@@ -40,69 +32,15 @@ def _read_state(path: Path) -> FileState | None:
                 captured = file.read(MAX_FILE_BYTES + 1)
             if len(captured) <= MAX_FILE_BYTES:
                 data = captured
-        return FileState(stat.st_size, stat.st_mtime_ns, data)
+        return FileState(data)
     except OSError:
         return None
 
 
-def _paths(root: Path):
-    if root.is_file():
-        yield root
-        return
-    if not root.is_dir() or _is_restricted_path(root):
-        return
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-            capture_output=True, timeout=5, check=False,
-        )
-        if result.returncode == 0 and len(result.stdout) <= 4 * 1024 * 1024:
-            for name in result.stdout.split(b"\0"):
-                if name:
-                    yield root / os.fsdecode(name)
-            return
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-    for directory, names, files in os.walk(root):
-        names[:] = sorted(name for name in names if name not in SKIP_DIRS and not (Path(directory) / name).is_symlink())
-        for name in sorted(files):
-            yield Path(directory) / name
-
-
-def _scan(roots: tuple[Path, ...]) -> tuple[dict[Path, FileState], bool]:
-    states: dict[Path, FileState] = {}
-    total_bytes = 0
-    complete = True
-    for root in roots:
-        for candidate in _paths(root):
-            if len(states) >= MAX_FILES:
-                complete = False
-                break
-            if candidate.is_symlink():
-                continue
-            path = candidate.resolve()
-            if path in states:
-                continue
-            state = _read_state(path)
-            if state is None:
-                continue
-            if state.data is not None:
-                if total_bytes + len(state.data) > MAX_TOTAL_BYTES:
-                    state = FileState(state.size, state.modified_ns, None)
-                    complete = False
-                else:
-                    total_bytes += len(state.data)
-            states[path] = state
-        if len(states) >= MAX_FILES:
-            complete = False
-            break
-    return states, complete
-
-
 def _diff(path: Path, before: FileState | None, after: FileState | None) -> dict | None:
-    if before == after or (before and after and before.data is not None and before.data == after.data):
+    if before == after:
         return None
-    if before and after and before.data is None and after.data is None and (before.size, before.modified_ns) == (after.size, after.modified_ns):
+    if before and after and (before.data is None or after.data is None):
         return None
     kind = "added" if before is None else "deleted" if after is None else "modified"
     result = {"path": str(path), "status": kind, "added": 0, "deleted": 0, "note": "", "diff": ""}
@@ -136,38 +74,30 @@ def _diff(path: Path, before: FileState | None, after: FileState | None) -> dict
 
 
 class ChangeRecorder:
-    """One recorder per run; file tools may add paths outside the scanned roots."""
+    """Keep the first before-state and latest after-state of edited files."""
 
-    def __init__(self, project: ProjectContext):
-        self.roots = tuple(dict.fromkeys(path.resolve() for path in (project.root_path, *project.auxiliary_paths) if path))
-        self.before, self.before_complete = _scan(self.roots)
-        self.before_complete = self.before_complete and bool(self.roots)
-        self.extra: set[Path] = set()
+    def __init__(self):
+        self.before: dict[Path, FileState | None] = {}
+        self.after: dict[Path, FileState | None] = {}
 
-    def capture_before(self, path: Path) -> None:
+    def capture_before(self, path: Path) -> FileState | None:
+        return _read_state(path)
+
+    def capture_after(self, path: Path, before: FileState | None) -> None:
         path = path.resolve()
-        if _is_restricted_path(path):
+        after = _read_state(path)
+        if before == after:
             return
-        self.extra.add(path)
         if path not in self.before:
-            state = _read_state(path)
-            if state is not None:
-                self.before[path] = state
+            self.before[path] = before
+        self.after[path] = after
 
     def finish(self) -> tuple[list[dict], bool]:
-        after, after_complete = _scan(self.roots)
-        for path in self.extra:
-            state = _read_state(path)
-            if state is None:
-                after.pop(path, None)
-            else:
-                after[path] = state
-        paths = set(self.before) | set(after) if self.before_complete and after_complete else (set(self.before) & set(after)) | self.extra
         changes = []
         total_diff_chars = 0
-        partial = not (self.before_complete and after_complete)
-        for path in sorted(paths, key=str):
-            change = _diff(path, self.before.get(path), after.get(path))
+        partial = False
+        for path in sorted(self.after, key=str):
+            change = _diff(path, self.before[path], self.after[path])
             if change:
                 if len(changes) >= MAX_CHANGES:
                     partial = True

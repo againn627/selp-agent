@@ -116,15 +116,11 @@ async def send_message(session_id: str, req: SendMessageReq) -> StreamingRespons
 
     def start_agent() -> None:
         runner: AgentRunner | None = None
-        recorder: ChangeRecorder | None = None
+        recorder = ChangeRecorder()
+        run.memory.change_recorder = recorder
         status = "completed"
         error = ""
         try:
-            try:
-                recorder = ChangeRecorder(run.project)
-                run.memory.change_recorder = recorder
-            except Exception:
-                backend.logger.exception("文件变更基线采集失败: run_id=%s", run.run_id)
             system_prompt = backend.build_system_prompt(run)
             plan = run.memory.store.plans.get_current_plan(session_id)
             if plan_context := build_plan_context(plan):
@@ -158,13 +154,12 @@ async def send_message(session_id: str, req: SendMessageReq) -> StreamingRespons
             backend.logger.exception("Agent 启动失败")
             bridge.cb_error(error)
         finally:
-            if recorder is not None:
-                try:
-                    changes, partial = recorder.finish()
-                    backend.store.changes.save(run.run_id, session_id, message_id, changes, partial)
-                    bridge._put({"type": "changes_updated"})
-                except Exception:
-                    backend.logger.exception("文件变更记录失败: run_id=%s", run.run_id)
+            try:
+                changes, partial = recorder.finish()
+                backend.store.changes.save(run.run_id, session_id, message_id, changes, partial)
+                bridge._put({"type": "changes_updated"})
+            except Exception:
+                backend.logger.exception("文件变更记录失败: run_id=%s", run.run_id)
             backend.run_manager.finish(run.run_id, status, error)
             event_queue.put(None)
 
