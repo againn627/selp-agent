@@ -9,6 +9,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getBackendUrl: () => ipcRenderer.invoke('get:backendUrl'),
   openExternal: (url: string) => ipcRenderer.invoke('browser:open-external', url),
   logError: (message: string) => ipcRenderer.send('log:error', message),
+  notifyTaskCompleted: (sessionId: string, title: string, currentTaskVisible: boolean) => (
+    ipcRenderer.send('notification:task-completed', { sessionId, title, currentTaskVisible })
+  ),
+  onTaskNotificationClick: (callback: (sessionId: string) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, sessionId: string) => callback(sessionId)
+    ipcRenderer.on('notification:open-session', listener)
+    return () => ipcRenderer.removeListener('notification:open-session', listener)
+  },
   minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
   maximizeWindow: () => ipcRenderer.invoke('window:maximize'),
   closeWindow: () => ipcRenderer.invoke('window:close'),

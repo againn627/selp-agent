@@ -5,6 +5,7 @@ import { useSessionStore } from '@/stores/sessionStore'
 import { useAppStore } from '@/stores/appStore'
 import { useChatStore } from '@/stores/chatStore'
 import { useUIStore } from '@/stores/uiStore'
+import { useNewSessionDraftStore } from '@/stores/newSessionDraftStore'
 import * as api from '@/services/api'
 import type { ProjectConfig, Session } from '@/types'
 
@@ -24,7 +25,7 @@ function formatTime(timestamp?: number): string {
 type SidebarMenu = { kind: 'project' | 'session'; id: string; top: number; left: number }
 
 export default function SessionSidebar() {
-  const { sessions, currentSessionId, createSession, switchSession, deleteSession, archiveSession, restoreSession, moveSession } = useSessionStore()
+  const { sessions, currentSessionId, startNewSession, switchSession, deleteSession, archiveSession, restoreSession, moveSession } = useSessionStore()
   const { projects, currentProjectHashId, selectProject, reorderProjects, fetchProjects, setProjectEnabled } = useAppStore()
   const { loadMessages, clearBubbles } = useChatStore()
   const { showConfirm, openProjectDialog, showNotice } = useUIStore()
@@ -51,6 +52,30 @@ export default function SessionSidebar() {
       return new Set(visibleProjects.map((project) => project.hash_id))
     })
   }, [visibleProjects])
+
+  useEffect(() => window.electronAPI?.onTaskNotificationClick((sessionId) => {
+    void (async () => {
+      const session = useSessionStore.getState().sessions.find((item) => item.id === sessionId)
+      if (!session) return
+      const app = useAppStore.getState()
+      if (app.projects.some((project) => project.hash_id === session.project_id && !project.enabled)) {
+        await app.setProjectEnabled(session.project_id, true)
+      }
+      const ui = useUIStore.getState()
+      ui.closeSettings()
+      ui.closeMemoryActivity()
+      ui.closeProviderDialog()
+      ui.closeProjectDialog()
+      ui.closeConfirm()
+      setArchivedOpen(false)
+      useSessionStore.getState().switchSession(sessionId)
+      useAppStore.getState().selectProject(session.project_id)
+      setExpanded((current) => new Set(current).add(session.project_id))
+      await useChatStore.getState().loadMessages(sessionId)
+    })().catch((error) => {
+      useUIStore.getState().showNotice(error instanceof Error ? error.message : '打开会话失败', 'error')
+    })
+  }), [])
 
   useEffect(() => {
     if (!menu) return
@@ -88,13 +113,17 @@ export default function SessionSidebar() {
     ? currentProjectHashId
     : visibleProjects[0]?.hash_id
 
-  const handleNew = async () => {
+  const handleNew = () => {
     if (!targetProjectId) return
-    const id = await createSession(targetProjectId)
-    selectProject(targetProjectId)
-    setExpanded((current) => new Set(current).add(targetProjectId))
+    startNewSession(targetProjectId)
+    const draft = useNewSessionDraftStore.getState()
+    const projectId = visibleProjects.some((project) => project.hash_id === draft.projectId)
+      ? draft.projectId : targetProjectId
+    if (projectId !== draft.projectId) draft.setProject(projectId)
+    selectProject(projectId)
+    setExpanded((current) => new Set(current).add(projectId))
     clearBubbles()
-    await loadMessages(id)
+    window.requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.input-bar__textarea')?.focus())
   }
 
   const handleSelect = async (sessionId: string, projectId: string) => {
@@ -110,6 +139,13 @@ export default function SessionSidebar() {
       next.has(projectId) ? next.delete(projectId) : next.add(projectId)
       return next
     })
+  }
+
+  const selectSidebarProject = (projectId: string) => {
+    selectProject(projectId)
+    const draft = useNewSessionDraftStore.getState()
+    if (draft.active) draft.setProject(projectId)
+    toggleProject(projectId)
   }
 
   const handleDelete = (id: string, title: string) => {
@@ -367,8 +403,8 @@ export default function SessionSidebar() {
                 tabIndex={0}
                 draggable
                 aria-label={`${project.name}，点击展开或收起，拖动可调整顺序`}
-                onClick={() => { selectProject(project.hash_id); toggleProject(project.hash_id) }}
-                onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); selectProject(project.hash_id); toggleProject(project.hash_id) } }}
+                onClick={() => selectSidebarProject(project.hash_id)}
+                onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); selectSidebarProject(project.hash_id) } }}
                 onPointerDown={(event) => { if (!(event.target instanceof Element && event.target.closest('.sidebar-project__actions'))) projectActionPointerDown.current = false }}
                 onMouseEnter={(event) => showProjectPreview(project, event.currentTarget)}
                 onMouseLeave={hideProjectPreviewSoon}

@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import type { ChatBubble, Message, SSEEvent } from '@/types'
 import * as api from '@/services/api'
 import { useSessionStore } from '@/stores/sessionStore'
+import { useUIStore } from '@/stores/uiStore'
 
 interface SessionChat {
   bubbles: ChatBubble[]
@@ -441,7 +442,8 @@ export const useChatStore = create<ChatState>((set, get) => {
         }
         case 'compact_start': chat.statusText = '上下文压缩中'; break
         case 'compact_end': chat.statusText = '思考中...'; break
-        case 'finished':
+        case 'finished': {
+          const wasRunning = chat.loading
           chat.loading = false
           chat.statusText = '就绪'
           if (chat.bubbles.length && chat.bubbles[chat.bubbles.length - 1].role !== 'user') {
@@ -450,7 +452,18 @@ export const useChatStore = create<ChatState>((set, get) => {
           }
           useSessionStore.getState().setSessionRunning(sessionId, false)
           void get().refreshContextTokens(sessionId)
+          if (wasRunning) {
+            const sessionState = useSessionStore.getState()
+            const ui = useUIStore.getState()
+            const currentTaskVisible = sessionState.currentSessionId === sessionId
+              && !ui.settingsOpen && !ui.memoryActivityOpen && !ui.providerDialogOpen
+              && !ui.projectDialogOpen && !ui.confirmDialog
+              && !document.querySelector('.dialog-overlay')
+            const title = sessionState.sessions.find((session) => session.id === sessionId)?.title || '会话任务已完成'
+            window.electronAPI?.notifyTaskCompleted(sessionId, title, currentTaskVisible)
+          }
           break
+        }
         case 'cancelled':
           chat.loading = false
           chat.statusText = '已停止'

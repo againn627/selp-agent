@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { Session } from '@/types'
 import * as api from '@/services/api'
+import { useNewSessionDraftStore } from './newSessionDraftStore'
 
 interface SessionState {
   sessions: Session[]
@@ -8,6 +9,7 @@ interface SessionState {
   memorySourceTarget: { sessionId: string; messageId: number } | null
   fetchSessions: () => Promise<void>
   createSession: (projectId: string) => Promise<string>
+  startNewSession: (projectId: string) => void
   switchSession: (id: string) => void
   navigateToMemorySource: (sessionId: string, messageId: number) => void
   clearMemorySourceTarget: () => void
@@ -30,21 +32,35 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const current = get().currentSessionId
     set({
       sessions: data.sessions,
-      currentSessionId: data.sessions.some((session) => session.id === current)
-        ? current
-        : data.sessions[0]?.id || '',
+      currentSessionId: useNewSessionDraftStore.getState().active
+        ? ''
+        : data.sessions.some((session) => session.id === current) ? current : data.sessions[0]?.id || '',
     })
   },
 
   createSession: async (projectId) => {
     const { id } = await api.createSession(projectId, '新会话')
-    await get().fetchSessions()
-    set({ currentSessionId: id })
+    useNewSessionDraftStore.getState().finish()
+    set((state) => ({
+      currentSessionId: id,
+      sessions: [{ id, project_id: projectId, title: '新会话', created_at: Date.now() / 1000 }, ...state.sessions],
+    }))
+    void get().fetchSessions().catch(() => undefined)
     return id
   },
 
-  switchSession: (id: string) => set({ currentSessionId: id, memorySourceTarget: null }),
-  navigateToMemorySource: (sessionId, messageId) => set({ currentSessionId: sessionId, memorySourceTarget: { sessionId, messageId } }),
+  startNewSession: (projectId) => {
+    useNewSessionDraftStore.getState().open(projectId)
+    set({ currentSessionId: '', memorySourceTarget: null })
+  },
+  switchSession: (id: string) => {
+    useNewSessionDraftStore.getState().close()
+    set({ currentSessionId: id, memorySourceTarget: null })
+  },
+  navigateToMemorySource: (sessionId, messageId) => {
+    useNewSessionDraftStore.getState().close()
+    set({ currentSessionId: sessionId, memorySourceTarget: { sessionId, messageId } })
+  },
   clearMemorySourceTarget: () => set({ memorySourceTarget: null }),
 
   deleteSession: async (id: string) => {
@@ -75,5 +91,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     sessions: get().sessions.map((session) => session.id === id ? { ...session, running } : session),
   }),
 
-  setSessions: (sessions, currentId) => set({ sessions, currentSessionId: currentId }),
+  setSessions: (sessions, currentId) => set({
+    sessions,
+    currentSessionId: useNewSessionDraftStore.getState().active ? '' : currentId,
+  }),
 }))

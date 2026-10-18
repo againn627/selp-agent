@@ -8,6 +8,8 @@ interface ElectronAPI {
   getBackendUrl: () => Promise<string>
   openExternal: (url: string) => Promise<void>
   logError: (message: string) => void
+  notifyTaskCompleted: (sessionId: string, title: string, currentTaskVisible: boolean) => void
+  onTaskNotificationClick: (callback: (sessionId: string) => void) => () => void
   minimizeWindow: () => Promise<void>
   maximizeWindow: () => Promise<void>
   closeWindow: () => Promise<void>

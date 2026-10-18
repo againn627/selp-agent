@@ -4,6 +4,7 @@ import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useAppStore } from '@/stores/appStore'
 import { useUIStore } from '@/stores/uiStore'
+import { useNewSessionDraftStore } from '@/stores/newSessionDraftStore'
 import {
   messageWithAttachments,
   displayAttachmentName,
@@ -17,6 +18,9 @@ import {
 export default function InputBar() {
   const { loading, statusText, contextTokens, contextLimit, contextEstimated, refreshContextTokens, editingMessage, sendMessage, stopMessage, rewindMessage, cancelEditing } = useChatStore()
   const currentSessionId = useSessionStore((s) => s.currentSessionId)
+  const createSession = useSessionStore((s) => s.createSession)
+  const draftActive = useNewSessionDraftStore((s) => s.active)
+  const draftProjectId = useNewSessionDraftStore((s) => s.projectId)
   const { providers, activeModel, codeBuddyModels, status, projects, currentProjectHashId, switchModel, fetchCodeBuddyModels } = useAppStore()
   const { modelSelectorOpen, toggleModelSelector, closeModelSelector, openSettings, showNotice, clearNotice } = useUIStore()
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -24,6 +28,9 @@ export default function InputBar() {
   const [attachments, setAttachments] = useState<PathAttachment[]>([])
   const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false)
   const [rewinding, setRewinding] = useState(false)
+  const [creating, setCreating] = useState(false)
+  const creatingRef = useRef(false)
+  const visibleProjects = projects.filter((project) => project.enabled)
   const activeProvider = providers.find((provider) => provider.id === activeModel?.provider_id)
   const activeEntry = activeProvider?.type === 'openai'
     ? activeProvider.models.find((model) => model.id === activeModel?.model_id)
@@ -49,10 +56,31 @@ export default function InputBar() {
   useEffect(() => { autoResize() }, [autoResize])
 
   useEffect(() => {
-    setAttachments([])
+    const draft = useNewSessionDraftStore.getState()
+    if (textareaRef.current) textareaRef.current.value = draft.active ? draft.text : ''
+    setAttachments(draft.active ? draft.attachments : [])
     setAttachmentMenuOpen(false)
     cancelEditing()
-  }, [currentSessionId, cancelEditing])
+    autoResize()
+  }, [currentSessionId, draftActive, cancelEditing, autoResize])
+
+  const updateAttachments = (updater: (current: PathAttachment[]) => PathAttachment[]) => {
+    if (draftActive) {
+      const draft = useNewSessionDraftStore.getState()
+      const next = updater(draft.attachments)
+      draft.setAttachments(next)
+      setAttachments(next)
+    } else {
+      setAttachments(updater)
+    }
+  }
+
+  const composerIsCurrent = () => {
+    const draft = useNewSessionDraftStore.getState()
+    return useSessionStore.getState().currentSessionId === currentSessionId
+      && draft.active === draftActive
+      && (!draftActive || draft.projectId === draftProjectId)
+  }
 
   useEffect(() => {
     if (!editingMessage || editingMessage.sessionId !== currentSessionId) return
@@ -81,7 +109,9 @@ export default function InputBar() {
 
   const handleSend = async () => {
     const text = textareaRef.current?.value.trim() || ''
-    if ((!text && attachments.length === 0) || loading || rewinding || !currentSessionId || !activeModel) return
+    if ((!text && attachments.length === 0) || loading || rewinding || creatingRef.current || !activeModel) return
+    if (draftActive && !draftProjectId) return
+    if (!draftActive && !currentSessionId) return
     const message = messageWithAttachments(text, attachments)
     if (editingMessage) {
       setRewinding(true)
@@ -94,26 +124,41 @@ export default function InputBar() {
         setRewinding(false)
       }
     }
+    let sessionId = currentSessionId
+    if (draftActive) {
+      creatingRef.current = true
+      setCreating(true)
+      try {
+        sessionId = await createSession(draftProjectId)
+      } catch (error) {
+        showNotice(error instanceof Error ? error.message : '创建会话失败', 'error')
+        return
+      } finally {
+        creatingRef.current = false
+        setCreating(false)
+      }
+    }
     if (textareaRef.current) textareaRef.current.value = ''
-    setAttachments([])
+    updateAttachments(() => [])
     autoResize()
-    void sendMessage(currentSessionId, message)
+    void sendMessage(sessionId, message)
   }
 
   const handleSelectAttachments = async (kind: AttachmentKind) => {
-    const currentProject = projects.find((project) => project.hash_id === currentProjectHashId)
+    const currentProject = projects.find((project) => project.hash_id === (draftActive ? draftProjectId : currentProjectHashId))
     if (!currentProject || !window.electronAPI) return
 
     setAttachmentMenuOpen(false)
     const selected = await window.electronAPI.selectAttachments(kind, currentProject.path || undefined)
-    if (selected.length === 0) return
+    if (selected.length === 0 || !composerIsCurrent()) return
 
     const selectedAttachments = await Promise.all(selected.map(async (path) => ({
       path,
       kind,
       preview: kind === 'image' ? await window.electronAPI!.readAttachmentPreview(path) || undefined : undefined,
     })))
-    setAttachments((current) => {
+    if (!composerIsCurrent()) return
+    updateAttachments((current) => {
       const known = new Set(current.map((item) => normalizePath(item.path)))
       return [
         ...current,
@@ -134,7 +179,8 @@ export default function InputBar() {
     try {
       const path = await window.electronAPI.saveClipboardImage(await file.arrayBuffer(), file.type || 'image/png')
       const preview = await window.electronAPI.readAttachmentPreview(path)
-      setAttachments((current) => current.some((item) => normalizePath(item.path) === normalizePath(path))
+      if (!composerIsCurrent()) return
+      updateAttachments((current) => current.some((item) => normalizePath(item.path) === normalizePath(path))
         ? current
         : [...current, { path, kind: 'image', preview: preview || undefined }])
     } catch (error) {
@@ -148,7 +194,7 @@ export default function InputBar() {
 
   const handleCancelEditing = () => {
     cancelEditing()
-    setAttachments([])
+    updateAttachments(() => [])
     if (textareaRef.current) textareaRef.current.value = ''
     autoResize()
   }
@@ -166,7 +212,7 @@ export default function InputBar() {
     closeModelSelector()
   }
 
-  const disabled = !activeModel || loading || rewinding
+  const disabled = !activeModel || loading || rewinding || creating || (draftActive ? !draftProjectId : !currentSessionId)
   const compacting = statusText === '上下文压缩中'
   const modelLabel = activeEntry?.name || activeModel?.model_id || status?.model_name || '无模型'
   const contextLabel = contextTokens === null
@@ -177,6 +223,15 @@ export default function InputBar() {
 
   return (
     <div className="input-bar">
+      {draftActive && (
+        <select className="input-bar__project" aria-label="新会话项目" value={draftProjectId} onChange={(event) => {
+          useNewSessionDraftStore.getState().setProject(event.target.value)
+          useAppStore.getState().selectProject(event.target.value)
+        }}>
+          {visibleProjects.length === 0 && <option value="">暂无可用项目</option>}
+          {visibleProjects.map((project) => <option key={project.hash_id} value={project.hash_id}>{project.name}</option>)}
+        </select>
+      )}
       <div className="input-bar__container">
         {editingMessage && (
           <div className="input-bar__editing">
@@ -200,7 +255,7 @@ export default function InputBar() {
                     : 1,
                 )}</span>
                 <button
-                  onClick={() => setAttachments((current) => current.filter((item) => item !== attachment))}
+                  onClick={() => updateAttachments((current) => current.filter((item) => item !== attachment))}
                   title="移除"
                   aria-label={`移除 ${attachment.path}`}
                 >
@@ -213,9 +268,12 @@ export default function InputBar() {
         <textarea
           ref={textareaRef}
           className="input-bar__textarea"
-          placeholder={disabled && !loading ? '请先配置模型...' : '输入你的问题... (Enter 发送, Shift+Enter 换行)'}
+          placeholder={!activeModel ? '请先配置模型...' : draftActive && !draftProjectId ? '请先选择项目...' : '输入你的问题... (Enter 发送, Shift+Enter 换行)'}
           rows={1}
-          onInput={autoResize}
+          onInput={(event) => {
+            autoResize()
+            if (draftActive) useNewSessionDraftStore.getState().setText(event.currentTarget.value)
+          }}
           onKeyDown={handleKeyDown}
           onPaste={(event) => void handlePaste(event)}
           disabled={disabled}

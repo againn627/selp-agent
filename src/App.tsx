@@ -25,6 +25,10 @@ export default function App() {
         await useSessionStore.getState().fetchSessions()
         const sid = useSessionStore.getState().currentSessionId
         if (sid) await useChatStore.getState().loadMessages(sid)
+        else {
+          const projectId = useAppStore.getState().projects.find((project) => project.enabled)?.hash_id
+          if (projectId) useSessionStore.getState().startNewSession(projectId)
+        }
       } catch (e: any) {
         setError(e.message)
       } finally {

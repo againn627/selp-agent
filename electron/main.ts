@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, shell } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, shell, Notification } from 'electron'
 import path from 'path'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs'
 import { execFileSync, spawn, ChildProcess } from 'child_process'
@@ -7,6 +7,7 @@ import { randomUUID } from 'crypto'
 let mainWindow: BrowserWindow | null = null
 let backendProcess: ChildProcess | null = null
 let backendStopRequested = false
+const activeNotifications = new Set<Notification>()
 
 const BACKEND_PORT = Number.parseInt(process.env.SELPA_BACKEND_PORT || '6790', 10)
 const BACKEND_URL = `http://127.0.0.1:${BACKEND_PORT}`
@@ -15,6 +16,7 @@ const ELECTRON_LOG_MAX_BYTES = 10 * 1024 * 1024
 const ELECTRON_LOG_BACKUPS = 5
 
 app.commandLine.appendSwitch('log-level', '3')
+if (process.platform === 'win32') app.setAppUserModelId('com.selp.agent')
 
 // ─── 后端进程管理 ─────────────────────────────
 
@@ -253,6 +255,36 @@ function setupIPC(): void {
   ipcMain.on('log:error', (_event, message: unknown) => {
     const text = typeof message === 'string' ? message.slice(0, 16 * 1024) : String(message)
     writeElectronLog(`[renderer error] ${text}`)
+  })
+  ipcMain.on('notification:task-completed', (event, payload: { sessionId?: unknown; title?: unknown; currentTaskVisible?: unknown }) => {
+    const window = mainWindow
+    if (!window || window.isDestroyed() || event.sender !== window.webContents || !Notification.isSupported()) return
+    if (typeof payload?.sessionId !== 'string' || !payload.sessionId || payload.sessionId.length > 128) return
+    if (window.isFocused() && payload.currentTaskVisible === true) return
+
+    const sessionId = payload.sessionId
+    const title = typeof payload.title === 'string' ? payload.title.slice(0, 160) : ''
+    const notification = new Notification({ title: 'Selp Agent · 任务已完成', body: title || '会话任务已完成' })
+    activeNotifications.add(notification)
+    notification.on('click', () => {
+      const target = mainWindow
+      if (!target || target.isDestroyed()) return
+      if (target.isMinimized()) target.restore()
+      target.show()
+      target.focus()
+      target.webContents.send('notification:open-session', sessionId)
+    })
+    notification.on('close', () => activeNotifications.delete(notification))
+    notification.on('failed', (_notificationEvent, error) => {
+      activeNotifications.delete(notification)
+      writeElectronLog(`[notification failed] ${error}`)
+    })
+    try {
+      notification.show()
+    } catch (error) {
+      activeNotifications.delete(notification)
+      writeElectronLog(`[notification failed] ${String(error)}`)
+    }
   })
   ipcMain.handle('window:minimize', () => mainWindow?.minimize())
   ipcMain.handle('window:maximize', () => {

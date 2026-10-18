@@ -3,6 +3,7 @@ import { ArrowDown, Atom, ChevronDown, FileText, LoaderCircle, MessagesSquare, T
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useUIStore } from '@/stores/uiStore'
+import { useNewSessionDraftStore } from '@/stores/newSessionDraftStore'
 import type { ChatBubble as ChatBubbleType } from '@/types'
 import ChatBubble, { ToolActionLabel } from './ChatBubble'
 import ChangeReview from './ChangeReview'
@@ -187,6 +188,7 @@ export default function ChatPanel() {
   const startEditing = useChatStore((state) => state.startEditing)
   const messageSessionId = useChatStore((state) => state.messageSessionId)
   const currentSessionId = useSessionStore((state) => state.currentSessionId)
+  const draftActive = useNewSessionDraftStore((state) => state.active)
   const openMemoryActivity = useUIStore((state) => state.openMemoryActivity)
   const memorySourceTarget = useSessionStore((state) => state.memorySourceTarget)
   const clearMemorySourceTarget = useSessionStore((state) => state.clearMemorySourceTarget)
@@ -371,8 +373,8 @@ export default function ChatPanel() {
     <div className="chat-area">
       <div className="chat-header">
         <MessagesSquare className="chat-header__icon" size={16} strokeWidth={1.8} aria-hidden="true" />
-        <span className="chat-header__title" title={currentSession?.title || 'Selp Agent'}>
-          {currentSession?.title || 'Selp Agent'}
+        <span className="chat-header__title" title={draftActive ? '新会话' : currentSession?.title || 'Selp Agent'}>
+          {draftActive ? '新会话' : currentSession?.title || 'Selp Agent'}
         </span>
       </div>
 
@@ -410,7 +412,7 @@ export default function ChatPanel() {
           {turns.length === 0 && !loading && <div className="chat-empty">
             <div className="chat-empty__mark"><MessagesSquare size={25} strokeWidth={1.7} /></div>
             <h2>开始一段新对话</h2>
-            <p>在下方输入问题，或添加文件与图片。</p>
+            <p>{draftActive ? '选择项目并发送第一条消息后，才会创建会话。' : '在下方输入问题，或添加文件与图片。'}</p>
           </div>}
           {loadingOlderMessages && <div className="chat-history-loading">正在加载更早消息...</div>}
           <div className="chat-thread">

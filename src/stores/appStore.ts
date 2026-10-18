@@ -3,6 +3,7 @@ import type { ProviderConfig, ActiveModel, CodeBuddyCatalogModel, ProjectConfig,
 import * as api from '@/services/api'
 import { useSessionStore } from './sessionStore'
 import { useChatStore } from './chatStore'
+import { useNewSessionDraftStore } from './newSessionDraftStore'
 
 interface AppDataState {
   providers: ProviderConfig[]
@@ -53,10 +54,16 @@ export const useAppStore = create<AppDataState>((set, get) => ({
   fetchProjects: async () => {
     const data = await api.listProjects()
     const current = get().currentProjectHashId
-    const fallback = data.projects.find((project) => project.enabled)?.hash_id || 'default'
+    const visibleProjectId = data.projects.find((project) => project.enabled)?.hash_id || ''
+    const fallback = visibleProjectId || 'default'
+    const draft = useNewSessionDraftStore.getState()
+    if (draft.active && !data.projects.some((project) => project.hash_id === draft.projectId && project.enabled)) {
+      draft.setProject(visibleProjectId)
+    }
     set({
       projects: data.projects,
-      currentProjectHashId: data.projects.some((project) => project.hash_id === current && project.enabled) ? current : fallback,
+      currentProjectHashId: draft.active ? useNewSessionDraftStore.getState().projectId
+        : data.projects.some((project) => project.hash_id === current && project.enabled) ? current : fallback,
     })
   },
 
@@ -97,6 +104,7 @@ export const useAppStore = create<AppDataState>((set, get) => ({
     await api.setProjectEnabled(hashId, enabled)
     await get().fetchProjects()
     await useSessionStore.getState().fetchSessions()
+    if (useNewSessionDraftStore.getState().active) return
     const visible = new Set(get().projects.filter((project) => project.enabled).map((project) => project.hash_id))
     const sessionState = useSessionStore.getState()
     const current = sessionState.sessions.find((session) => session.id === sessionState.currentSessionId)
