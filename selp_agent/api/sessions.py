@@ -28,6 +28,10 @@ class PatchSessionReq(BaseModel):
     title: str | None = None
 
 
+class ArchiveSessionReq(BaseModel):
+    archived: bool
+
+
 class GenerateTitleReq(BaseModel):
     text: str
 
@@ -68,6 +72,22 @@ def list_sessions(
     for session in sessions:
         session["running"] = session["id"] in active
     return {"sessions": sessions}
+
+
+@router.get("/api/sessions/archived")
+def list_archived_sessions() -> dict[str, Any]:
+    return {"sessions": get_backend().store.sessions.list_archived_sessions()}
+
+
+@router.put("/api/sessions/{session_id}/archive")
+def set_session_archived(session_id: str, req: ArchiveSessionReq) -> dict[str, Any]:
+    backend = get_backend()
+    if not backend.store.sessions.get_session(session_id):
+        raise HTTPException(404, "会话不存在")
+    if req.archived and backend.run_manager.is_running(session_id):
+        raise HTTPException(409, "会话正在运行，完成后才能归档")
+    backend.store.sessions.set_archived(session_id, req.archived)
+    return {"status": "ok", "archived": req.archived}
 
 
 @router.get("/api/sessions/{session_id}/context-tokens")

@@ -22,6 +22,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import type { ChatBubble as ChatBubbleType } from '@/types'
+import { useUIStore } from '@/stores/uiStore'
 import { displayAttachmentName, isPastedImagePath, parseMessageAttachments } from '@/utils/messageAttachments'
 
 marked.setOptions({ breaks: false, gfm: true, async: false })
@@ -98,6 +99,8 @@ const TOOL_DISPLAY: Record<string, ToolDisplayConfig> = {
   read_skill: { label: '读取技能', icon: BookOpen },
   read_memory: { label: '读取记忆', icon: BookOpen },
   save_memory: { label: '保存记忆', icon: Save },
+  ask_memory: { label: '查询记忆', icon: BookOpen },
+  remember_memory: { label: '提交记忆', icon: Save },
   plan: { label: '更新计划', icon: Wrench },
 }
 
@@ -453,6 +456,11 @@ function StepList({ steps }: { steps: Array<{ id?: string; name?: string; status
 
 function ToolCard({ bubble }: { bubble: ChatBubbleType }) {
   const [expanded, setExpanded] = useState(false)
+  const openMemoryActivity = useUIStore((state) => state.openMemoryActivity)
+  const memoryTool = bubble.tool_name === 'remember_memory' || bubble.tool_name === 'ask_memory'
+  const memoryJobId = bubble.tool_name === 'remember_memory'
+    ? bubble.tool_result?.match(/记忆任务已异步提交（([0-9a-f]{32})）/)?.[1]
+    : undefined
 
   return (
     <div className="process-item">
@@ -463,6 +471,7 @@ function ToolCard({ bubble }: { bubble: ChatBubbleType }) {
         <div className="process-item__body process-item__body--tool">
           {bubble.tool_args && <><span className="process-item__label">参数</span><pre>{bubble.tool_args}</pre></>}
           {bubble.tool_result && <><span className="process-item__label">结果</span><pre>{bubble.tool_result.slice(0, 3000)}{bubble.tool_result.length > 3000 ? '\n...(已截断)' : ''}</pre></>}
+          {memoryTool && <button className="process-item__memory-link" onClick={() => openMemoryActivity(memoryJobId)}>查看记忆 Agent 执行记录</button>}
         </div>
       )}
     </div>

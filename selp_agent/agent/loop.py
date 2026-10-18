@@ -17,6 +17,7 @@
 """
 
 import json
+import re
 import threading
 import uuid
 from typing import Any, Callable
@@ -30,6 +31,11 @@ from ..tools.base import ToolRegistry, ToolResult
 class _StopLoop(Exception):
     """内部哨兵：正常结束循环"""
     pass
+
+
+_MEMORY_MARKER = re.compile(r"\[\[memory-used:([^\]]*)\]\]\s*$")
+_ANY_MEMORY_MARKER = re.compile(r"\[\[memory-used:[^\]]*\]\]")
+_MEMORY_MARKER_PREFIX = "[[memory-used:"
 
 
 def _format_error(e: Exception) -> str:
@@ -187,6 +193,57 @@ def _execute_turn(
     text_buffer: list[str] = []
     thinking_buffer: list[str] = []
     reasoning_content_buffer: list[str] = []
+    marker_pending = ""
+    emitted_text = ""
+
+    def _stream_text(chunk: str) -> None:
+        """Hold only a possible trailing citation marker out of the SSE stream."""
+        nonlocal marker_pending, emitted_text
+        if not getattr(memory, "automatic_memory", False):
+            emitted_text += chunk
+            _emit(cb.get("text_delta"), chunk)
+            return
+        marker_pending += chunk
+        marker_at = marker_pending.find(_MEMORY_MARKER_PREFIX)
+        if marker_at >= 0:
+            safe = marker_pending[:marker_at]
+            marker_pending = marker_pending[marker_at:]
+        else:
+            hold = 0
+            for size in range(1, min(len(marker_pending), len(_MEMORY_MARKER_PREFIX) - 1) + 1):
+                if marker_pending.endswith(_MEMORY_MARKER_PREFIX[:size]):
+                    hold = size
+            safe = marker_pending[:-hold] if hold else marker_pending
+            marker_pending = marker_pending[-hold:] if hold else ""
+        if safe:
+            emitted_text += safe
+            _emit(cb.get("text_delta"), safe)
+
+    def _finish_text(raw: str, count_use: bool = False) -> str:
+        nonlocal marker_pending, emitted_text
+        automatic_memory = getattr(memory, "automatic_memory", False)
+        cleaned = _ANY_MEMORY_MARKER.sub("", raw) if automatic_memory else raw
+        if automatic_memory:
+            unfinished = cleaned.find(_MEMORY_MARKER_PREFIX)
+            if unfinished >= 0:
+                cleaned = cleaned[:unfinished]
+        if count_use and automatic_memory:
+            match = _MEMORY_MARKER.search(raw)
+            if match:
+                available = getattr(memory, "available_event_ids", set())
+                used = [event_id.strip().lower() for event_id in match.group(1).split(",")]
+                valid = [event_id for event_id in used if event_id in available]
+                if valid and getattr(memory, "events", None):
+                    try:
+                        memory.events.record_use(valid)
+                    except Exception:
+                        logger.exception("记录事件记忆引用失败")
+        remainder = cleaned[len(emitted_text):]
+        if remainder:
+            _emit(cb.get("text_delta"), remainder)
+        marker_pending = ""
+        emitted_text = ""
+        return cleaned
 
     def _persist_thinking() -> None:
         if thinking_buffer:
@@ -235,7 +292,7 @@ def _execute_turn(
                 _emit(cb.get("text_start"))
                 text_started = True
             text_buffer.append(event["text"])
-            _emit(cb.get("text_delta"), event["text"])
+            _stream_text(event["text"])
 
         elif etype == "tool_call_start":
             _emit(cb.get("tool_call_start"), event["name"], event.get("tool_call_id", ""))
@@ -250,6 +307,7 @@ def _execute_turn(
 
             if reason == "length":
                 final = "".join(text_buffer)
+                final = _finish_text(final)
                 _persist_thinking()
                 _persist_assistant(final)
                 if text_started:
@@ -265,6 +323,7 @@ def _execute_turn(
 
             if reason == "tool_calls" and tool_calls:
                 full_text = "".join(text_buffer)
+                full_text = _finish_text(full_text)
                 # 持久化 thinking + assistant 文本到 DB（顺序：thinking → assistant → tool_call → tool_result）
                 _persist_thinking()
                 _persist_assistant(full_text)
@@ -449,6 +508,7 @@ def _execute_turn(
 
             else:
                 final = "".join(text_buffer)
+                final = _finish_text(final, count_use=True)
                 if text_started:
                     _emit(cb.get("text_end"))
                 # 持久化 thinking + 最终 assistant 文本到 DB

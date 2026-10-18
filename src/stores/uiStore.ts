@@ -22,6 +22,10 @@ interface UIState {
   openSettings: (tab?: SettingsTab) => void
   closeSettings: () => void
   setSettingsTab: (tab: SettingsTab) => void
+  memoryActivityOpen: boolean
+  memoryActivityJobId: string | null
+  openMemoryActivity: (jobId?: string) => void
+  closeMemoryActivity: () => void
 
   // 提供商弹窗
   providerDialogOpen: boolean
@@ -61,6 +65,10 @@ export const useUIStore = create<UIState>((set) => ({
   openSettings: (tab) => set({ settingsOpen: true, settingsTab: tab || 'providers' }),
   closeSettings: () => set({ settingsOpen: false }),
   setSettingsTab: (tab) => set({ settingsTab: tab }),
+  memoryActivityOpen: false,
+  memoryActivityJobId: null,
+  openMemoryActivity: (jobId) => set({ memoryActivityOpen: true, memoryActivityJobId: jobId || null }),
+  closeMemoryActivity: () => set({ memoryActivityOpen: false, memoryActivityJobId: null }),
 
   providerDialogOpen: false,
   editingProviderId: null,

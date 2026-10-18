@@ -8,8 +8,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import tempfile
+import threading
 from pathlib import Path
 
 from ..config import USER_DATA_DIR, get_project_dir
@@ -34,6 +36,7 @@ DEFAULT_RULES_CONTENT = """\
 
 class MemoryFileStore:
     """管理长期记忆的 Markdown 文件读写。"""
+    _write_lock = threading.RLock()
 
     def __init__(self, project_id: str = "default", max_chars: int = 2000):
         self.project_id = project_id
@@ -57,7 +60,7 @@ class MemoryFileStore:
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp_path = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
                 f.write(content)
             os.replace(tmp_path, path)
         except Exception:
@@ -79,19 +82,27 @@ class MemoryFileStore:
         path = self.path_for(scope)
         if not path.exists():
             return ""
-        try:
-            return path.read_text(encoding="utf-8")
-        except Exception:
-            return ""
+        return path.read_text(encoding="utf-8")
 
-    def write(self, scope: str, content: str) -> Path:
+    def revision(self, scope: str) -> str:
+        return hashlib.sha256(self.read_full(scope).encode("utf-8")).hexdigest()
+
+    def read_with_revision(self, scope: str) -> tuple[str, str]:
+        with self._write_lock:
+            content = self.read_full(scope)
+            return content, hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+    def write(self, scope: str, content: str, expected_revision: str | None = None) -> Path:
         """写入可编辑记忆，并执行与上下文一致的字符数限制。"""
         if scope not in {"global", "project"}:
             raise ValueError(f"不可写入的记忆范围: {scope}")
         if len(content) > self.max_chars:
             raise ValueError(f"记忆内容不能超过 {self.max_chars} 个字符")
         path = self.path_for(scope)
-        self._atomic_write(path, content)
+        with self._write_lock:
+            if expected_revision is not None and self.revision(scope) != expected_revision:
+                raise ValueError("记忆已被其他操作修改，请重新读取")
+            self._atomic_write(path, content)
         return path
 
     def path_for(self, scope: str) -> Path:

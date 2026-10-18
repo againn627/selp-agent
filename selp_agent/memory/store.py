@@ -66,6 +66,7 @@ class MemoryStore:
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL,
                     current_plan_id TEXT,
+                    archived_at REAL,
                     context_tokens INTEGER,
                     context_tokens_estimated INTEGER NOT NULL DEFAULT 1,
                     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
@@ -167,6 +168,44 @@ class MemoryStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_run_changes_session_id ON run_changes(session_id);
 
+                CREATE TABLE IF NOT EXISTS memory_jobs (
+                    id TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    session_id TEXT,
+                    project_id TEXT,
+                    until_message_id INTEGER NOT NULL DEFAULT 0,
+                    task TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    notify_user INTEGER NOT NULL DEFAULT 0,
+                    error TEXT,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_memory_jobs_status ON memory_jobs(status, created_at);
+
+                CREATE TABLE IF NOT EXISTS memory_job_steps (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    job_id TEXT NOT NULL REFERENCES memory_jobs(id) ON DELETE CASCADE,
+                    kind TEXT NOT NULL,
+                    content TEXT NOT NULL DEFAULT '',
+                    tool_name TEXT NOT NULL DEFAULT '',
+                    tool_args_json TEXT NOT NULL DEFAULT '',
+                    tool_call_id TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_memory_job_steps_job_id ON memory_job_steps(job_id, id);
+
+                CREATE TABLE IF NOT EXISTS memory_extraction_state (
+                    session_id TEXT PRIMARY KEY,
+                    last_extracted_message_id INTEGER NOT NULL DEFAULT 0,
+                    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS memory_job_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+
                 """
             )
             columns = {
@@ -185,6 +224,8 @@ class MemoryStore:
                 self._conn.execute(
                     "ALTER TABLE sessions ADD COLUMN context_tokens_estimated INTEGER NOT NULL DEFAULT 1"
                 )
+            if "archived_at" not in session_columns:
+                self._conn.execute("ALTER TABLE sessions ADD COLUMN archived_at REAL")
             self._conn.commit()
 
     @contextmanager

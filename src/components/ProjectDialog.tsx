@@ -7,11 +7,13 @@ export default function ProjectDialog() {
   const { projectDialogOpen, editingProjectHashId, closeProjectDialog } = useUIStore()
   const { projects, fetchProjects, selectProject } = useAppStore()
   const [paths, setPaths] = useState<string[]>([])
+  const [name, setName] = useState('')
 
   useEffect(() => {
     if (!projectDialogOpen) return
     const project = projects.find((item) => item.hash_id === editingProjectHashId)
     setPaths(project ? [project.path, ...(project.auxiliary_paths || [])].filter(Boolean) : [])
+    setName(project?.name || '')
   }, [projectDialogOpen, editingProjectHashId, projects])
 
   if (!projectDialogOpen) return null
@@ -34,6 +36,7 @@ export default function ProjectDialog() {
     if (paths.length === 0) return
     const result = await api.saveProject({
       hash_id: editingProjectHashId || undefined,
+      name: name.trim(),
       path: paths[0],
       auxiliary_paths: paths.slice(1),
     })
@@ -46,10 +49,14 @@ export default function ProjectDialog() {
     <div className="dialog-overlay" onClick={closeProjectDialog}>
       <div className="dialog project-dialog" onClick={(event) => event.stopPropagation()}>
         <div className="dialog__header">
-          <span className="dialog__title">{isEdit ? '管理项目目录' : '新建项目'}</span>
+          <span className="dialog__title">{isEdit ? '编辑项目' : '新建项目'}</span>
           <button className="dialog__close" onClick={closeProjectDialog}>×</button>
         </div>
         <div className="dialog__body">
+          <label className="form-group" style={{ display: 'block' }}>
+            <span className="form-label">项目名称</span>
+            <input className="form-input" value={name} onChange={(event) => setName(event.target.value)} placeholder="留空时使用主目录名称" maxLength={100} />
+          </label>
           <div className="project-dialog__intro">
             第一个目录为主目录，命令默认在主目录执行；其它目录用于参考和跨项目文件操作。
           </div>

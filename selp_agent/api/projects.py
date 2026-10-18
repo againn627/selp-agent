@@ -19,6 +19,7 @@ router = APIRouter()
 
 class UpsertProjectReq(BaseModel):
     hash_id: str | None = None
+    name: str | None = None
     path: str
     auxiliary_paths: list[str] = Field(default_factory=list)
 
@@ -73,7 +74,7 @@ def upsert(req: UpsertProjectReq) -> dict[str, Any]:
     if not paths:
         raise HTTPException(400, "至少需要一个项目目录")
     project_id = req.hash_id or _hash_path(paths[0])
-    name = Path(paths[0]).name or paths[0]
+    name = (req.name or "").strip() or Path(paths[0]).name or paths[0]
     project = get_backend().store.projects.upsert(project_id, name, paths[0], paths[1:])
     return {"hash_id": project_id, "status": "ok", "project": project}
 
@@ -93,7 +94,7 @@ def delete_one(project_id: str) -> dict[str, Any]:
     if not backend.store.projects.get(project_id):
         raise HTTPException(404, "项目不存在")
 
-    sessions = backend.store.sessions.list_sessions(limit=100000, project_id=project_id)
+    sessions = backend.store.sessions.list_sessions(limit=100000, project_id=project_id, archived=None)
     if not backend.run_manager.cancel_project(project_id):
         raise HTTPException(409, "项目仍有任务无法停止，请稍后重试")
     shared_background_processes.stop_project(project_id)

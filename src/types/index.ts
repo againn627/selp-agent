@@ -30,6 +30,9 @@ export interface Session {
   running?: boolean
   created_at?: number
   updated_at?: number
+  archived_at?: number | null
+  session_time?: number
+  preview?: string
 }
 
 // ─── Message ──────────────────────────────────
@@ -172,6 +175,7 @@ export interface AppConfig {
     db_path?: string
     compact_threshold?: number
     keep_tokens?: number
+    automatic_enabled?: boolean
   }
 }
 
@@ -184,6 +188,7 @@ export interface MemoryDocument {
   path: string
   exists: boolean
   chars: number
+  revision: string
 }
 
 export interface MemoryOverview {
@@ -192,6 +197,46 @@ export interface MemoryOverview {
   project_hash_id: string
   project_name: string
   max_chars: number
+}
+
+export interface EventMemorySummary {
+  id: string
+  title: string
+  summary: string
+  keywords: string[]
+  occurred_at: string
+  source_project_id: string
+  use_count: number
+  created_at: number
+  updated_at: number
+}
+
+export interface EventMemory extends EventMemorySummary {
+  body: string
+  sources: { session_id: string; start_message_id: number; end_message_id: number }[]
+}
+
+export interface MemoryJobRecord {
+  id: string
+  kind: 'remember' | 'extract' | 'maintenance' | 'recall'
+  session_id: string | null
+  session_title: string | null
+  project_id: string | null
+  task: string
+  status: 'queued' | 'running' | 'completed' | 'error'
+  error: string | null
+  created_at: number
+  updated_at: number
+}
+
+export interface MemoryJobStep {
+  id: number
+  kind: 'task' | 'thinking' | 'assistant' | 'tool_call' | 'tool_result' | 'error'
+  content: string
+  tool_name: string
+  tool_args_json: string
+  tool_call_id: string
+  created_at: number
 }
 
 // ─── Skill ────────────────────────────────────

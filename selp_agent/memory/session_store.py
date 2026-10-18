@@ -272,6 +272,7 @@ class SessionStore:
             """
             SELECT id, project_id, title, created_at, updated_at, context_tokens, context_tokens_estimated
             FROM sessions
+            WHERE archived_at IS NULL
             ORDER BY updated_at DESC
             LIMIT 1
             """,
@@ -293,6 +294,14 @@ class SessionStore:
         self.logger.info("删除会话: session_id=%s", session_id)
         return cursor.rowcount > 0
 
+    def set_archived(self, session_id: str, archived: bool) -> bool:
+        now = time.time()
+        cursor = self.db.execute(
+            "UPDATE sessions SET archived_at = ?, updated_at = ? WHERE id = ?",
+            (now if archived else None, now, session_id),
+        )
+        return cursor.rowcount > 0
+
     def get_messages_since(
         self,
         session_id: str,
@@ -312,18 +321,29 @@ class SessionStore:
         rows = self.db.fetchall(sql, params)
         return [self._row_to_message(row) for row in rows]
 
-    def list_sessions(self, limit: int = 100, project_id: str | None = None) -> list[dict[str, Any]]:
-        where = "WHERE project_id = ?" if project_id else ""
-        params: tuple[Any, ...] = (project_id, limit) if project_id else (limit,)
+    def list_sessions(self, limit: int = 100, project_id: str | None = None, archived: bool | None = False) -> list[dict[str, Any]]:
+        conditions = []
+        params: list[Any] = []
+        if project_id:
+            conditions.append("s.project_id = ?")
+            params.append(project_id)
+        if archived is not None:
+            conditions.append("s.archived_at IS NOT NULL" if archived else "s.archived_at IS NULL")
+        where = "WHERE " + " AND ".join(conditions) if conditions else ""
+        params.append(limit)
         rows = self.db.fetchall(
             f"""
-            SELECT id, project_id, title, created_at, updated_at, context_tokens, context_tokens_estimated
-            FROM sessions
+            SELECT s.id, s.project_id, s.title, s.created_at, s.updated_at, s.archived_at,
+                   s.context_tokens, s.context_tokens_estimated,
+                   (SELECT substr(content, 1, 500) FROM messages
+                    WHERE session_id = s.id AND role = 'user' AND kind = 'user'
+                    ORDER BY id ASC LIMIT 1) AS preview
+            FROM sessions s
             {where}
-            ORDER BY updated_at DESC
+            ORDER BY {'s.archived_at' if archived else 's.updated_at'} DESC
             LIMIT ?
             """,
-            params,
+            tuple(params),
         )
         return [
             {
@@ -332,11 +352,27 @@ class SessionStore:
                 "title": row["title"],
                 "created_at": row["created_at"],
                 "updated_at": row["updated_at"],
+                "archived_at": row["archived_at"],
+                "preview": row["preview"] or "",
                 "context_tokens": row["context_tokens"],
                 "context_tokens_estimated": bool(row["context_tokens_estimated"]),
             }
             for row in rows
         ]
+
+    def list_archived_sessions(self) -> list[dict[str, Any]]:
+        rows = self.db.fetchall(
+            """
+            SELECT s.id, s.project_id, s.title, s.created_at, s.updated_at, s.archived_at,
+                   COALESCE((SELECT m.created_at FROM messages m
+                             WHERE m.session_id = s.id ORDER BY m.id DESC LIMIT 1), s.created_at)
+                   AS session_time
+            FROM sessions s
+            WHERE s.archived_at IS NOT NULL
+            ORDER BY s.archived_at DESC
+            """
+        )
+        return [dict(row) for row in rows]
 
     def _row_to_message(self, row) -> dict[str, Any]:
         return {

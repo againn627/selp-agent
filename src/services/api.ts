@@ -1,4 +1,4 @@
-import type { Session, ProviderConfig, ProviderModel, ActiveModel, ProjectConfig, AppConfig, Skill, AppStatus, Message, MemoryOverview, MemoryScope, RuntimeComponentId, RuntimeStatus, CodeBuddyStatus, CodeBuddyCatalogModel, CodeBuddyUsage } from '@/types'
+import type { Session, ProviderConfig, ProviderModel, ActiveModel, ProjectConfig, AppConfig, Skill, AppStatus, Message, MemoryOverview, MemoryScope, MemoryJobRecord, MemoryJobStep, EventMemory, EventMemorySummary, RuntimeComponentId, RuntimeStatus, CodeBuddyStatus, CodeBuddyCatalogModel, CodeBuddyUsage } from '@/types'
 
 let backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://127.0.0.1:6790'
 
@@ -56,6 +56,12 @@ export function getStatus(): Promise<AppStatus> {
 // ─── 会话 ─────────────────────────────────────
 export function listSessions(): Promise<{ sessions: Session[] }> {
   return get('/api/sessions')
+}
+export function listArchivedSessions(): Promise<{ sessions: Session[] }> {
+  return get('/api/sessions/archived')
+}
+export function setSessionArchived(id: string, archived: boolean): Promise<{ status: string; archived: boolean }> {
+  return put(`/api/sessions/${id}/archive`, { archived })
 }
 export function createSession(projectId: string, title = '新会话'): Promise<{ id: string; project_id: string; title: string }> {
   return post('/api/sessions', { project_id: projectId, title })
@@ -173,7 +179,7 @@ export function getCodeBuddyUsage(): Promise<{ usage: CodeBuddyUsage | null }> {
 export function listProjects(): Promise<{ projects: ProjectConfig[] }> {
   return get('/api/projects')
 }
-export function saveProject(config: { hash_id?: string; path: string; auxiliary_paths: string[] }): Promise<{ hash_id: string; status: string }> {
+export function saveProject(config: { hash_id?: string; name?: string; path: string; auxiliary_paths: string[] }): Promise<{ hash_id: string; status: string }> {
   return put('/api/projects', config)
 }
 export function deleteProject(hashId: string): Promise<{ status: string }> {
@@ -198,8 +204,39 @@ export function saveConfig(config: Partial<AppConfig>): Promise<{ status: string
 export function getMemories(projectId = 'default'): Promise<MemoryOverview> {
   return get(`/api/memories?project_id=${encodeURIComponent(projectId)}`)
 }
-export function saveMemory(scope: MemoryScope, content: string, projectId = 'default'): Promise<{ status: string; memory: MemoryOverview[MemoryScope] }> {
-  return put(`/api/memories/${scope}?project_id=${encodeURIComponent(projectId)}`, { content })
+export function saveMemory(scope: MemoryScope, content: string, projectId = 'default', expectedRevision?: string): Promise<{ status: string; memory: MemoryOverview[MemoryScope] }> {
+  return put(`/api/memories/${scope}?project_id=${encodeURIComponent(projectId)}`, { content, expected_revision: expectedRevision })
+}
+
+export function listEventMemories(query = '', offset = 0, limit = 100): Promise<{ events: EventMemorySummary[]; total: number }> {
+  return get(`/api/event-memories?query=${encodeURIComponent(query)}&offset=${offset}&limit=${limit}`)
+}
+export function getEventMemory(id: string): Promise<EventMemory> {
+  return get(`/api/event-memories/${id}`)
+}
+export function createEventMemory(event: Partial<EventMemory>): Promise<EventMemory> {
+  return post('/api/event-memories', event)
+}
+export function saveEventMemory(id: string, event: Partial<EventMemory>): Promise<EventMemory> {
+  return put(`/api/event-memories/${id}`, event)
+}
+export function deleteEventMemory(id: string, updatedAt: number): Promise<{ status: string }> {
+  return del(`/api/event-memories/${id}?updated_at=${encodeURIComponent(updatedAt)}`)
+}
+export function getMemoryJobNotifications(sessionId: string, after: number): Promise<{ jobs: { id: string; status: string; error?: string; updated_at: number }[]; pending: boolean }> {
+  return get(`/api/sessions/${sessionId}/memory-jobs?after=${after}`)
+}
+
+export function listMemoryJobs(limit = 30, offset = 0): Promise<{ jobs: MemoryJobRecord[] }> {
+  return get(`/api/memory-jobs?limit=${limit}&offset=${offset}`)
+}
+
+export function getMemoryJob(jobId: string): Promise<MemoryJobRecord> {
+  return get(`/api/memory-jobs/${encodeURIComponent(jobId)}`)
+}
+
+export function getMemoryJobSteps(jobId: string, after = 0): Promise<{ steps: MemoryJobStep[] }> {
+  return get(`/api/memory-jobs/${encodeURIComponent(jobId)}/steps?after=${after}`)
 }
 
 // ─── Skill ────────────────────────────────────

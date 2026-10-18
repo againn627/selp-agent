@@ -7,6 +7,9 @@ import * as api from '@/services/api'
 import type { MemoryOverview, MemoryScope, ProjectConfig, RuntimeComponentId, RuntimeComponentStatus, RuntimeStatus, Skill } from '@/types'
 import { LoaderCircle } from 'lucide-react'
 import ProviderSettings from './ProviderSettings'
+import EventMemoryEditor from './EventMemoryEditor'
+
+type MemoryTab = MemoryScope | 'event'
 
 const TABS: { key: SettingsTab; label: string }[] = [
   { key: 'providers', label: '提供商' },
@@ -33,7 +36,7 @@ const RUNTIME_PHASE_LABELS: Record<NonNullable<RuntimeComponentStatus['phase']>,
 }
 
 export default function SettingsPanel() {
-  const { settingsOpen, settingsTab, closeSettings, setSettingsTab, openProjectDialog, showConfirm } = useUIStore()
+  const { settingsOpen, settingsTab, closeSettings, setSettingsTab, openProjectDialog, showConfirm, openMemoryActivity } = useUIStore()
   const { projects, currentProjectHashId, skills, config, fetchProjects, fetchSkills, fetchConfig, saveAppConfig, setProjectEnabled } = useAppStore()
   const currentSessionId = useSessionStore((state) => state.currentSessionId)
   const refreshContextTokens = useChatStore((state) => state.refreshContextTokens)
@@ -41,7 +44,8 @@ export default function SettingsPanel() {
   const [skillQuery, setSkillQuery] = useState('')
   const [memoryOverview, setMemoryOverview] = useState<MemoryOverview | null>(null)
   const [memoryProjectId, setMemoryProjectId] = useState('')
-  const [memoryScope, setMemoryScope] = useState<MemoryScope>('global')
+  const [memoryScope, setMemoryScope] = useState<MemoryTab>('global')
+  const [memoryToggleSaving, setMemoryToggleSaving] = useState(false)
   const [memoryDrafts, setMemoryDrafts] = useState<Record<MemoryScope, string>>({ global: '', project: '' })
   const [memoryLoading, setMemoryLoading] = useState(false)
   const [memorySaving, setMemorySaving] = useState<MemoryScope | null>(null)
@@ -93,6 +97,7 @@ export default function SettingsPanel() {
 
   useEffect(() => {
     if (!settingsOpen || settingsTab !== 'memory') return
+    void fetchConfig()
     const projectId = memoryProjectId || currentProjectHashId || 'default'
     let disposed = false
     setMemoryLoading(true)
@@ -111,7 +116,7 @@ export default function SettingsPanel() {
         if (!disposed) setMemoryLoading(false)
       })
     return () => { disposed = true }
-  }, [settingsOpen, settingsTab, memoryProjectId, currentProjectHashId])
+  }, [settingsOpen, settingsTab, memoryProjectId, currentProjectHashId, fetchConfig])
 
   useEffect(() => {
     if (!settingsOpen || settingsTab !== 'runtime') return
@@ -144,8 +149,19 @@ export default function SettingsPanel() {
 
   const handleDeleteProject = (hashId: string, path: string) => {
     showConfirm({
-      message: `确定要删除项目"${path.split(/[\\/]/).pop()}"吗？`, danger: true, confirmText: '删除',
-      onConfirm: async () => { await api.deleteProject(hashId); await fetchProjects() },
+      message: `确定要删除项目“${path.split(/[\\/]/).pop()}”吗？该项目的全部会话（包括已归档会话）也会永久删除。`, danger: true, confirmText: '删除项目',
+      onConfirm: async () => {
+        await api.deleteProject(hashId)
+        await fetchProjects()
+        await useSessionStore.getState().fetchSessions()
+        const sessionState = useSessionStore.getState()
+        const visible = new Set(useAppStore.getState().projects.filter((project) => project.enabled).map((project) => project.hash_id))
+        const next = sessionState.sessions.find((session) => session.id === sessionState.currentSessionId && visible.has(session.project_id))
+          || sessionState.sessions.find((session) => visible.has(session.project_id))
+        sessionState.setSessions(sessionState.sessions, next?.id || '')
+        if (next) await useChatStore.getState().loadMessages(next.id)
+        else useChatStore.getState().clearBubbles()
+      },
     })
   }
 
@@ -165,27 +181,12 @@ export default function SettingsPanel() {
   }
 
   const handleViewSkill = async (name: string) => setSelectedSkill(await api.getSkill(name))
-  const handleReloadMemory = async (scope: MemoryScope) => {
-    setMemoryLoading(true)
-    setMemoryError('')
-    setMemoryNotice('')
-    try {
-      const overview = await api.getMemories(memoryProjectId || currentProjectHashId || 'default')
-      setMemoryOverview(overview)
-      setMemoryDrafts((drafts) => ({ ...drafts, [scope]: overview[scope].content }))
-    } catch (error) {
-      setMemoryError(error instanceof Error ? error.message : '无法重新加载记忆')
-    } finally {
-      setMemoryLoading(false)
-    }
-  }
-
   const handleSaveMemory = async (scope: MemoryScope) => {
     setMemorySaving(scope)
     setMemoryError('')
     setMemoryNotice('')
     try {
-      const result = await api.saveMemory(scope, memoryDrafts[scope], memoryProjectId || currentProjectHashId || 'default')
+      const result = await api.saveMemory(scope, memoryDrafts[scope], memoryProjectId || currentProjectHashId || 'default', memoryOverview?.[scope].revision)
       setMemoryOverview((overview) => overview ? { ...overview, [scope]: result.memory } : overview)
       setMemoryDrafts((drafts) => ({ ...drafts, [scope]: result.memory.content }))
       setMemoryNotice(`${scope === 'global' ? '全局' : '项目'}记忆已保存`)
@@ -193,6 +194,20 @@ export default function SettingsPanel() {
       setMemoryError(error instanceof Error ? error.message : '无法保存记忆')
     } finally {
       setMemorySaving(null)
+    }
+  }
+
+  const handleAutomaticMemoryChange = async (enabled: boolean) => {
+    setMemoryToggleSaving(true)
+    setMemoryError('')
+    try {
+      await saveAppConfig({ memory: { automatic_enabled: enabled } })
+      setMemoryNotice(enabled ? '自动记忆已开启' : '自动记忆已关闭')
+      if (currentSessionId) await refreshContextTokens(currentSessionId)
+    } catch (reason) {
+      setMemoryError(reason instanceof Error ? reason.message : '切换记忆模式失败')
+    } finally {
+      setMemoryToggleSaving(false)
     }
   }
 
@@ -304,7 +319,7 @@ export default function SettingsPanel() {
                       />
                       <div className="settings-list__actions">
                         <IconButton title={project.enabled ? '从侧栏隐藏' : '在侧栏显示'} onClick={() => setProjectEnabled(project.hash_id, !project.enabled)}><PowerIcon /></IconButton>
-                        {project.hash_id !== 'default' && <IconButton title="管理项目目录" onClick={() => openProjectDialog(project.hash_id)}><EditIcon /></IconButton>}
+                        {project.hash_id !== 'default' && <IconButton title="编辑项目" onClick={() => openProjectDialog(project.hash_id)}><EditIcon /></IconButton>}
                         {project.hash_id !== 'default' && <IconButton title="删除项目" danger onClick={() => handleDeleteProject(project.hash_id, project.path)}><TrashIcon /></IconButton>}
                       </div>
                     </div>
@@ -325,11 +340,14 @@ export default function SettingsPanel() {
               saving={memorySaving}
               error={memoryError}
               notice={memoryNotice}
+              automaticEnabled={config?.memory?.automatic_enabled ?? true}
+              toggleSaving={memoryToggleSaving}
+              onAutomaticChange={(enabled) => { void handleAutomaticMemoryChange(enabled) }}
               onScopeChange={(scope) => { setMemoryScope(scope); setMemoryError(''); setMemoryNotice('') }}
               onProjectChange={handleMemoryProjectChange}
               onDraftChange={(scope, content) => setMemoryDrafts((drafts) => ({ ...drafts, [scope]: content }))}
-              onReload={(scope) => { void handleReloadMemory(scope) }}
               onSave={(scope) => { void handleSaveMemory(scope) }}
+              onOpenActivity={() => openMemoryActivity()}
             />
           )}
 
@@ -406,24 +424,27 @@ export default function SettingsPanel() {
   )
 }
 
-function MemorySettings({ overview, projects, projectId, scope, drafts, loading, saving, error, notice, onProjectChange, onScopeChange, onDraftChange, onReload, onSave }: {
+function MemorySettings({ overview, projects, projectId, scope, drafts, loading, saving, error, notice, automaticEnabled, toggleSaving, onAutomaticChange, onProjectChange, onScopeChange, onDraftChange, onSave, onOpenActivity }: {
   overview: MemoryOverview | null
   projects: ProjectConfig[]
   projectId: string
-  scope: MemoryScope
+  scope: MemoryTab
   drafts: Record<MemoryScope, string>
   loading: boolean
   saving: MemoryScope | null
   error: string
   notice: string
+  automaticEnabled: boolean
+  toggleSaving: boolean
+  onAutomaticChange: (enabled: boolean) => void
   onProjectChange: (projectId: string) => void
-  onScopeChange: (scope: MemoryScope) => void
+  onScopeChange: (scope: MemoryTab) => void
   onDraftChange: (scope: MemoryScope, content: string) => void
-  onReload: (scope: MemoryScope) => void
   onSave: (scope: MemoryScope) => void
+  onOpenActivity: () => void
 }) {
-  const document = overview?.[scope]
-  const content = drafts[scope]
+  const document = scope === 'global' ? overview?.global : scope === 'project' ? overview?.project : null
+  const content = scope === 'global' ? drafts.global : scope === 'project' ? drafts.project : ''
   const maxChars = overview?.max_chars || 2000
   const tooLong = content.length > maxChars
   const dirty = document ? content !== document.content : false
@@ -433,49 +454,58 @@ function MemorySettings({ overview, projects, projectId, scope, drafts, loading,
   return (
     <div className="settings-section memory-settings">
       <div className="section-header memory-header">
-        <SectionHeading title="记忆" count={2} />
-        <select
-          className="memory-project-select"
-          value={projectId}
-          onChange={(event) => onProjectChange(event.target.value)}
-          disabled={loading || saving !== null}
-          aria-label="选择记忆项目"
-          title="选择要查看的项目记忆"
-        >
-          {projects.map((project) => (
-            <option key={project.hash_id} value={project.hash_id}>
-              {project.name}{project.enabled ? '' : '（已隐藏）'}
-            </option>
-          ))}
-        </select>
+        <SectionHeading title="记忆" count={3} />
+        <button className="memory-activity-trigger" onClick={onOpenActivity}>执行记录</button>
       </div>
+      <label className="memory-auto-toggle">
+        <span className="memory-auto-toggle__copy">
+          <strong>自动记忆</strong>
+          <small>自动提取并整理有长期价值的信息</small>
+        </span>
+        <input type="checkbox" checked={automaticEnabled} disabled={toggleSaving} onChange={(event) => onAutomaticChange(event.target.checked)} />
+        <span className="memory-auto-toggle__switch" aria-hidden="true" />
+      </label>
       <div className="memory-scope-tabs" role="tablist" aria-label="记忆范围">
         <button className={`memory-scope-tab ${scope === 'global' ? 'memory-scope-tab--active' : ''}`} onClick={() => onScopeChange('global')} role="tab" aria-selected={scope === 'global'}>全局记忆</button>
         <button className={`memory-scope-tab ${scope === 'project' ? 'memory-scope-tab--active' : ''}`} onClick={() => onScopeChange('project')} role="tab" aria-selected={scope === 'project'}>项目记忆</button>
+        <button className={`memory-scope-tab ${scope === 'event' ? 'memory-scope-tab--active' : ''}`} onClick={() => onScopeChange('event')} role="tab" aria-selected={scope === 'event'}>事件记忆</button>
       </div>
       {error && <div className="memory-message memory-message--error">{error}</div>}
       {notice && <div className="memory-message memory-message--success">{notice}</div>}
-      {!overview && loading ? <div className="runtime-loading">正在加载记忆...</div> : (
+      {scope === 'event' ? <EventMemoryEditor /> : !overview && loading ? <div className="runtime-loading">正在加载记忆...</div> : (
         <div className="memory-editor" role="tabpanel">
           <div className="memory-editor__meta">
             <div>
               <div className="memory-editor__title">{scopeLabel}</div>
               <div className="memory-editor__description">{scope === 'global' ? '适用于所有工作区' : `仅适用于 ${overview?.project_name || '当前工作区'}`}</div>
             </div>
-            <IconButton title={`重新加载${scopeLabel}`} disabled={loading || savingCurrent} onClick={() => onReload(scope)}><RefreshIcon /></IconButton>
+            {scope === 'project' && <select
+              className="memory-project-select"
+              value={projectId}
+              onChange={(event) => onProjectChange(event.target.value)}
+              disabled={loading || saving !== null}
+              aria-label="选择记忆项目"
+              title="选择要查看的项目记忆"
+            >
+              {projects.map((project) => (
+                <option key={project.hash_id} value={project.hash_id}>
+                  {project.name}{project.enabled ? '' : '（已隐藏）'}
+                </option>
+              ))}
+            </select>}
           </div>
           <div className="memory-editor__path" title={document?.path}>{document?.path || '尚未创建记忆文件'}</div>
           <textarea
             className="memory-editor__input"
             value={content}
-            onChange={(event) => onDraftChange(scope, event.target.value)}
+            onChange={(event) => onDraftChange(scope as MemoryScope, event.target.value)}
             placeholder={`暂无${scopeLabel}`}
             aria-label={scopeLabel}
             spellCheck={false}
           />
           <div className="memory-editor__footer">
             <span className={`memory-editor__count ${tooLong ? 'memory-editor__count--error' : ''}`}>{content.length} / {maxChars}</span>
-            <button className="btn btn--primary memory-save" disabled={!dirty || tooLong || loading || savingCurrent} onClick={() => onSave(scope)}>
+            <button className="btn btn--primary memory-save" disabled={!dirty || tooLong || loading || savingCurrent} onClick={() => onSave(scope as MemoryScope)}>
               <SaveIcon />
               <span>{savingCurrent ? '保存中' : dirty ? '保存' : '已保存'}</span>
             </button>

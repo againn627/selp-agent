@@ -20,10 +20,13 @@ from .llm.provider import ModelProvider
 from .logging_utils import get_logger, setup_logging
 from .memory import MemoryManager
 from .memory.store import MemoryStore
+from .memory.event_store import EventStore
+from .memory.jobs import MemoryJobs
 from .tools.agent import register_agent_tools
 from .tools.base import ToolRegistry
 from .tools.file import register_file_tools
 from .tools.memory import register_memory_tools
+from .tools.memory_agent import register_memory_agent_tools
 from .tools.plan import register_plan_tools
 from .tools.search import register_search_tools
 from .tools.shell import register_shell_tools, shared_background_processes
@@ -48,13 +51,15 @@ class BackendApp:
         self.memory_config = config.get("memory") or {}
         self.memory_config["db_path"] = str(DATABASE_PATH)
         self.store = MemoryStore(db_path=str(DATABASE_PATH))
+        self.events = EventStore()
+        self.memory_jobs = MemoryJobs(self)
         self.store.execute(
             "UPDATE runs SET status = 'interrupted', finished_at = ? WHERE status = 'running'",
             (time.time(),),
         )
         self.run_manager = RunManager(self.store)
         self._init_llm()
-        if not self.store.sessions.list_sessions(limit=1):
+        if not self.store.sessions.list_sessions(limit=1, archived=None):
             self.store.sessions.create_session("default", "默认会话")
 
     def _init_llm(self) -> None:
@@ -97,7 +102,13 @@ class BackendApp:
             project_context=context,
             compact_threshold=compact_threshold,
             keep_tokens=keep_tokens,
+            automatic_memory=self.memory_enabled,
+            events=self.events,
         )
+
+    @property
+    def memory_enabled(self) -> bool:
+        return bool(self.memory_config.get("automatic_enabled", True))
 
     def build_tools(self, memory: MemoryManager) -> ToolRegistry:
         tools = ToolRegistry()
@@ -108,7 +119,10 @@ class BackendApp:
         register_plan_tools(tools)
         register_agent_tools(tools)
         register_skill_tools(tools, memory)
-        register_memory_tools(tools, memory)
+        if memory.automatic_memory:
+            register_memory_agent_tools(tools, self, memory)
+        else:
+            register_memory_tools(tools, memory)
         memory.set_tool_registry(tools)
         return tools
 
@@ -123,6 +137,8 @@ class BackendApp:
         memory.on_prompt_tokens = lambda tokens, sid=session_id: self.store.sessions.update_context_tokens(
             sid, tokens, estimated=False
         )
+        if memory.automatic_memory:
+            memory.on_compact_saved = lambda sid, until: self.memory_jobs.enqueue_extract(sid, until)
         return self.run_manager.create(project, session_id, memory, tools, llm, model_id)
 
     def build_system_prompt(self, run: RunContext) -> str:
@@ -138,6 +154,7 @@ class BackendApp:
             str(project.root_path) if project.root_path else "",
             [str(path) for path in project.auxiliary_paths],
             memory_paths,
+            automatic_memory=memory.automatic_memory,
         )
 
     def get_project_name(self, project_id: str = "default") -> str:
@@ -159,13 +176,18 @@ async def lifespan(app: FastAPI):
     backend = BackendApp()
     backend.init()
     set_backend(backend)
+    backend.memory_jobs.start()
     shared_runtime.start_background_install()
     get_logger("selp_agent.server").info("后端服务启动完成")
     yield
     backend.run_manager.cancel_all()
     shared_background_processes.stop_all()
+    memory_jobs_stopped = backend.memory_jobs.stop()
     set_backend(None)
-    backend.store.close()
+    if memory_jobs_stopped:
+        backend.store.close()
+    else:
+        get_logger("selp_agent.server").warning("记忆任务仍在运行，等待进程退出后由下次启动恢复")
     get_logger("selp_agent.server").info("后端服务已关闭")
 
 

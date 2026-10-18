@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, Atom, ChevronDown, FileText, LoaderCircle, MessagesSquare, Terminal, Wrench } from 'lucide-react'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
+import { useUIStore } from '@/stores/uiStore'
 import type { ChatBubble as ChatBubbleType } from '@/types'
 import ChatBubble, { ToolActionLabel } from './ChatBubble'
 import ChangeReview from './ChangeReview'
@@ -16,6 +17,7 @@ const RETRYABLE_TOOLS = new Set([
   'grep_files',
   'web_fetch',
   'read_memory',
+  'ask_memory',
   'read_skill',
   'call_agent',
 ])
@@ -65,6 +67,8 @@ const TOOL_SUMMARIES: Record<string, string> = {
   read_skill: '读取了技能',
   read_memory: '读取了记忆',
   save_memory: '保存了记忆',
+  remember_memory: '提交了记忆提取',
+  ask_memory: '查询了事件记忆',
   plan: '更新了计划',
 }
 
@@ -183,6 +187,9 @@ export default function ChatPanel() {
   const startEditing = useChatStore((state) => state.startEditing)
   const messageSessionId = useChatStore((state) => state.messageSessionId)
   const currentSessionId = useSessionStore((state) => state.currentSessionId)
+  const openMemoryActivity = useUIStore((state) => state.openMemoryActivity)
+  const memorySourceTarget = useSessionStore((state) => state.memorySourceTarget)
+  const clearMemorySourceTarget = useSessionStore((state) => state.clearMemorySourceTarget)
   const sessions = useSessionStore((state) => state.sessions)
   const scrollRef = useRef<HTMLDivElement>(null)
   const atBottomRef = useRef(true)
@@ -192,6 +199,13 @@ export default function ChatPanel() {
   const [activeTurnId, setActiveTurnId] = useState<number | null>(null)
   const [changes, setChanges] = useState<Record<number, api.ChangeSummary>>({})
   const [hoveredTurn, setHoveredTurn] = useState<{ text: string; top: number; left: number } | null>(null)
+  const [memoryNotice, setMemoryNotice] = useState<{ text: string; jobId: string } | null>(null)
+  const memoryJobCursor = useRef(new Map<string, number>())
+  const rememberJobIds = useMemo(() => bubbles
+    .filter((bubble) => bubble.tool_name === 'remember_memory')
+    .map((bubble) => bubble.tool_result?.match(/记忆任务已异步提交（([0-9a-f]{32})）/)?.[1])
+    .filter(Boolean)
+    .join(','), [bubbles])
   const turns = useMemo(() => groupIntoTurns(bubbles), [bubbles])
 
   useEffect(() => {
@@ -203,6 +217,37 @@ export default function ChatPanel() {
     }).catch(() => undefined)
     return () => { current = false }
   }, [currentSessionId, changesVersion])
+
+  useEffect(() => {
+    if (!currentSessionId) return
+    const sessionId = currentSessionId
+    if (!memoryJobCursor.current.has(sessionId)) memoryJobCursor.current.set(sessionId, Date.now() / 1000)
+    if (messageSessionId !== sessionId || !rememberJobIds) return
+    let disposed = false
+    let timer: number | undefined
+    const check = async () => {
+      try {
+        const result = await api.getMemoryJobNotifications(sessionId, memoryJobCursor.current.get(sessionId) || 0)
+        if (disposed) return
+        if (result.jobs.length) {
+          memoryJobCursor.current.set(sessionId, Math.max(...result.jobs.map((job) => job.updated_at)))
+          const lastJob = result.jobs[result.jobs.length - 1]
+          setMemoryNotice({ text: lastJob.status === 'completed' ? '记忆提取完成' : '记忆提取失败，请稍后重试', jobId: lastJob.id })
+        }
+        if (result.pending) timer = window.setTimeout(() => void check(), 5000)
+      } catch {
+        if (!disposed) timer = window.setTimeout(() => void check(), 15000)
+      }
+    }
+    void check()
+    return () => { disposed = true; window.clearTimeout(timer) }
+  }, [currentSessionId, messageSessionId, rememberJobIds])
+
+  useEffect(() => {
+    if (!memoryNotice) return
+    const timer = window.setTimeout(() => setMemoryNotice(null), 4500)
+    return () => window.clearTimeout(timer)
+  }, [memoryNotice])
 
   const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
     const element = scrollRef.current
@@ -247,10 +292,32 @@ export default function ChatPanel() {
   // 切换会话并完成消息加载后，从底部开始浏览最新内容。
   useEffect(() => {
     if (!messageSessionId || messageSessionId !== currentSessionId) return
+    if (memorySourceTarget?.sessionId === currentSessionId) return
     atBottomRef.current = true
     setShowScrollToBottom(false)
     requestAnimationFrame(() => scrollToBottom('auto'))
-  }, [messageSessionId, currentSessionId])
+  }, [messageSessionId, currentSessionId, memorySourceTarget])
+
+  useEffect(() => {
+    if (!memorySourceTarget || memorySourceTarget.sessionId !== currentSessionId || messageSessionId !== currentSessionId) return
+    let disposed = false
+    void loadUntilMessage(currentSessionId, memorySourceTarget.messageId).then(() => {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (disposed) return
+        const loadedTurns = groupIntoTurns(useChatStore.getState().bubbles)
+        const target = loadedTurns.find((turn) => [turn.user, ...turn.items].some((item) => item?.message_id === memorySourceTarget.messageId))
+          || [...loadedTurns].reverse().find((turn) => (turn.user?.message_id || 0) <= memorySourceTarget.messageId)
+        const node = target && turnRefs.current.get(target.id)
+        if (node) {
+          atBottomRef.current = false
+          node.scrollIntoView({ behavior: 'smooth', block: 'start' })
+          setActiveTurnId(target!.id)
+        }
+        clearMemorySourceTarget()
+      }))
+    }).catch(() => clearMemorySourceTarget())
+    return () => { disposed = true }
+  }, [memorySourceTarget, currentSessionId, messageSessionId, loadUntilMessage, clearMemorySourceTarget])
 
   const handleScroll = () => {
     if (!scrollRef.current) return
@@ -412,6 +479,7 @@ export default function ChatPanel() {
           <span>上下文压缩中</span>
         </div>
       )}
+      {memoryNotice && <button className="chat-memory-notice" onClick={() => openMemoryActivity(memoryNotice.jobId)} title="查看记忆 Agent 执行记录">{memoryNotice.text} · 查看过程</button>}
       <InputBar />
     </div>
   )

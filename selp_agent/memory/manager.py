@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import threading
 from pathlib import Path
@@ -48,6 +49,8 @@ class MemoryManager:
         project_context: Any | None = None,
         compact_threshold: int = COMPACT_THRESHOLD,
         keep_tokens: int = KEEP_TOKENS,
+        automatic_memory: bool = False,
+        events: Any | None = None,
     ):
         self._owns_store = store is None
         self.store = store or MemoryStore(db_path=db_path)
@@ -55,6 +58,9 @@ class MemoryManager:
         self.project_context = project_context
         self.compact_threshold = compact_threshold
         self.keep_tokens = keep_tokens
+        self.automatic_memory = automatic_memory
+        self.events = events
+        self.available_event_ids: set[str] = set()
         self.file_store = MemoryFileStore(project_id=project_id, max_chars=2000)
         self.skill_store = SkillFileStore()
         self.logger = get_logger("selp_agent.memory.manager")
@@ -64,6 +70,7 @@ class MemoryManager:
         self.on_compact_start: Callable[[], None] | None = None
         self.on_compact_end: Callable[[], None] | None = None
         self.on_prompt_tokens: Callable[[int], None] | None = None
+        self.on_compact_saved: Callable[[str, int], None] | None = None
 
     def create_session(self, title: str = "默认会话") -> str:
         return self.store.sessions.create_session(project_id=self.project_id, title=title)
@@ -242,6 +249,11 @@ class MemoryManager:
                     open_tasks=None,
                     source_until_message_id=source_until_message_id,
                 )
+                if self.on_compact_saved:
+                    try:
+                        self.on_compact_saved(session_id, source_until_message_id)
+                    except Exception:
+                        self.logger.exception("提交记忆提取任务失败")
                 self.logger.info(
                     "同步压缩完成: session_id=%s compacted_messages=%s source_until=%s",
                     session_id,
@@ -377,6 +389,10 @@ class MemoryManager:
 
         # Layer 2: 清除非最近轮次的 compactable 工具结果内容
         recent_dialogue = self._clear_old_tool_results(recent_dialogue)
+        if self.automatic_memory:
+            for message in recent_dialogue:
+                if message.get("kind") == "tool_result" and message.get("tool_name") == "ask_memory":
+                    self.available_event_ids.update(re.findall(r"\b[0-9a-f]{32}\b", message.get("content") or ""))
 
         # 检查并同步压缩；压缩完成后重新加载摘要和剩余对话再发给模型。
         if self.check_and_compact_sync(
@@ -520,7 +536,10 @@ class MemoryManager:
         if tool_result_dir.exists():
             shutil.rmtree(tool_result_dir)
             self.logger.info("清理工具结果: session_id=%s", session_id)
-        return self.store.sessions.delete_session(session_id)
+        deleted = self.store.sessions.delete_session(session_id)
+        if deleted and self.events:
+            self.events.remove_session_sources(session_id)
+        return deleted
 
     def _summarize_messages(
         self,

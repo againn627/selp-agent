@@ -7,6 +7,7 @@ import TitleBar from '@/components/TitleBar'
 import SessionSidebar from '@/components/SessionSidebar'
 import ChatPanel from '@/components/ChatPanel'
 import SettingsPanel from '@/components/SettingsPanel'
+import MemoryActivityDialog from '@/components/MemoryActivity'
 import ProviderDialog from '@/components/ProviderDialog'
 import ProjectDialog from '@/components/ProjectDialog'
 import ConfirmDialog from '@/components/ConfirmDialog'
@@ -52,6 +53,7 @@ export default function App() {
         <ChatPanel />
       </div>
       <SettingsPanel />
+      <MemoryActivityDialog />
       <ProviderDialog />
       <ProjectDialog />
       <ConfirmDialog />
