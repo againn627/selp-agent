@@ -34,6 +34,11 @@
 .memory-activity__step-title { flex: 1; min-width: 0; overflow: hidden; color: var(--text-sub); font-size: var(--font-xs); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .memory-activity__step time { flex: none; color: var(--text-dim); font-size: 10px; }
 .memory-activity__step pre { overflow-x: auto; max-height: 540px; margin: 0; padding: 11px 13px; border-top: 1px solid var(--border); color: var(--text); font-family: var(--font-mono, monospace); font-size: var(--font-xs); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.memory-activity__tool-details { border-top: 1px solid var(--border); }
+.memory-activity__tool-part + .memory-activity__tool-part, .memory-activity__tool-pending { border-top: 1px solid var(--border); }
+.memory-activity__tool-part > span { display: block; padding: 9px 13px 0; color: var(--text-dim); font-size: var(--font-xs); font-weight: 600; }
+.memory-activity__tool-part pre { padding-top: 5px; border-top: 0; }
+.memory-activity__tool-pending { padding: 11px 13px; color: var(--text-dim); font-size: var(--font-xs); }
 .memory-activity__step--thinking .memory-activity__step-index { background: rgba(75, 117, 216, 0.12); color: var(--blue); }
 .memory-activity__step--tool_call .memory-activity__step-index { background: rgba(222, 158, 67, 0.15); color: #a36b20; }
 .memory-activity__step--assistant .memory-activity__step-index { background: rgba(46, 146, 98, 0.13); color: #2e9262; }

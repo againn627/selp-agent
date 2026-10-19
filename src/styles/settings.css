@@ -10,8 +10,8 @@
 .settings-panel {
   position: fixed;
   top: 50%; left: 50%;
-  width: min(900px, calc(100vw - 64px));
-  height: min(620px, calc(100vh - 64px));
+  width: min(1100px, calc(100vw - 32px));
+  height: min(760px, calc(100vh - 32px));
   background: var(--bg-base);
   border: 1px solid var(--border-light);
   border-radius: 20px;

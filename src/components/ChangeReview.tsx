@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { FileDiff, X } from 'lucide-react'
+import { FileDiff, PanelRightOpen, X } from 'lucide-react'
 import * as api from '@/services/api'
 import type { ChangeSummary, ChangedFile } from '@/services/api'
+import { useWorkspaceStore, workspaceTarget } from '@/stores/workspaceStore'
 import '@/styles/changes.css'
 
 const STATUS: Record<ChangedFile['status'], string> = {
@@ -59,6 +60,7 @@ export default function ChangeReview({ sessionId, summary }: { sessionId: string
   }
 
   const selectedFile = files?.[selected]
+  const canOpenFile = selectedFile?.status !== 'deleted' && workspaceTarget(selectedFile?.path || '')?.kind === 'file'
   return <>
     <button className="change-review__card" onClick={() => void show()}>
       <span className="change-review__icon"><FileDiff size={19} strokeWidth={1.7} /></span>
@@ -83,7 +85,19 @@ export default function ChangeReview({ sessionId, summary }: { sessionId: string
               </button>)}
             </nav>
             {selectedFile && <div className="change-review__diff-panel">
-              <div className="change-review__path" title={selectedFile.path}>{selectedFile.path}</div>
+              <button
+                type="button"
+                className="change-review__path"
+                disabled={!canOpenFile}
+                title={canOpenFile ? `在工作区打开 ${selectedFile.path}` : '当前文件无法在工作区打开'}
+                onClick={() => {
+                  useWorkspaceStore.getState().open(selectedFile.path)
+                  setOpen(false)
+                }}
+              >
+                <span>{selectedFile.path}</span>
+                {canOpenFile && <PanelRightOpen size={15} aria-hidden="true" />}
+              </button>
               {selectedFile.note && <p className="change-review__warning">{selectedFile.note}</p>}
               {selectedFile.diff ? <DiffContent diff={selectedFile.diff} /> : <p className="change-review__empty">{selectedFile.note || '没有可展示的逐行差异'}</p>}
             </div>}

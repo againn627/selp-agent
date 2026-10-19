@@ -802,6 +802,13 @@ code.process-item__preview { font-family: var(--font-mono); }
   line-height: 1.55;
 }
 .markdown-body pre code { padding: 0; background: transparent; }
+.markdown-body .markdown-code-block { position: relative; margin: 9px 0; }
+.markdown-body .markdown-code-block pre { margin: 0; padding-right: 48px; }
+.markdown-code-copy { position: absolute; top: 7px; right: 7px; z-index: 1; display: grid; place-items: center; width: 27px; height: 27px; padding: 0; border: 1px solid var(--border); border-radius: 5px; background: var(--bg-crust); color: var(--text-sub); cursor: pointer; }
+.markdown-code-copy:hover { background: var(--bg-hover); color: var(--text); }
+.markdown-code-copy--copied { color: var(--blue); }
+.markdown-code-copy__success, .markdown-code-copy--copied .markdown-code-copy__icon { display: none; }
+.markdown-code-copy--copied .markdown-code-copy__success { display: block; }
 .markdown-body img { display: block; max-width: 100%; height: auto; margin: 12px 0; border-radius: var(--radius-md); }
 .markdown-image-placeholder { color: var(--text-dim); font-size: var(--font-sm); }
 .markdown-body table {
@@ -815,6 +822,7 @@ code.process-item__preview { font-family: var(--font-mono); }
 .markdown-body th { background: var(--bg-mantle); font-weight: 600; }
 .markdown-body a { color: var(--blue); text-decoration: none; }
 .markdown-body a:hover { text-decoration: underline; }
+.markdown-body .markdown-file-link svg { display: inline-block; margin-right: 4px; vertical-align: -2px; }
 .markdown-body hr { margin: 14px 0; border: 0; border-top: 1px solid var(--border); }
 
 @media (max-width: 760px) {

@@ -62,9 +62,27 @@ function WebPreview({ tab }: { tab: WorkspaceTab }) {
   </div>
 }
 
-function FilePreview({ tab }: { tab: WorkspaceTab }) {
+function textAtLine(content: string, line: number): { before: string; current: string; after: string } | null {
+  let start = 0
+  for (let currentLine = 1; currentLine < line; currentLine++) {
+    const next = content.indexOf('\n', start)
+    if (next < 0) return null
+    start = next + 1
+  }
+  const end = content.indexOf('\n', start)
+  return {
+    before: content.slice(0, start),
+    current: content.slice(start, end < 0 ? content.length : end),
+    after: content.slice(end < 0 ? content.length : end),
+  }
+}
+
+function FilePreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
   const [file, setFile] = useState<{ kind: 'image' | 'pdf' | 'text' | 'unsupported'; content: string } | null>(null)
   const [error, setError] = useState('')
+  const scrollArea = useRef<HTMLDivElement>(null)
+  const targetLine = useRef<HTMLSpanElement>(null)
+  const lineParts = file?.kind === 'text' && tab.line ? textAtLine(file.content, tab.line) : null
   useEffect(() => {
     let disposed = false
     void window.electronAPI?.readWorkspaceFile(tab.target)
@@ -72,18 +90,31 @@ function FilePreview({ tab }: { tab: WorkspaceTab }) {
       .catch((reason) => { if (!disposed) setError(reason instanceof Error ? reason.message : String(reason)) })
     return () => { disposed = true }
   }, [tab.target])
+  useEffect(() => {
+    if (!active || !lineParts) return
+    const frame = requestAnimationFrame(() => {
+      const area = scrollArea.current
+      const target = targetLine.current
+      if (!area || !target) return
+      area.scrollTop += target.getBoundingClientRect().top - area.getBoundingClientRect().top - area.clientHeight / 2 + target.clientHeight / 2
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [active, file, tab.line, tab.jumpVersion])
   return <div className="workspace-preview">
     <div className="workspace-preview__toolbar">
       <span className="workspace-preview__address" title={tab.target}>{tab.target}</span>
+      {tab.line && <span className="workspace-preview__line-label">第 {tab.line} 行{file?.kind === 'text' && !lineParts ? '（超出范围）' : ''}</span>}
       <button title="复制路径" onClick={() => void navigator.clipboard.writeText(tab.target)}><Copy size={16} /></button>
       <button title="在资源管理器中显示" onClick={() => void window.electronAPI?.revealWorkspaceFile(tab.target)}><FolderOpen size={16} /></button>
     </div>
-    <div className="workspace-preview__file">
+    <div className="workspace-preview__file" ref={scrollArea}>
       {error ? <div className="workspace-preview__empty">{error}</div>
         : !file ? <div className="workspace-preview__empty">正在读取文件...</div>
           : file.kind === 'image' ? <img src={file.content} alt={tab.title} />
             : file.kind === 'pdf' ? <iframe src={file.content} title={tab.title} />
-              : file.kind === 'text' ? <pre>{file.content}</pre>
+              : file.kind === 'text' ? <pre>{lineParts
+                ? <>{lineParts.before}<span className="workspace-preview__target-line" ref={targetLine}>{lineParts.current || '\u200b'}</span>{lineParts.after}</>
+                : file.content}</pre>
                 : <div className="workspace-preview__empty">暂不支持预览此文件。<button onClick={() => void window.electronAPI?.revealWorkspaceFile(tab.target)}>在资源管理器中显示</button></div>}
     </div>
   </div>
@@ -120,7 +151,7 @@ export default function WorkspacePanel() {
     <div className="workspace-panel__contents">
       {tabs.length === 0 && <div className="workspace-panel__empty">点击上方＋打开文件，或点击对话中的链接在此预览</div>}
       {tabs.map((tab) => <div key={tab.id} className="workspace-panel__content" style={{ display: tab.id === activeId ? 'flex' : 'none' }}>
-        {tab.kind === 'web' ? <WebPreview tab={tab} /> : <FilePreview tab={tab} />}
+        {tab.kind === 'web' ? <WebPreview tab={tab} /> : <FilePreview tab={tab} active={visible && tab.id === activeId} />}
       </div>)}
     </div>
   </aside>

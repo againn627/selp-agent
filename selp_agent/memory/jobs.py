@@ -319,49 +319,18 @@ class MemoryJobs:
         if kind == "extract":
             row = self.backend.store.fetchone("SELECT last_extracted_message_id FROM memory_extraction_state WHERE session_id = ?", (session_id,))
             previous = int(row["last_extracted_message_id"]) if row else 0
-            while previous < end:
-                chunk_end = self._next_extract_boundary(session_id, previous, end)
-                if chunk_end <= previous:
-                    break
-                source = {"session_id": session_id, "start_message_id": previous + 1, "until_message_id": chunk_end}
+            if previous < end:
+                source = {"session_id": session_id, "start_message_id": previous + 1, "until_message_id": end}
                 self.agent.run("extract", "提取本次新增会话中的长期有用信息；先搜索已有记忆，合并同一事件。没有值得记录的内容就不要写入。", project_id, source, job_id=job["id"])
                 self.backend.store.execute(
                     """INSERT INTO memory_extraction_state(session_id, last_extracted_message_id) VALUES (?, ?)
                        ON CONFLICT(session_id) DO UPDATE SET last_extracted_message_id = MAX(last_extracted_message_id, excluded.last_extracted_message_id)""",
-                    (session_id, chunk_end),
+                    (session_id, end),
                 )
-                previous = chunk_end
-                urgent = self.backend.store.fetchone(
-                    "SELECT id FROM memory_jobs WHERE status = 'queued' AND kind = 'remember' LIMIT 1"
-                )
-                if urgent and previous < end:
-                    return False
         else:
             source = {"session_id": session_id, "start_message_id": 1, "until_message_id": end}
             self.agent.run("remember", f"主 Agent 主动请求记住或整理：{job['task']}。核对会话上下文和现有记忆后处理。", project_id, source, job_id=job["id"])
         return True
-
-    def _next_extract_boundary(self, session_id: str, after_id: int, until_id: int) -> int:
-        rows = self.backend.store.fetchall(
-            """SELECT id, kind, LENGTH(content) AS size FROM messages
-               WHERE session_id = ? AND id > ? AND id <= ? ORDER BY id LIMIT 100""",
-            (session_id, after_id, until_id),
-        )
-        if not rows:
-            return until_id
-        total = 0
-        selected = 0
-        for index, row in enumerate(rows):
-            size = int(row["size"] or 0)
-            if index and total + size > 25000:
-                break
-            total += size
-            selected = index
-        if selected < len(rows) - 1:
-            for index in range(selected, 0, -1):
-                if rows[index]["kind"] == "user":
-                    return int(rows[index - 1]["id"])
-        return int(rows[selected]["id"])
 
     def _loop(self) -> None:
         next_scan = 0.0

@@ -46,6 +46,30 @@ function stepContent(step: MemoryJobStep): string {
   catch { return step.tool_args_json }
 }
 
+interface DisplayStep {
+  step: MemoryJobStep
+  result?: MemoryJobStep
+}
+
+function groupSteps(steps: MemoryJobStep[]): DisplayStep[] {
+  const grouped: DisplayStep[] = []
+  const pending = new Map<string, DisplayStep>()
+  for (const step of steps) {
+    if (step.kind === 'tool_call') {
+      const item = { step }
+      grouped.push(item)
+      if (step.tool_call_id) pending.set(step.tool_call_id, item)
+    } else if (step.kind === 'tool_result') {
+      const call = pending.get(step.tool_call_id)
+      if (call && call.step.tool_name === step.tool_name) {
+        call.result = step
+        pending.delete(step.tool_call_id)
+      } else grouped.push({ step })
+    } else grouped.push({ step })
+  }
+  return grouped
+}
+
 export default function MemoryActivity({ requestedJobId }: { requestedJobId: string | null }) {
   const [records, setRecords] = useState<MemoryJobRecord[]>([])
   const [requestedRecord, setRequestedRecord] = useState<MemoryJobRecord | null>(null)
@@ -148,6 +172,7 @@ export default function MemoryActivity({ requestedJobId }: { requestedJobId: str
   const visibleRecords = requestedRecord && !records.some((job) => job.id === requestedRecord.id)
     ? [requestedRecord, ...records] : records
   const selected = visibleRecords.find((job) => job.id === selectedId)
+  const displaySteps = groupSteps(steps)
 
   return <div className="memory-activity" role="region" aria-label="记忆执行内容">
     <div className="memory-activity__intro">
@@ -171,15 +196,19 @@ export default function MemoryActivity({ requestedJobId }: { requestedJobId: str
         {selected && <>
           <div className="memory-activity__detail-header">
             <div><strong>{jobTitle(selected)}</strong><span>{formatTime(selected.created_at)} · {STATUS_LABEL[selected.status]}</span></div>
-            <span className="memory-activity__step-count">{steps.length} 步</span>
+            <span className="memory-activity__step-count">{displaySteps.length} 步</span>
           </div>
           {selected.error && <div className="memory-message memory-message--error">{selected.error}</div>}
           {stepsError && <div className="memory-message memory-message--error">{stepsError}</div>}
           {steps.length === 0 && <div className="memory-activity__waiting">{selected.status === 'queued' ? '等待执行' : selected.status === 'running' ? '正在准备执行...' : selected.kind === 'maintenance' && selected.status === 'completed' ? '本次没有需要整理的记忆' : '这条记录没有执行步骤'}</div>}
           <div className="memory-activity__steps">
-            {steps.map((step, index) => <details key={step.id} className={`memory-activity__step memory-activity__step--${step.kind}`}>
-              <summary><span className="memory-activity__step-index">{index + 1}</span><span className="memory-activity__step-title">{stepTitle(step)}</span><time>{formatTime(step.created_at)}</time></summary>
-              <pre>{stepContent(step)}</pre>
+            {displaySteps.map(({ step, result }, index) => <details key={step.id} className={`memory-activity__step memory-activity__step--${step.kind}`}>
+              <summary><span className="memory-activity__step-index">{index + 1}</span><span className="memory-activity__step-title">{step.kind === 'tool_call' ? `工具 · ${step.tool_name}` : stepTitle(step)}</span><time>{formatTime(step.created_at)}</time></summary>
+              {step.kind === 'tool_call' ? <div className="memory-activity__tool-details">
+                <div className="memory-activity__tool-part"><span>调用参数</span><pre>{stepContent(step)}</pre></div>
+                {result ? <div className="memory-activity__tool-part"><span>工具结果 · {formatTime(result.created_at)}</span><pre>{stepContent(result)}</pre></div>
+                  : <div className="memory-activity__tool-pending">{selected.status === 'running' ? '等待工具结果...' : '未记录工具结果'}</div>}
+              </div> : <pre>{stepContent(step)}</pre>}
             </details>)}
           </div>
         </>}

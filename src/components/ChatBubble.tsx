@@ -23,9 +23,30 @@ import {
 } from 'lucide-react'
 import type { ChatBubble as ChatBubbleType } from '@/types'
 import { useUIStore } from '@/stores/uiStore'
+import { useWorkspaceStore, workspaceTarget } from '@/stores/workspaceStore'
 import { displayAttachmentName, isPastedImagePath, parseMessageAttachments } from '@/utils/messageAttachments'
 
 marked.setOptions({ breaks: false, gfm: true, async: false })
+
+const fileLinkIcon = '<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13l-2 2 2 2m6-4 2 2-2 2"/></svg>'
+const copyCodeIcon = '<svg class="markdown-code-copy__icon" aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg>'
+const copiedCodeIcon = '<svg class="markdown-code-copy__success" aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"/></svg>'
+const copyFeedbackTimers = new WeakMap<HTMLButtonElement, number>()
+
+function showCodeCopyFeedback(button: HTMLButtonElement, message: '已复制' | '复制失败'): void {
+  if (!button.isConnected) return
+  const previousTimer = copyFeedbackTimers.get(button)
+  if (previousTimer) window.clearTimeout(previousTimer)
+  button.classList.toggle('markdown-code-copy--copied', message === '已复制')
+  button.title = message
+  button.setAttribute('aria-label', message)
+  copyFeedbackTimers.set(button, window.setTimeout(() => {
+    if (!button.isConnected) return
+    button.classList.remove('markdown-code-copy--copied')
+    button.title = '复制代码'
+    button.setAttribute('aria-label', '复制代码')
+  }, 1800))
+}
 
 function localImagePath(href: string): string | null {
   return /^[a-z]:[\\/]/i.test(href) ? href.replace(/\//g, '\\') : null
@@ -41,8 +62,20 @@ function MarkdownContent({ content, className = '' }: { content: string; classNa
   const [previews, setPreviews] = useState<Record<string, string | null>>({})
   const pending = useRef(new Set<string>())
   const localPaths = new Set<string>()
+  const codeBlocks: string[] = []
   const imageRenderer = new marked.Renderer()
   const defaultImageRenderer = imageRenderer.image.bind(imageRenderer)
+  const defaultLinkRenderer = imageRenderer.link.bind(imageRenderer)
+  const defaultCodeRenderer = imageRenderer.code.bind(imageRenderer)
+  imageRenderer.code = (token) => {
+    const index = codeBlocks.push(token.text) - 1
+    return `<div class="markdown-code-block"><button class="markdown-code-copy" type="button" data-code-index="${index}" title="复制代码" aria-label="复制代码">${copyCodeIcon}${copiedCodeIcon}</button>${defaultCodeRenderer(token)}</div>`
+  }
+  imageRenderer.link = (token) => {
+    const html = defaultLinkRenderer(token)
+    if (workspaceTarget(token.href)?.kind !== 'file') return html
+    return html.replace(/^<a /, '<a class="markdown-file-link" ').replace(/(<a\b[^>]*>)/, `$1${fileLinkIcon}`)
+  }
   imageRenderer.image = (token) => {
     const filePath = localImagePath(token.href)
     if (!filePath) return defaultImageRenderer(token)
@@ -71,6 +104,26 @@ function MarkdownContent({ content, className = '' }: { content: string; classNa
     <div
       className={`markdown-body ${className}`.trim()}
       dangerouslySetInnerHTML={{ __html: html }}
+      onClick={(event) => {
+        const target = event.target
+        if (!(target instanceof Element)) return
+        const copyButton = target.closest<HTMLButtonElement>('button[data-code-index]')
+        if (copyButton && event.currentTarget.contains(copyButton)) {
+          event.preventDefault()
+          const code = codeBlocks[Number(copyButton.dataset.codeIndex)]
+          if (code === undefined) return
+          void (navigator.clipboard?.writeText(code) ?? Promise.reject()).then(
+            () => showCodeCopyFeedback(copyButton, '已复制'),
+            () => showCodeCopyFeedback(copyButton, '复制失败'),
+          )
+          return
+        }
+        const link = target.closest('a')
+        const href = link?.getAttribute('href')
+        if (!href || !event.currentTarget.contains(link) || workspaceTarget(href)?.kind !== 'file') return
+        event.preventDefault()
+        useWorkspaceStore.getState().open(href)
+      }}
     />
   )
 }
