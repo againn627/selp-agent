@@ -1,6 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import * as api from '@/services/api'
-import { useUIStore } from '@/stores/uiStore'
 import type { MemoryJobRecord, MemoryJobStep } from '@/types'
 
 const KIND_LABEL: Record<MemoryJobRecord['kind'], string> = {
@@ -47,37 +46,7 @@ function stepContent(step: MemoryJobStep): string {
   catch { return step.tool_args_json }
 }
 
-export default function MemoryActivityDialog() {
-  const { memoryActivityOpen, memoryActivityJobId, closeMemoryActivity } = useUIStore()
-  const closeButtonRef = useRef<HTMLButtonElement>(null)
-
-  useEffect(() => {
-    if (!memoryActivityOpen) return
-    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    closeButtonRef.current?.focus()
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeMemoryActivity()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => {
-      window.removeEventListener('keydown', onKeyDown)
-      if (previousFocus?.isConnected) previousFocus.focus()
-    }
-  }, [memoryActivityOpen, closeMemoryActivity])
-
-  if (!memoryActivityOpen) return null
-  return <div className="memory-activity-overlay" onClick={(event) => { if (event.target === event.currentTarget) closeMemoryActivity() }}>
-    <section className="memory-activity-dialog" role="dialog" aria-modal="true" aria-labelledby="memory-activity-title">
-      <header className="memory-activity-dialog__header">
-        <div><h2 id="memory-activity-title">记忆执行记录</h2><p>记忆 Agent 的任务与完整执行过程</p></div>
-        <button ref={closeButtonRef} className="dialog__close" onClick={closeMemoryActivity} aria-label="关闭执行记录">×</button>
-      </header>
-      <MemoryActivity key={memoryActivityJobId || 'all'} requestedJobId={memoryActivityJobId} />
-    </section>
-  </div>
-}
-
-function MemoryActivity({ requestedJobId }: { requestedJobId: string | null }) {
+export default function MemoryActivity({ requestedJobId }: { requestedJobId: string | null }) {
   const [records, setRecords] = useState<MemoryJobRecord[]>([])
   const [requestedRecord, setRequestedRecord] = useState<MemoryJobRecord | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(requestedJobId)

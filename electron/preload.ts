@@ -8,6 +8,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   apiPatch: (endpoint: string, body: unknown) => ipcRenderer.invoke('api:patch', endpoint, body),
   getBackendUrl: () => ipcRenderer.invoke('get:backendUrl'),
   openExternal: (url: string) => ipcRenderer.invoke('browser:open-external', url),
+  openWorkspaceExternal: (url: string) => ipcRenderer.invoke('workspace:open-external', url),
+  revealWorkspaceFile: (path: string) => ipcRenderer.invoke('workspace:reveal-file', path),
+  readWorkspaceFile: (path: string) => ipcRenderer.invoke('workspace:read-file', path),
+  onWorkspaceLink: (callback: (url: string) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, url: string) => callback(url)
+    ipcRenderer.on('workspace:open-link', listener)
+    return () => ipcRenderer.removeListener('workspace:open-link', listener)
+  },
   logError: (message: string) => ipcRenderer.send('log:error', message),
   notifyTaskCompleted: (sessionId: string, title: string, currentTaskVisible: boolean) => (
     ipcRenderer.send('notification:task-completed', { sessionId, title, currentTaskVisible })

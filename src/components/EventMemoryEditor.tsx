@@ -101,7 +101,7 @@ export default function EventMemoryEditor() {
     void loadMessages(sessionId).catch(() => showNotice('无法打开来源会话', 'error'))
   }
 
-  return <div className="event-memory" role="tabpanel">
+  return <div className={`event-memory ${draft ? 'event-memory--editing' : ''}`} role="tabpanel">
     <div className="event-memory__toolbar">
       <label className="event-memory__search">
         <Search size={15} strokeWidth={1.8} aria-hidden="true" />
@@ -125,7 +125,7 @@ export default function EventMemoryEditor() {
       </button>)}
       {items.length < total && <button className="event-memory__more" onClick={() => void loadMore()}>加载更多</button>}
     </div>}
-    {items.length > 0 && (!draft ? <div className="event-memory__placeholder">选择一条事件记忆查看和编辑</div> : <div className="event-memory__detail">
+    {draft && <div className="event-memory__detail">
         <div className="event-memory__detail-title">编辑事件记忆</div>
         <label>标题<input value={draft.title} onChange={(event) => setDraft({ ...draft, title: event.target.value })} /></label>
         <label>一句摘要<textarea rows={2} value={draft.summary} onChange={(event) => setDraft({ ...draft, summary: event.target.value })} /></label>
@@ -141,7 +141,7 @@ export default function EventMemoryEditor() {
           <button className="btn" onClick={remove} disabled={busy}>删除</button>
           <button className="btn btn--primary" onClick={() => void save()} disabled={busy || JSON.stringify(draft) === JSON.stringify(selected)}>{busy ? '保存中' : '保存'}</button>
         </div>
-      </div>)}
+      </div>}
     {error && <p className="memory-message memory-message--error">{error}</p>}
     {notice && <p className="memory-message memory-message--success">{notice}</p>}
   </div>

@@ -7,6 +7,10 @@ interface ElectronAPI {
   apiPatch: (endpoint: string, body: unknown) => Promise<any>
   getBackendUrl: () => Promise<string>
   openExternal: (url: string) => Promise<void>
+  openWorkspaceExternal: (url: string) => Promise<void>
+  revealWorkspaceFile: (path: string) => Promise<void>
+  readWorkspaceFile: (path: string) => Promise<{ kind: 'image' | 'pdf' | 'text' | 'unsupported'; content: string }>
+  onWorkspaceLink: (callback: (url: string) => void) => () => void
   logError: (message: string) => void
   notifyTaskCompleted: (sessionId: string, title: string, currentTaskVisible: boolean) => void
   onTaskNotificationClick: (callback: (sessionId: string) => void) => () => void

@@ -38,42 +38,7 @@
 .memory-activity__step--tool_call .memory-activity__step-index { background: rgba(222, 158, 67, 0.15); color: #a36b20; }
 .memory-activity__step--assistant .memory-activity__step-index { background: rgba(46, 146, 98, 0.13); color: #2e9262; }
 .memory-activity__step--error .memory-activity__step-index { background: rgba(199, 73, 85, 0.12); color: var(--red); }
-.memory-activity-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 210;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: rgba(27, 39, 58, 0.38);
-  animation: fade-in 0.15s ease;
-}
-.memory-activity-dialog {
-  display: flex;
-  flex-direction: column;
-  width: min(960px, 100%);
-  height: min(740px, 100%);
-  min-height: 0;
-  overflow: hidden;
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-lg);
-  background: var(--bg-base);
-  box-shadow: var(--shadow);
-  animation: dialog-in 0.2s ease;
-}
-.memory-activity-dialog__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--border);
-}
-.memory-activity-dialog__header h2 { color: var(--text); font-size: var(--font-lg); font-weight: 600; }
-.memory-activity-dialog__header p { margin-top: 4px; color: var(--text-dim); font-size: var(--font-xs); }
-.memory-activity { display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 18px 20px 20px; }
+.memory-activity { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 @media (max-width: 640px) {
-  .memory-activity-overlay { padding: 10px; }
   .memory-activity__layout { grid-template-columns: 1fr; grid-template-rows: minmax(160px, 35%) minmax(0, 1fr); }
 }

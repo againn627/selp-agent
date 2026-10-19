@@ -5,9 +5,10 @@ import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import * as api from '@/services/api'
 import type { MemoryOverview, MemoryScope, ProjectConfig, RuntimeComponentId, RuntimeComponentStatus, RuntimeStatus, Skill } from '@/types'
-import { LoaderCircle } from 'lucide-react'
+import { Brain, FolderKanban, LoaderCircle, Server, Settings, Sparkles, Wrench } from 'lucide-react'
 import ProviderSettings from './ProviderSettings'
 import EventMemoryEditor from './EventMemoryEditor'
+import MemoryActivity from './MemoryActivity'
 
 type MemoryTab = MemoryScope | 'event'
 
@@ -19,6 +20,15 @@ const TABS: { key: SettingsTab; label: string }[] = [
   { key: 'general', label: '通用' },
   { key: 'runtime', label: '运行环境' },
 ]
+
+const TAB_ICONS = {
+  providers: Server,
+  projects: FolderKanban,
+  memory: Brain,
+  skills: Sparkles,
+  general: Settings,
+  runtime: Wrench,
+} as const
 
 const COMPACT_THRESHOLD_MIN = 50_000
 const COMPACT_THRESHOLD_MAX = 200_000
@@ -36,7 +46,7 @@ const RUNTIME_PHASE_LABELS: Record<NonNullable<RuntimeComponentStatus['phase']>,
 }
 
 export default function SettingsPanel() {
-  const { settingsOpen, settingsTab, closeSettings, setSettingsTab, openProjectDialog, showConfirm, openMemoryActivity } = useUIStore()
+  const { settingsOpen, settingsTab, memorySection, memoryActivityJobId, closeSettings, setSettingsTab, setMemorySection, openProjectDialog, showConfirm } = useUIStore()
   const { projects, currentProjectHashId, skills, config, fetchProjects, fetchSkills, fetchConfig, saveAppConfig, setProjectEnabled } = useAppStore()
   const currentSessionId = useSessionStore((state) => state.currentSessionId)
   const refreshContextTokens = useChatStore((state) => state.refreshContextTokens)
@@ -289,20 +299,28 @@ export default function SettingsPanel() {
   return (
     <>
       <div className="settings-overlay" onClick={closeSettings} />
-      <div className="settings-panel">
+      <div className="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title"
+        onKeyDown={(event) => { if (event.key === 'Escape') closeSettings() }}>
         <div className="settings-panel__header">
-          <span className="settings-panel__title">设置</span>
-          <button className="dialog__close" onClick={closeSettings}>×</button>
+          <span className="settings-panel__title" id="settings-title">设置</span>
+          <button className="dialog__close" onClick={closeSettings} aria-label="关闭设置" autoFocus>×</button>
         </div>
-        <div className="settings-panel__tabs">
-          {TABS.map((tab) => (
-            <button key={tab.key} className={`settings-tab ${settingsTab === tab.key ? 'settings-tab--active' : ''}`} onClick={() => setSettingsTab(tab.key)}>
-              {tab.label}
-            </button>
-          ))}
-        </div>
+        <div className="settings-panel__content">
+          <nav className="settings-panel__tabs" aria-label="设置分类">
+            {TABS.map((tab) => {
+              const Icon = TAB_ICONS[tab.key]
+              return (
+                <button key={tab.key} className={`settings-tab ${settingsTab === tab.key ? 'settings-tab--active' : ''}`}
+                  onClick={() => setSettingsTab(tab.key)} aria-label={tab.label}
+                  aria-current={settingsTab === tab.key ? 'page' : undefined} title={tab.label}>
+                  <Icon size={18} strokeWidth={1.8} aria-hidden="true" />
+                  <span>{tab.label}</span>
+                </button>
+              )
+            })}
+          </nav>
 
-        <div className="settings-panel__body">
+          <div className={`settings-panel__body ${settingsTab === 'memory' && memorySection === 'activity' ? 'settings-panel__body--memory-activity' : ''}`}>
           {settingsTab === 'providers' && <ProviderSettings />}
 
           {settingsTab === 'projects' && (
@@ -330,25 +348,35 @@ export default function SettingsPanel() {
           )}
 
           {settingsTab === 'memory' && (
-            <MemorySettings
-              overview={memoryOverview}
-              projects={projects}
-              projectId={memoryProjectId || currentProjectHashId || 'default'}
-              scope={memoryScope}
-              drafts={memoryDrafts}
-              loading={memoryLoading}
-              saving={memorySaving}
-              error={memoryError}
-              notice={memoryNotice}
-              automaticEnabled={config?.memory?.automatic_enabled ?? true}
-              toggleSaving={memoryToggleSaving}
-              onAutomaticChange={(enabled) => { void handleAutomaticMemoryChange(enabled) }}
-              onScopeChange={(scope) => { setMemoryScope(scope); setMemoryError(''); setMemoryNotice('') }}
-              onProjectChange={handleMemoryProjectChange}
-              onDraftChange={(scope, content) => setMemoryDrafts((drafts) => ({ ...drafts, [scope]: content }))}
-              onSave={(scope) => { void handleSaveMemory(scope) }}
-              onOpenActivity={() => openMemoryActivity()}
-            />
+            <div className={`memory-page ${memorySection === 'activity' ? 'memory-page--activity' : ''}`}>
+              <div className="memory-page__tabs" role="tablist" aria-label="记忆页面">
+                <button className={`memory-page__tab ${memorySection === 'content' ? 'memory-page__tab--active' : ''}`}
+                  onClick={() => setMemorySection('content')} role="tab" aria-selected={memorySection === 'content'}>记忆内容</button>
+                <button className={`memory-page__tab ${memorySection === 'activity' ? 'memory-page__tab--active' : ''}`}
+                  onClick={() => setMemorySection('activity')} role="tab" aria-selected={memorySection === 'activity'}>执行记录</button>
+              </div>
+              <div hidden={memorySection !== 'content'}>
+                <MemorySettings
+                  overview={memoryOverview}
+                  projects={projects}
+                  projectId={memoryProjectId || currentProjectHashId || 'default'}
+                  scope={memoryScope}
+                  drafts={memoryDrafts}
+                  loading={memoryLoading}
+                  saving={memorySaving}
+                  error={memoryError}
+                  notice={memoryNotice}
+                  automaticEnabled={config?.memory?.automatic_enabled ?? true}
+                  toggleSaving={memoryToggleSaving}
+                  onAutomaticChange={(enabled) => { void handleAutomaticMemoryChange(enabled) }}
+                  onScopeChange={(scope) => { setMemoryScope(scope); setMemoryError(''); setMemoryNotice('') }}
+                  onProjectChange={handleMemoryProjectChange}
+                  onDraftChange={(scope, content) => setMemoryDrafts((drafts) => ({ ...drafts, [scope]: content }))}
+                  onSave={(scope) => { void handleSaveMemory(scope) }}
+                />
+              </div>
+              {memorySection === 'activity' && <MemoryActivity key={memoryActivityJobId || 'all'} requestedJobId={memoryActivityJobId} />}
+            </div>
           )}
 
           {settingsTab === 'skills' && (
@@ -418,13 +446,14 @@ export default function SettingsPanel() {
               onInstall={requestRuntimeInstall}
             />
           )}
+          </div>
         </div>
       </div>
     </>
   )
 }
 
-function MemorySettings({ overview, projects, projectId, scope, drafts, loading, saving, error, notice, automaticEnabled, toggleSaving, onAutomaticChange, onProjectChange, onScopeChange, onDraftChange, onSave, onOpenActivity }: {
+function MemorySettings({ overview, projects, projectId, scope, drafts, loading, saving, error, notice, automaticEnabled, toggleSaving, onAutomaticChange, onProjectChange, onScopeChange, onDraftChange, onSave }: {
   overview: MemoryOverview | null
   projects: ProjectConfig[]
   projectId: string
@@ -441,7 +470,6 @@ function MemorySettings({ overview, projects, projectId, scope, drafts, loading,
   onScopeChange: (scope: MemoryTab) => void
   onDraftChange: (scope: MemoryScope, content: string) => void
   onSave: (scope: MemoryScope) => void
-  onOpenActivity: () => void
 }) {
   const document = scope === 'global' ? overview?.global : scope === 'project' ? overview?.project : null
   const content = scope === 'global' ? drafts.global : scope === 'project' ? drafts.project : ''
@@ -453,10 +481,6 @@ function MemorySettings({ overview, projects, projectId, scope, drafts, loading,
 
   return (
     <div className="settings-section memory-settings">
-      <div className="section-header memory-header">
-        <SectionHeading title="记忆" count={3} />
-        <button className="memory-activity-trigger" onClick={onOpenActivity}>执行记录</button>
-      </div>
       <label className="memory-auto-toggle">
         <span className="memory-auto-toggle__copy">
           <strong>自动记忆</strong>

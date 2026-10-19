@@ -6,11 +6,12 @@
   flex-shrink: 0;
 }
 
+.input-bar__project-row { display: flex; align-items: center; gap: 8px; margin-bottom: 9px; }
+
 .input-bar__project {
   display: block;
   min-width: 100px;
   max-width: 220px;
-  margin-bottom: 9px;
   padding: 5px 26px 5px 9px;
   border: 1px solid var(--border-light);
   border-radius: 8px;
@@ -20,6 +21,8 @@
   cursor: pointer;
 }
 .input-bar__project:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.input-bar__add-project { display: inline-flex; align-items: center; gap: 4px; padding: 6px 8px; border-radius: 8px; color: var(--blue); font-size: var(--font-sm); white-space: nowrap; }
+.input-bar__add-project:hover { background: var(--bg-hover); }
 
 @media (max-width: 760px) {
   .input-bar { width: calc(100% - 32px); }

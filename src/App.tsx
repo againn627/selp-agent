@@ -7,15 +7,19 @@ import TitleBar from '@/components/TitleBar'
 import SessionSidebar from '@/components/SessionSidebar'
 import ChatPanel from '@/components/ChatPanel'
 import SettingsPanel from '@/components/SettingsPanel'
-import MemoryActivityDialog from '@/components/MemoryActivity'
 import ProviderDialog from '@/components/ProviderDialog'
 import ProjectDialog from '@/components/ProjectDialog'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import Toast from '@/components/Toast'
+import WorkspacePanel from '@/components/WorkspacePanel'
+import { useWorkspaceStore } from '@/stores/workspaceStore'
 
 export default function App() {
   const [ready, setReady] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const previewVisible = useWorkspaceStore((state) => state.visible)
+
+  useEffect(() => window.electronAPI?.onWorkspaceLink((url) => useWorkspaceStore.getState().open(url)), [])
 
   useEffect(() => {
     async function init() {
@@ -52,12 +56,12 @@ export default function App() {
   return (
     <div className="app-layout">
       <TitleBar />
-      <div className="workspace">
+      <div className={`workspace ${previewVisible ? 'workspace--preview-open' : ''}`}>
         <SessionSidebar />
         <ChatPanel />
+        <WorkspacePanel />
       </div>
       <SettingsPanel />
-      <MemoryActivityDialog />
       <ProviderDialog />
       <ProjectDialog />
       <ConfirmDialog />

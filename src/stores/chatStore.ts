@@ -456,7 +456,7 @@ export const useChatStore = create<ChatState>((set, get) => {
             const sessionState = useSessionStore.getState()
             const ui = useUIStore.getState()
             const currentTaskVisible = sessionState.currentSessionId === sessionId
-              && !ui.settingsOpen && !ui.memoryActivityOpen && !ui.providerDialogOpen
+              && !ui.settingsOpen && !ui.providerDialogOpen
               && !ui.projectDialogOpen && !ui.confirmDialog
               && !document.querySelector('.dialog-overlay')
             const title = sessionState.sessions.find((session) => session.id === sessionId)?.title || '会话任务已完成'

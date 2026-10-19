@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useUIStore } from '@/stores/uiStore'
 import { useAppStore } from '@/stores/appStore'
+import { useNewSessionDraftStore } from '@/stores/newSessionDraftStore'
 import * as api from '@/services/api'
 
 export default function ProjectDialog() {
@@ -41,7 +42,10 @@ export default function ProjectDialog() {
       auxiliary_paths: paths.slice(1),
     })
     await fetchProjects()
-    if (!isEdit) selectProject(result.hash_id)
+    if (!isEdit) {
+      if (useNewSessionDraftStore.getState().active) useNewSessionDraftStore.getState().setProject(result.hash_id)
+      selectProject(result.hash_id)
+    }
     closeProjectDialog()
   }
 

@@ -63,7 +63,6 @@ export default function SessionSidebar() {
       }
       const ui = useUIStore.getState()
       ui.closeSettings()
-      ui.closeMemoryActivity()
       ui.closeProviderDialog()
       ui.closeProjectDialog()
       ui.closeConfirm()
@@ -114,14 +113,15 @@ export default function SessionSidebar() {
     : visibleProjects[0]?.hash_id
 
   const handleNew = () => {
-    if (!targetProjectId) return
-    startNewSession(targetProjectId)
+    startNewSession(targetProjectId || '')
     const draft = useNewSessionDraftStore.getState()
     const projectId = visibleProjects.some((project) => project.hash_id === draft.projectId)
-      ? draft.projectId : targetProjectId
+      ? draft.projectId : targetProjectId || ''
     if (projectId !== draft.projectId) draft.setProject(projectId)
-    selectProject(projectId)
-    setExpanded((current) => new Set(current).add(projectId))
+    if (projectId) {
+      selectProject(projectId)
+      setExpanded((current) => new Set(current).add(projectId))
+    }
     clearBubbles()
     window.requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.input-bar__textarea')?.focus())
   }
@@ -379,7 +379,7 @@ export default function SessionSidebar() {
   return <>
     <aside className={`sidebar ${collapsed ? 'sidebar--collapsed' : ''}`}>
       <div className="sidebar__header">
-        <button className="sidebar__new-btn" onClick={handleNew} disabled={!targetProjectId}>
+        <button className="sidebar__new-btn" onClick={handleNew}>
           <span>+</span> 新会话
         </button>
       </div>

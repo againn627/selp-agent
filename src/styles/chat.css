@@ -260,6 +260,7 @@
   font-size: var(--font-xs);
 }
 .user-message__attachment svg { color: var(--blue); flex-shrink: 0; }
+.user-message__attachment:hover { border-color: var(--blue); }
 .user-message__attachment-preview {
   width: 20px;
   height: 20px;

@@ -1,10 +1,14 @@
 import { useUIStore } from '@/stores/uiStore'
-import { PanelLeftClose, PanelLeftOpen, Settings } from 'lucide-react'
+import { PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Settings } from 'lucide-react'
+import { useWorkspaceStore } from '@/stores/workspaceStore'
 
 export default function TitleBar() {
   const settingsOpen = useUIStore((s) => s.settingsOpen)
   const sidebarCollapsed = useUIStore((s) => s.sidebarCollapsed)
   const { openSettings, closeSettings, toggleSidebar } = useUIStore()
+  const previewVisible = useWorkspaceStore((state) => state.visible)
+  const showPreview = useWorkspaceStore((state) => state.show)
+  const hidePreview = useWorkspaceStore((state) => state.hide)
 
   return (
     <div className="titlebar">
@@ -19,6 +23,10 @@ export default function TitleBar() {
       </div>
 
       <div className="titlebar__right">
+        <button className="titlebar__settings-btn" onClick={previewVisible ? hidePreview : showPreview}
+          title={previewVisible ? '收起预览区' : '展开预览区'} aria-label={previewVisible ? '收起预览区' : '展开预览区'}>
+          {previewVisible ? <PanelRightClose size={17} /> : <PanelRightOpen size={17} />}
+        </button>
         <button
           className={`titlebar__settings-btn ${settingsOpen ? 'titlebar__settings-btn--active' : ''}`}
           onClick={() => settingsOpen ? closeSettings() : openSettings('providers')}

@@ -22,7 +22,7 @@ export default function InputBar() {
   const draftActive = useNewSessionDraftStore((s) => s.active)
   const draftProjectId = useNewSessionDraftStore((s) => s.projectId)
   const { providers, activeModel, codeBuddyModels, status, projects, currentProjectHashId, switchModel, fetchCodeBuddyModels } = useAppStore()
-  const { modelSelectorOpen, toggleModelSelector, closeModelSelector, openSettings, showNotice, clearNotice } = useUIStore()
+  const { modelSelectorOpen, toggleModelSelector, closeModelSelector, openSettings, openProjectDialog, showNotice, clearNotice } = useUIStore()
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const [attachments, setAttachments] = useState<PathAttachment[]>([])
@@ -224,13 +224,18 @@ export default function InputBar() {
   return (
     <div className="input-bar">
       {draftActive && (
-        <select className="input-bar__project" aria-label="新会话项目" value={draftProjectId} onChange={(event) => {
-          useNewSessionDraftStore.getState().setProject(event.target.value)
-          useAppStore.getState().selectProject(event.target.value)
-        }}>
-          {visibleProjects.length === 0 && <option value="">暂无可用项目</option>}
-          {visibleProjects.map((project) => <option key={project.hash_id} value={project.hash_id}>{project.name}</option>)}
-        </select>
+        <div className="input-bar__project-row">
+          <select className="input-bar__project" aria-label="新会话项目" value={draftProjectId} onChange={(event) => {
+            useNewSessionDraftStore.getState().setProject(event.target.value)
+            useAppStore.getState().selectProject(event.target.value)
+          }}>
+            {visibleProjects.length === 0 && <option value="">暂无可用项目</option>}
+            {visibleProjects.map((project) => <option key={project.hash_id} value={project.hash_id}>{project.name}</option>)}
+          </select>
+          <button className="input-bar__add-project" onClick={() => openProjectDialog()} title="新增项目">
+            <Plus size={14} strokeWidth={1.8} aria-hidden="true" />新增项目
+          </button>
+        </div>
       )}
       <div className="input-bar__container">
         {editingMessage && (
