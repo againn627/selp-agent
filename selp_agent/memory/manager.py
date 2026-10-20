@@ -14,7 +14,6 @@ import tiktoken
 from ..agent.context import build_context
 from ..config import USER_DATA_DIR, COMPACT_THRESHOLD, KEEP_TOKENS
 from ..logging_utils import get_logger
-from ..llm.vision import image_paths_from_text
 from .file_memory import MemoryFileStore
 from .skill_store import SkillFileStore
 from .store import MemoryStore
@@ -70,17 +69,18 @@ class MemoryManager:
         self.on_compact_start: Callable[[], None] | None = None
         self.on_compact_end: Callable[[], None] | None = None
         self.on_prompt_tokens: Callable[[int], None] | None = None
-        self.on_compact_saved: Callable[[str, int], None] | None = None
+        self.on_compact_saved: Callable[[str, int, dict[str, Any] | None], None] | None = None
 
     def create_session(self, title: str = "默认会话") -> str:
         return self.store.sessions.create_session(project_id=self.project_id, title=title)
 
-    def record_user_message(self, session_id: str, content: str) -> int:
+    def record_user_message(self, session_id: str, content: str, payload: dict | None = None) -> int:
         return self.store.sessions.add_message(
             session_id=session_id,
             role="user",
             kind="user",
             content=content,
+            payload=payload,
         )
 
     def record_assistant_message(
@@ -182,6 +182,7 @@ class MemoryManager:
         llm: Any | None = None,
         tool_call_id: str | None = None,
         sub_session_id: str | None = None,
+        payload: dict | None = None,
     ) -> int:
         content = self.format_large_tool_result(session_id, tool_call_id, result)
         message_id = self.store.sessions.add_message(
@@ -192,6 +193,7 @@ class MemoryManager:
             tool_name=name,
             tool_call_id=tool_call_id,
             sub_session_id=sub_session_id,
+            payload=payload,
         )
         return message_id
 
@@ -251,7 +253,7 @@ class MemoryManager:
                 )
                 if self.on_compact_saved:
                     try:
-                        self.on_compact_saved(session_id, source_until_message_id)
+                        self.on_compact_saved(session_id, source_until_message_id, old_summary_row)
                     except Exception:
                         self.logger.exception("提交记忆提取任务失败")
                 self.logger.info(
@@ -549,11 +551,6 @@ class MemoryManager:
     ) -> str:
         # 过滤掉 thinking 消息，thinking 是推理过程，对摘要不产生价值
         filtered = [m for m in messages if m.get("kind") != "thinking"]
-        image_refs: list[str] = []
-        for path in image_paths_from_text(existing_summary):
-            if path not in image_refs:
-                image_refs.append(path)
-
         # 把 tool_call / tool_result 也纳入压缩，格式与对话上下文保持一致
         lines: list[str] = []
         for m in filtered:
@@ -566,10 +563,8 @@ class MemoryManager:
             else:
                 prefix = "用户" if m.get("role") == "user" else "助手"
                 lines.append(f"{prefix}: {m['content']}")
-                if m.get("role") == "user":
-                    for path in image_paths_from_text(m.get("content", "")):
-                        if path not in image_refs:
-                            image_refs.append(path)
+            for part in m.get("payload", {}).get("parts", []):
+                lines.append(f"附件引用（{part['type']}）：{part['path']}")
         dialogue_text = "\n\n".join(lines)
 
         if existing_summary and existing_summary.strip():
@@ -625,6 +620,4 @@ class MemoryManager:
         )
         self.logger.info("LLM 生成会话摘要: length=%s", len(summary))
         result = f"以下是当前会话较早阶段的压缩摘要，请后续基于该摘要继续对话：\n{summary.strip()}"
-        if image_refs:
-            result += "\n\n历史图片附件：\n" + "\n".join(f"- 图片：{path}" for path in image_refs)
         return result

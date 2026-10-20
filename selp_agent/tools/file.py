@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .base import ToolDef, ToolRegistry, ToolResult
 from ..config import resolve_project_path
-from ..llm.vision import IMAGE_EXTENSIONS, IMAGE_RESULT_PREFIX, MAX_IMAGE_BYTES, image_data_url
+from ..llm.vision import IMAGE_EXTENSIONS, MAX_IMAGE_BYTES, image_data_url
 from ..memory.file_memory import RULES_PATH
 
 
@@ -89,7 +89,7 @@ def _read_image(path: str, context=None) -> str | ToolResult:
     image_url = image_data_url(str(p))
     if image_url is None:
         return f"读取图片失败: {p}"
-    return ToolResult(f"{IMAGE_RESULT_PREFIX}{p}", image_url=image_url)
+    return ToolResult(f"已读取图片：{p}", parts=[{"type": "image", "path": str(p)}])
 
 
 def _write_text(path: Path, content: str, recorder) -> None:

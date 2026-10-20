@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import * as api from '@/services/api'
 import type { MemoryJobRecord, MemoryJobStep } from '@/types'
+import { MarkdownContent } from './ChatBubble'
 
 const KIND_LABEL: Record<MemoryJobRecord['kind'], string> = {
   remember: '主动记忆',
@@ -208,7 +209,9 @@ export default function MemoryActivity({ requestedJobId }: { requestedJobId: str
                 <div className="memory-activity__tool-part"><span>调用参数</span><pre>{stepContent(step)}</pre></div>
                 {result ? <div className="memory-activity__tool-part"><span>工具结果 · {formatTime(result.created_at)}</span><pre>{stepContent(result)}</pre></div>
                   : <div className="memory-activity__tool-pending">{selected.status === 'running' ? '等待工具结果...' : '未记录工具结果'}</div>}
-              </div> : <pre>{stepContent(step)}</pre>}
+              </div> : step.kind === 'assistant'
+                ? <div className="memory-activity__step-output"><MarkdownContent content={stepContent(step)} /></div>
+                : <pre>{stepContent(step)}</pre>}
             </details>)}
           </div>
         </>}

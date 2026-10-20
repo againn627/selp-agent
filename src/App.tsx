@@ -11,13 +11,21 @@ import ProviderDialog from '@/components/ProviderDialog'
 import ProjectDialog from '@/components/ProjectDialog'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import Toast from '@/components/Toast'
+import { useBrowserStore } from '@/stores/browserStore'
 import WorkspacePanel from '@/components/WorkspacePanel'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 
 export default function App() {
   const [ready, setReady] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const currentSessionId = useSessionStore(state=>state.currentSessionId)
   const previewVisible = useWorkspaceStore((state) => state.visible)
+
+  useEffect(() => {
+    const receive = (state: import('@/types').BrowserState) => {useBrowserStore.setState(state);useWorkspaceStore.getState().syncBrowser(state)}
+    void window.electronAPI?.browserState().then(receive).catch(()=>undefined)
+    return window.electronAPI?.onBrowserState(receive)
+  }, [currentSessionId])
 
   useEffect(() => window.electronAPI?.onWorkspaceLink((url) => useWorkspaceStore.getState().open(url)), [])
 

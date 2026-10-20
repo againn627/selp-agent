@@ -19,11 +19,13 @@
     "marked": "^15.0.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "ws": "^8.22.0",
     "zustand": "^5.0.0"
   },
   "devDependencies": {
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^4.3.0",
     "cross-env": "^7.0.3",
     "electron": "^34.0.0",
@@ -82,5 +84,9 @@
       "shortcutName": "Selp Agent",
       "deleteAppDataOnUninstall": false
     }
+  },
+  "optionalDependencies": {
+    "bufferutil": "^4.1.0",
+    "utf-8-validate": "^6.0.6"
   }
 }

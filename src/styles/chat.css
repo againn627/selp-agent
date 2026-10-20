@@ -261,6 +261,8 @@
 }
 .user-message__attachment svg { color: var(--blue); flex-shrink: 0; }
 .user-message__attachment:hover { border-color: var(--blue); }
+.user-message__attachment--image { cursor: zoom-in; text-align: left; }
+.user-message__attachment--image:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 .user-message__attachment-preview {
   width: 20px;
   height: 20px;
@@ -500,6 +502,43 @@
 
 .process-item__tool-icon--agent { color: var(--text-dim); }
 
+.process-item--agent {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-mantle);
+}
+
+.process-item--agent + .process-item--agent { margin-top: 4px; }
+
+.process-item__header--agent {
+  align-items: flex-start;
+  min-height: 0;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: 0;
+}
+
+.process-item__header--agent .process-item__tool-icon { margin-top: 1px; }
+.process-item__header--agent .disclosure-icon { margin: 5px 2px 0 0; color: var(--text-dim); }
+
+.process-item__agent-main { display: grid; flex: 1; min-width: 0; gap: 3px; }
+.process-item__agent-heading { display: flex; align-items: center; min-width: 0; gap: 8px; }
+.process-item__agent-heading .process-item__name { color: var(--text-sub); font-weight: 500; }
+
+.process-item__agent-task {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--font-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.process-item--agent-expanded .process-item__agent-task { display: block; }
+
 .process-item__preview {
   min-width: 0;
   overflow: hidden;
@@ -511,6 +550,19 @@
 }
 
 code.process-item__preview { font-family: var(--font-mono); }
+
+.process-item__agent-status { display: inline-flex; align-items: center; margin-left: auto; flex-shrink: 0; gap: 5px; color: var(--text-dim); font-size: var(--font-xs); }
+.process-item__agent-status::before { width: 5px; height: 5px; border-radius: 50%; background: currentColor; content: ''; }
+.process-item__agent-status--active { color: var(--blue); }
+.process-item__agent-status--completed { color: var(--green); }
+.process-item__agent-status--stopped { color: var(--yellow); }
+.process-item__agent-status--error { color: var(--red); }
+
+.process-item--agent > .process-item__children {
+  margin: 0 10px 8px 34px;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--border);
+}
 
 .process-item__body {
   max-height: 320px;

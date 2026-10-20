@@ -128,7 +128,10 @@ class LLMClient:
                             self.model,
                             prompt_tokens,
                         )
-                        yield {"type": "usage", "prompt_tokens": int(prompt_tokens)}
+                        details = usage.get("prompt_tokens_details", {}) if isinstance(usage, dict) else getattr(usage, "prompt_tokens_details", None)
+                        cached = details.get("cached_tokens", 0) if isinstance(details, dict) else getattr(details, "cached_tokens", 0)
+                        self.logger.info("模型缓存: prompt_tokens=%s cached_tokens=%s", prompt_tokens, cached)
+                        yield {"type": "usage", "prompt_tokens": int(prompt_tokens), "cached_tokens": cached}
 
                     delta = chunk.choices[0].delta if chunk.choices else None
                     if not delta:

@@ -16,6 +16,8 @@ export default defineConfig({
           vite: {
             build: {
               outDir: 'dist-electron',
+              // Keep optional native accelerators inside ws's guarded require calls.
+              commonjsOptions: { ignore: ['bufferutil', 'utf-8-validate'] },
               rollupOptions: { external: ['electron'] },
             },
           },

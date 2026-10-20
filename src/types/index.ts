@@ -1,5 +1,20 @@
+export interface ContentPart { type: 'image' | 'file' | 'directory'; path: string; name?: string }
+export interface ContentPayload { parts?: ContentPart[]; status?: string; data?: Record<string, unknown> }
+export interface BrowserTab { id: string; projectId: string; sessionId: string; url: string; title: string; back: boolean; forward: boolean }
+export interface BrowserState { tabs: BrowserTab[]; activeId: string; paused: boolean; owner: string; status: string }
+export interface FormField { name: string; label: string; type: 'text' | 'textarea' | 'number' | 'select' | 'multiselect' | 'boolean' | 'password'; required?: boolean; options?: string[] }
+export interface InteractionRequest { id: string; session_id: string; tool_call_id: string; title: string; message: string; fields: FormField[]; status: string }
+export interface Credential { id: string; name: string; username: string; url: string; notes: string; password?: string }
+
 // ─── Electron API ─────────────────────────────
 interface ElectronAPI {
+  getBackendToken: () => Promise<string>
+  browserState: () => Promise<BrowserState>
+  browserLayout: (bounds: {x:number;y:number;width:number;height:number} | null, tabId?: string) => Promise<void>
+  browserCommand: (tool: string, args: unknown, projectId: string, sessionId: string) => Promise<unknown>
+  browserControl: (action: 'takeover' | 'resume' | 'stop') => Promise<BrowserState>
+  onBrowserState: (callback: (state: BrowserState) => void) => () => void
+
   apiGet: (endpoint: string) => Promise<any>
   apiPost: (endpoint: string, body: unknown) => Promise<any>
   apiPut: (endpoint: string, body: unknown) => Promise<any>
@@ -20,7 +35,7 @@ interface ElectronAPI {
   selectDirectory: () => Promise<string | null>
   selectAttachments: (kind: 'file' | 'directory' | 'image', defaultPath?: string) => Promise<string[]>
   saveClipboardImage: (data: ArrayBuffer, mimeType: string) => Promise<string>
-  readAttachmentPreview: (path: string) => Promise<string | null>
+  readAttachmentPreview: (path: string, fullSize?: boolean) => Promise<string | null>
   openDevTools: () => Promise<void>
   reload: () => Promise<void>
 }
@@ -50,12 +65,14 @@ export interface Message {
   kind?: string
   tool_name?: string
   tool_args?: string | Record<string, unknown>
+  payload?: ContentPayload
   tool_result?: string
   tool_call_id?: string
   turn_id?: string
   created_at?: number
   sub_session_id?: string
   sub_agent_status?: string
+  sub_agent_type?: string
   sub_agent_messages?: Message[]
 }
 
@@ -67,10 +84,12 @@ export type SSEEventType =
   | 'compact_start' | 'compact_end'
   | 'finished' | 'error'
   | 'cancelled'
-  | 'changes_updated'
+  | 'changes_updated' | 'tool_payload' | 'interaction_updated'
   | 'sub_agent_start' | 'sub_agent_end'
 
 export interface SSEEvent {
+  payload?: ContentPayload
+  request_id?: string
   type: SSEEventType
   run_id?: string
   project_id?: string
@@ -85,6 +104,8 @@ export interface SSEEvent {
   source?: string
   agent_type?: string
   sub_session_id?: string
+  parent_tool_call_id?: string
+  task?: string
   status?: string
   final_text?: string
   turn?: number
@@ -99,9 +120,12 @@ export interface ChatBubble {
   message_id?: number
   tool_name?: string
   tool_args?: string
+  payload?: ContentPayload
   tool_result?: string
   tool_call_id?: string
   agent_type?: string
+  sub_session_id?: string
+  agent_task?: string
   status?: string
   final_text?: string
   thinking_content?: string

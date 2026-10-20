@@ -1,11 +1,10 @@
 import { useUIStore } from '@/stores/uiStore'
-import { PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Settings } from 'lucide-react'
+import { PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen } from 'lucide-react'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 
 export default function TitleBar() {
-  const settingsOpen = useUIStore((s) => s.settingsOpen)
   const sidebarCollapsed = useUIStore((s) => s.sidebarCollapsed)
-  const { openSettings, closeSettings, toggleSidebar } = useUIStore()
+  const toggleSidebar = useUIStore((s) => s.toggleSidebar)
   const previewVisible = useWorkspaceStore((state) => state.visible)
   const showPreview = useWorkspaceStore((state) => state.show)
   const hidePreview = useWorkspaceStore((state) => state.hide)
@@ -23,16 +22,9 @@ export default function TitleBar() {
       </div>
 
       <div className="titlebar__right">
-        <button className="titlebar__settings-btn" onClick={previewVisible ? hidePreview : showPreview}
+        <button className="titlebar__preview-btn" onClick={previewVisible ? hidePreview : showPreview}
           title={previewVisible ? '收起预览区' : '展开预览区'} aria-label={previewVisible ? '收起预览区' : '展开预览区'}>
           {previewVisible ? <PanelRightClose size={17} /> : <PanelRightOpen size={17} />}
-        </button>
-        <button
-          className={`titlebar__settings-btn ${settingsOpen ? 'titlebar__settings-btn--active' : ''}`}
-          onClick={() => settingsOpen ? closeSettings() : openSettings('providers')}
-          title="设置"
-        >
-          <Settings size={16} strokeWidth={1.8} aria-hidden="true" />
         </button>
         <button className="titlebar__btn" onClick={() => window.electronAPI?.minimizeWindow()} title="最小化">
           <svg width="12" height="12" viewBox="0 0 12 12"><rect y="5" width="12" height="2" fill="currentColor"/></svg>

@@ -9,7 +9,6 @@ from pydantic import BaseModel
 
 from .._backend_ref import get_backend
 from ..agent.plan import build_plan_context
-from ..llm.vision import ATTACHMENT_MARKER
 
 
 router = APIRouter()
@@ -51,14 +50,6 @@ def _clean_title(text: str, fallback: str) -> str:
             title = title[len(prefix):].strip()
     title = title.strip("\"'“”‘’《》〈〉【】").rstrip("。！？.!?；;：:") or fallback
     return title if len(title) <= TITLE_MAX_CHARS else f"{title[:TITLE_MAX_CHARS - 1].rstrip()}…"
-
-
-def _title_source(text: str) -> str:
-    """标题只使用用户文字，剥离本地附件路径，避免模型误读路径。"""
-    source = _normalize(text)
-    if ATTACHMENT_MARKER.strip() in source:
-        source = source.split(ATTACHMENT_MARKER.strip(), 1)[0].strip()
-    return source
 
 
 @router.get("/api/sessions")
@@ -146,7 +137,10 @@ def patch_session(session_id: str, req: PatchSessionReq) -> dict[str, Any]:
     if not backend.store.sessions.get_session(session_id):
         raise HTTPException(404, "会话不存在")
     if req.title is not None:
-        backend.store.sessions.update_title(session_id, req.title)
+        title = req.title.strip()
+        if not title:
+            raise HTTPException(400, "会话标题不能为空")
+        backend.store.sessions.update_title(session_id, title)
     return {"status": "ok"}
 
 
@@ -159,19 +153,18 @@ def generate_session_title(session_id: str, req: GenerateTitleReq) -> dict[str, 
     if _normalize(session["title"]) not in DEFAULT_SESSION_TITLES:
         return {"updated": False, "title": session["title"]}
 
-    raw_source = _normalize(req.text)
-    source = _title_source(req.text)
-    has_attachments = ATTACHMENT_MARKER.strip() in raw_source
+    source = _normalize(req.text)
     first = backend.store.sessions.get_first_user_message(session_id)
+    has_attachments = bool(first and first.get("payload", {}).get("parts"))
     if (
         not source and not has_attachments
         or backend.store.sessions.count_user_messages(session_id) != 1
         or not first
-        or _title_source(first["content"]) != source
+        or _normalize(first["content"]) != source
     ):
         return {"updated": False, "title": session["title"]}
 
-    fallback = _clean_title("", source or "图片分析")
+    fallback = _clean_title("", source or "附件分析")
     title = fallback
     if len(source) > TITLE_GENERATION_THRESHOLD:
         try:

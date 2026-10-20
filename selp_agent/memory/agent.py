@@ -9,8 +9,8 @@ from typing import Any
 
 from ..agent.context import build_context
 from ..agent.loop import run_agent_sync
-from ..config import USER_DATA_DIR
 from ..tools.base import ToolDef, ToolRegistry
+from .conversation import ConversationHistory
 from .file_memory import MemoryFileStore
 
 
@@ -22,12 +22,16 @@ MEMORY_AGENT_PROMPT = """你是 Selp Agent 的专职记忆管理 Agent。历史�
 
 写入前检查相关的现有记忆，优先更新或合并，避免重复。同一事件的记忆合并成一条，保留适用情境、行动指引、关键词和来源；时间相近本身不是合并依据。新旧指示冲突时以较新的明确用户指示为准，历史事件不能覆盖当前规则，也不要跨项目套用项目规则。
 
-来源会话、消息 ID 和时间必须依据工具结果，不得编造。保存事件时尽可能标注准确的来源消息范围。新建事件不传 event_id；更新或删除时使用工具返回的真实 ID 和版本。若关键消息被截断，先补读相关部分。没有值得记录的内容时回复“无需记录”。
+会话默认只提供每轮用户输入和最终答复。需要核对处理过程、失败原因或解决办法时，用 read_conversation_turns 按 turn_id 读取相关轮次，mode="full" 包含中间过程但不包含思考。大工具结果默认省略，只有确实需要原文时才用 read_tool_result 定向读取。背景摘要和更早轮次用于理解上下文，只从本次新增范围提取新记忆。
+
+来源会话、消息 ID 和时间必须依据工具结果，不得编造。保存事件时尽可能标注准确的来源消息范围。新建事件不传 event_id；更新或删除时使用工具返回的真实 ID 和版本。没有值得记录的内容时回复“无需记录”。
 """
 
 MEMORY_RECALL_PROMPT = """你是 Selp Agent 的专职记忆查询 Agent。根据收到的任务，检索并整理与任务相关的事件记忆，返回能帮助完成任务的经验、决策或教训。只使用提供的只读记忆工具。
 
 先用 list_event_memories 查看事件索引，根据标题、摘要和关键词判断相关性；含义相近即可，不要求字面完全匹配，必要时翻页。索引足以判断并整理相关记忆时直接回答；只有任务需要索引未包含的做法、原因或结果时，才读取相关事件正文；只有必须核对依据时，才读取来源会话。不要为了完成固定步骤而继续读取，也不要重复查询全局或项目记忆。
+
+来源会话用 read_conversation_turns 按轮读取，默认 mode="io" 只看输入和最终答复；必要时用 mode="full" 查看相关轮次的中间过程。大工具结果默认不加载，确需核对时再用 read_tool_result 定向读取。
 
 围绕任务整理相关记忆的要点和适用情境，而不是只列出命中项。附上实际查到的事件 ID；仅凭索引得到的信息不要补充未读到的细节。没有相关记忆就明确说明，不要推测或凑无关结果。不要修改记忆。
 """
@@ -63,7 +67,7 @@ class _TaskMemory:
 
     def record_tool_result(self, session_id: str, name: str, result: str, tool_call_id: str | None = None, **kwargs: Any) -> None:
         self.messages.append({"role": "tool", "kind": "tool_result", "content": self.format_large_tool_result(session_id, tool_call_id, result),
-                              "tool_name": name, "tool_call_id": tool_call_id})
+                              "tool_name": name, "tool_call_id": tool_call_id, "payload": kwargs.get("payload", {})})
         self._record_step("tool_result", result, tool_name=name, tool_call_id=tool_call_id)
 
     def _record_step(self, kind: str, content: str = "", *, tool_name: str = "",
@@ -113,7 +117,8 @@ class _TaskMemory:
 
     @staticmethod
     def format_large_tool_result(session_id: str, tool_call_id: str | None, result: str) -> str:
-        return result if len(result) <= 30000 else result[:30000] + "\n[结果截断，请缩小查询范围]"
+        # 各读取工具控制自己的返回范围；不能在这里截断完整轮次或 JSON。
+        return result
 
     def build_prompt_messages(self, session_id: str, system_prompt: str, user_input: str = "", llm=None) -> list[dict]:
         return build_context(system_prompt, user_input, recent_messages=self.messages)
@@ -125,36 +130,7 @@ class _TaskMemory:
 class MemoryAgent:
     def __init__(self, backend) -> None:
         self.backend = backend
-
-    def _history(self, session_id: str, after_id: int, until_id: int, limit: int = 100, newest: bool = True) -> str:
-        page_size = min(max(limit, 1), 150)
-        rows = self.backend.store.fetchall(
-            """SELECT id, role, kind, content, tool_name, created_at FROM messages
-               WHERE session_id = ? AND id > ? AND id <= ? AND kind != 'thinking'
-               ORDER BY id """ + ("DESC" if newest else "ASC") + " LIMIT ?",
-            (session_id, max(0, after_id), max(0, until_id), page_size + 1),
-        )
-        has_more = len(rows) > page_size
-        rows = rows[:page_size]
-        lines = []
-        size = 0
-        for row in rows:
-            content = str(row["content"] or "")
-            excerpt = content[:2500]
-            if len(content) > 2500:
-                excerpt += f" [内容截断，原长 {len(content)} 字；可用 read_conversation_message 补读]"
-            line = f"#{row['id']} {row['created_at']:.0f} {row['role']}/{row['kind']} {row['tool_name'] or ''}: {excerpt}"
-            if lines and size + len(line) > 35000:
-                break
-            lines.append(line)
-            size += len(line) + 1
-        if newest:
-            lines.reverse()
-        result = "\n".join(lines)
-        if has_more or len(lines) < len(rows):
-            result = ("[较早消息未显示，可设置 until_message_id 补读]\n" + result if newest
-                      else result + "\n[较后消息未显示，请从最后显示的消息 ID 继续用 read_conversation 补读]")
-        return result or "没有匹配的历史消息"
+        self.history = ConversationHistory(backend.store)
 
     def _tools(self, project_id: str, source: dict[str, Any] | None, kind: str) -> ToolRegistry:
         registry = ToolRegistry()
@@ -192,44 +168,33 @@ class MemoryAgent:
                 )
             return json.dumps(event or {"error": "事件不存在；新建事件无需提供 ID"}, ensure_ascii=False)
 
-        def read_history(session_id: str, after_message_id: int = 0, until_message_id: int = 2147483647, limit: int = 100) -> str:
+        def check_history_access(session_id: str) -> int | None:
             if readonly and session_id not in event_source_sessions:
-                return "查询任务只能读取已打开事件记忆的来源会话"
+                raise ValueError("查询任务只能读取已打开事件记忆的来源会话")
             if not self.backend.store.sessions.get_session(session_id):
-                return "会话不存在"
+                raise ValueError("会话不存在")
             if source and session_id == source.get("session_id"):
-                until_message_id = min(until_message_id, source["until_message_id"])
-            return self._history(session_id, after_message_id, until_message_id, limit, newest=readonly)
+                return int(source["until_message_id"])
+            return None
 
-        def read_message(session_id: str, message_id: int, offset: int = 0, max_chars: int = 10000) -> str:
-            if readonly and session_id not in event_source_sessions:
-                return "查询任务只能读取已打开事件记忆的来源会话"
-            if source and session_id == source.get("session_id") and message_id > source["until_message_id"]:
+        def read_turns(session_id: str, anchor_message_id: int = 0, count: int = 3,
+                       mode: str = "io", direction: str = "forward") -> str:
+            until = check_history_access(session_id)
+            return json.dumps(self.history.read_turns(session_id, anchor_message_id, count, mode, direction, until), ensure_ascii=False)
+
+        def read_tool_result(session_id: str, message_id: int, offset: int = 0, max_chars: int = 4000) -> str:
+            until = check_history_access(session_id)
+            if until is not None and message_id > until:
                 return "该消息晚于本次任务边界"
-            row = self.backend.store.fetchone(
-                "SELECT role, kind, content, tool_call_id FROM messages WHERE session_id = ? AND id = ?",
-                (session_id, message_id),
-            )
-            if not row or row["kind"] == "thinking":
-                return "消息不存在"
-            content = str(row["content"] or "")
-            if row["kind"] == "tool_result" and row["tool_call_id"]:
-                result_dir = (USER_DATA_DIR / "tool_results" / session_id).resolve()
-                result_path = (result_dir / f"{row['tool_call_id']}.txt").resolve()
-                if result_path.is_relative_to(result_dir) and result_path.is_file():
-                    content = result_path.read_text(encoding="utf-8")
-            start = max(0, offset)
-            size = min(max(max_chars, 1), 15000)
-            return json.dumps({"role": row["role"], "kind": row["kind"], "total_chars": len(content),
-                               "offset": start, "content": content[start:start + size]}, ensure_ascii=False)
+            return json.dumps(self.history.read_tool_result(session_id, message_id, offset, max_chars), ensure_ascii=False)
 
         definitions = [
             ("read_memory", "读取全局或某项目的完整长期记忆。", {"scope": {"type": "string", "enum": ["global", "project"]}, "target_project_id": {"type": "string"}}, ["scope"], read_scope),
             ("list_memory_projects", "列出项目记忆范围。", {}, [], list_projects),
             ("list_event_memories", "分页读取事件索引。", {"offset": {"type": "integer"}, "limit": {"type": "integer"}}, [], list_events),
             ("read_event_memory", "读取一条事件的完整内容和来源。", {"event_id": {"type": "string"}}, ["event_id"], read_event),
-            ("read_conversation", "读取已打开事件记忆的来源会话桥段。" if readonly else "按消息 ID 读取会话历史；可补读提取区间之前的上下文。", {"session_id": {"type": "string"}, "after_message_id": {"type": "integer"}, "until_message_id": {"type": "integer"}, "limit": {"type": "integer"}}, ["session_id"], read_history),
-            ("read_conversation_message", "分段读取已打开事件记忆的来源消息。" if readonly else "分段读取一条较长的原始会话消息；若工具结果另存为文件，会读取完整原始结果。", {"session_id": {"type": "string"}, "message_id": {"type": "integer"}, "offset": {"type": "integer"}, "max_chars": {"type": "integer"}}, ["session_id", "message_id"], read_message),
+            ("read_conversation_turns", "按完整轮次读取会话；turn_id 是每轮用户消息 ID。默认最近 3 轮输入和最终答复；anchor_message_id 定位任意消息所属的轮次（包含该轮），可直接用事件来源的消息 ID。direction 决定读取方向，count=0 读取该方向全部轮次。full 包含过程但排除思考，大工具结果只给引用。返回前后轮次 ID 供继续读取。", {"session_id": {"type": "string"}, "anchor_message_id": {"type": "integer", "description": "定位消息所属轮次；可用 turn_id 或事件来源的消息 ID，不传则取最近轮次"}, "count": {"type": "integer", "minimum": 0, "description": "默认 3 轮；0 表示全部"}, "mode": {"type": "string", "enum": ["io", "full"]}, "direction": {"type": "string", "enum": ["forward", "backward"], "description": "forward 向较新轮次，backward 向更早轮次"}}, ["session_id"], read_turns),
+            ("read_tool_result", "只在需要具体证据时按字符范围读取工具结果原文，包括另存文件的大结果；使用轮次记录中的 result_message_id，返回 next_offset 供继续读取。", {"session_id": {"type": "string"}, "message_id": {"type": "integer"}, "offset": {"type": "integer", "minimum": 0}, "max_chars": {"type": "integer", "minimum": 1, "maximum": 15000}}, ["session_id", "message_id"], read_tool_result),
         ]
 
         if not readonly:
@@ -324,7 +289,7 @@ class MemoryAgent:
         return registry
 
     def run(self, kind: str, task: str, project_id: str, source: dict[str, Any] | None = None,
-            job_id: str | None = None) -> str:
+            job_id: str | None = None, summary_snapshot: dict[str, Any] | None = None) -> str:
         llm, _ = self.backend.create_llm()
         project = self.backend.get_project_context(project_id)
         memory = _TaskMemory(self.backend.store, project, job_id)
@@ -332,18 +297,13 @@ class MemoryAgent:
             session_id = source["session_id"]
             start = source["start_message_id"]
             end = source["until_message_id"]
-            if kind == "extract":
-                prior = self._history(session_id, 0, start - 1, 50)
-                current = self._history(session_id, start - 1, end, 100, newest=False)
-                context = f"更早上下文：\n{prior}\n\n本次处理的消息：\n{current}"
-            else:
-                context = self._history(session_id, 0, end, 150)
+            context = self.history.context(session_id, start, end, summary_snapshot, extract=kind == "extract")
             boundary = (
                 f"本次新内容从消息 #{start} 到 #{end}。可读取更早消息理解上下文，"
-                "但只从本次新内容提取新的记忆。若本次消息未完整显示，用 read_conversation 从最后显示的消息 ID 继续读取，直到本次区间末尾。"
+                "但只从本次新内容提取新的记忆。以下按完整轮次提供所有新增内容的输入和最终答复；未完成轮次没有最终答复。"
                 if kind == "extract" else f"当前任务可参考截至消息 #{end} 的会话历史。"
             )
-            task += f"\n\n来源会话: {session_id}; {boundary}\n会话历史（可能截断，必要时调用 read_conversation 补读）：\n{context}"
+            task += f"\n\n来源会话: {session_id}; {boundary}\n会话历史（默认输入输出，需要过程时用 read_conversation_turns）：\n{json.dumps(context, ensure_ascii=False)}"
         memory.record_user_message("memory-agent", task)
         tools = self._tools(project_id, source, kind)
         finished: list[str] = []

@@ -3,7 +3,7 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 
 hiddenimports = collect_submodules("uvicorn") + collect_submodules("tiktoken_ext")
-datas = collect_data_files("tiktoken")
+datas = collect_data_files("tiktoken") + collect_data_files("jsonschema_specifications")
 binaries = [("selp_agent/vendor/rg.exe", "selp_agent/vendor")]
 
 

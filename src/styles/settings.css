@@ -195,6 +195,10 @@
   text-align: center;
 }
 
+.archived-session__restore { display: inline-flex; flex: none; align-items: center; gap: 5px; padding: 6px 8px; border-radius: var(--radius-sm); color: var(--blue); font-size: var(--font-sm); }
+.archived-session__restore:hover:not(:disabled) { background: var(--bg-hover); }
+.archived-session__restore:disabled { opacity: 0.5; cursor: not-allowed; }
+
 .icon-action {
   display: flex;
   align-items: center;
@@ -635,7 +639,7 @@
   border-radius: 5px;
   outline: none;
   background: var(--bg-base);
-  color: var(--text-sub);
+  color: #000;
   font-family: var(--font-mono);
   font-size: var(--font-xs);
   line-height: 1.6;

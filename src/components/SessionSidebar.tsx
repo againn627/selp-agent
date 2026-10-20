@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { Archive, ArchiveRestore, ChevronRight, EyeOff, Folder, LoaderCircle, MoreHorizontal, Pencil, Trash2 } from 'lucide-react'
+import { Archive, ChevronRight, EyeOff, Folder, LoaderCircle, MoreHorizontal, Pencil, Trash2 } from 'lucide-react'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useAppStore } from '@/stores/appStore'
 import { useChatStore } from '@/stores/chatStore'
@@ -25,10 +25,10 @@ function formatTime(timestamp?: number): string {
 type SidebarMenu = { kind: 'project' | 'session'; id: string; top: number; left: number }
 
 export default function SessionSidebar() {
-  const { sessions, currentSessionId, startNewSession, switchSession, deleteSession, archiveSession, restoreSession, moveSession } = useSessionStore()
+  const { sessions, currentSessionId, startNewSession, switchSession, deleteSession, archiveSession, moveSession, updateSessionTitle } = useSessionStore()
   const { projects, currentProjectHashId, selectProject, reorderProjects, fetchProjects, setProjectEnabled } = useAppStore()
   const { loadMessages, clearBubbles } = useChatStore()
-  const { showConfirm, openProjectDialog, showNotice } = useUIStore()
+  const { showConfirm, openProjectDialog, openSettings, showNotice } = useUIStore()
   const collapsed = useUIStore((state) => state.sidebarCollapsed)
   const visibleProjects = useMemo(() => projects.filter((project) => project.enabled), [projects])
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
@@ -36,13 +36,11 @@ export default function SessionSidebar() {
   const [dropTarget, setDropTarget] = useState<{ id: string; position: 'before' | 'after' } | null>(null)
   const [draggedSessionId, setDraggedSessionId] = useState<string | null>(null)
   const [sessionDropTarget, setSessionDropTarget] = useState<string | null>(null)
-  const [archivedOpen, setArchivedOpen] = useState(false)
-  const [archivedSessions, setArchivedSessions] = useState<Session[]>([])
-  const [archivedLoading, setArchivedLoading] = useState(false)
-  const [archivedError, setArchivedError] = useState('')
   const [hoveredSession, setHoveredSession] = useState<{ session: Session; top: number; left: number } | null>(null)
   const [hoveredProject, setHoveredProject] = useState<{ id: string; top: number; left: number } | null>(null)
   const [menu, setMenu] = useState<SidebarMenu | null>(null)
+  const [editingSession, setEditingSession] = useState<{ id: string; title: string } | null>(null)
+  const [savingTitleId, setSavingTitleId] = useState<string | null>(null)
   const projectPreviewTimer = useRef<number | null>(null)
   const projectActionPointerDown = useRef(false)
 
@@ -52,6 +50,11 @@ export default function SessionSidebar() {
       return new Set(visibleProjects.map((project) => project.hash_id))
     })
   }, [visibleProjects])
+
+  useEffect(() => {
+    if (!currentProjectHashId) return
+    setExpanded((current) => current.has(currentProjectHashId) ? current : new Set(current).add(currentProjectHashId))
+  }, [currentProjectHashId])
 
   useEffect(() => window.electronAPI?.onTaskNotificationClick((sessionId) => {
     void (async () => {
@@ -66,7 +69,6 @@ export default function SessionSidebar() {
       ui.closeProviderDialog()
       ui.closeProjectDialog()
       ui.closeConfirm()
-      setArchivedOpen(false)
       useSessionStore.getState().switchSession(sessionId)
       useAppStore.getState().selectProject(session.project_id)
       setExpanded((current) => new Set(current).add(session.project_id))
@@ -162,6 +164,27 @@ export default function SessionSidebar() {
     })
   }
 
+  const saveSessionTitle = async () => {
+    if (!editingSession || savingTitleId) return
+    const { id, title } = editingSession
+    const trimmed = title.trim()
+    if (!trimmed) return
+    if (trimmed === sessions.find((session) => session.id === id)?.title) {
+      setEditingSession(null)
+      return
+    }
+    setSavingTitleId(id)
+    try {
+      await api.patchSession(id, trimmed)
+      updateSessionTitle(id, trimmed)
+      setEditingSession(null)
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : '重命名会话失败', 'error')
+    } finally {
+      setSavingTitleId(null)
+    }
+  }
+
   const refreshCurrentChat = async () => {
     const nextId = useSessionStore.getState().currentSessionId
     if (nextId) await loadMessages(nextId)
@@ -182,44 +205,6 @@ export default function SessionSidebar() {
       showNotice('会话已归档')
     } catch (error) {
       showNotice(error instanceof Error ? error.message : '归档会话失败', 'error')
-    }
-  }
-
-  const openArchived = async () => {
-    setArchivedOpen(true)
-    setArchivedLoading(true)
-    setArchivedError('')
-    try {
-      setArchivedSessions((await api.listArchivedSessions()).sessions)
-    } catch (error) {
-      setArchivedError(error instanceof Error ? error.message : '加载已归档会话失败')
-    } finally {
-      setArchivedLoading(false)
-    }
-  }
-
-  const handleRestore = async (id: string) => {
-    try {
-      const session = archivedSessions.find((item) => item.id === id)
-      const previousId = useSessionStore.getState().currentSessionId
-      await restoreSession(id)
-      setArchivedSessions((items) => items.filter((item) => item.id !== id))
-      if (useSessionStore.getState().currentSessionId !== previousId) await refreshCurrentChat()
-      if (session && projects.some((project) => project.hash_id === session.project_id && !project.enabled)) {
-        try {
-          await setProjectEnabled(session.project_id, true)
-        } catch (error) {
-          showNotice(error instanceof Error ? error.message : '会话已恢复，但显示项目失败', 'error')
-          return
-        }
-      }
-      if (session) {
-        selectProject(session.project_id)
-        setExpanded((current) => new Set(current).add(session.project_id))
-      }
-      showNotice('会话已恢复')
-    } catch (error) {
-      showNotice(error instanceof Error ? error.message : '恢复会话失败', 'error')
     }
   }
 
@@ -274,7 +259,7 @@ export default function SessionSidebar() {
     setHoveredSession(null)
     setHoveredProject(null)
     const rect = event.currentTarget.getBoundingClientRect()
-    const height = kind === 'project' && id !== 'default' ? 126 : 90
+    const height = kind === 'session' || id !== 'default' ? 126 : 90
     const top = rect.bottom + height + 6 <= window.innerHeight ? rect.bottom + 4 : Math.max(8, rect.top - height - 4)
     setMenu({ kind, id, top, left: Math.max(8, Math.min(rect.left, window.innerWidth - 208)) })
   }
@@ -460,8 +445,8 @@ export default function SessionSidebar() {
       </div>
 
       <div className="sidebar__footer">
-        <button className="sidebar__project-btn" onClick={() => void openArchived()}>
-          <Archive size={15} /><span>已归档会话</span>
+        <button className="sidebar__footer-btn" onClick={() => openSettings()} title="打开设置" aria-label="更多：打开设置">
+          <MoreHorizontal size={16} /><span>更多</span>
         </button>
       </div>
     </aside>
@@ -480,44 +465,55 @@ export default function SessionSidebar() {
           {menuProject.hash_id !== 'default' && <><div className="sidebar-menu__divider" /><button className="sidebar-menu__danger" role="menuitem" onClick={() => { setMenu(null); handleDeleteProject(menuProject.hash_id, menuProject.name) }}><Trash2 size={15} />删除项目</button></>}
         </>}
         {menuSession && <>
-          <button role="menuitem" autoFocus={!menuSession.running} disabled={menuSession.running} onClick={() => { setMenu(null); void handleArchive(menuSession.id) }}><Archive size={15} />归档会话</button>
+          <button role="menuitem" autoFocus disabled={savingTitleId === menuSession.id} onClick={() => { setMenu(null); setEditingSession({ id: menuSession.id, title: menuSession.title }) }}><Pencil size={15} />重命名</button>
+          <button role="menuitem" disabled={menuSession.running} onClick={() => { setMenu(null); void handleArchive(menuSession.id) }}><Archive size={15} />归档会话</button>
           <div className="sidebar-menu__divider" />
-          <button className="sidebar-menu__danger" role="menuitem" autoFocus={menuSession.running} onClick={() => { setMenu(null); handleDelete(menuSession.id, menuSession.title) }}><Trash2 size={15} />删除会话</button>
+          <button className="sidebar-menu__danger" role="menuitem" onClick={() => { setMenu(null); handleDelete(menuSession.id, menuSession.title) }}><Trash2 size={15} />删除会话</button>
         </>}
       </div>
     </>, document.body)}
-    {archivedOpen && createPortal(
-      <div className="dialog-overlay" onClick={() => setArchivedOpen(false)}>
-        <div className="dialog archived-dialog" onClick={(event) => event.stopPropagation()}>
-          <div className="dialog__header"><span className="dialog__title">已归档会话</span><button className="dialog__close" onClick={() => setArchivedOpen(false)} aria-label="关闭">×</button></div>
-          <div className="dialog__body archived-dialog__body">
-            {archivedLoading && <div className="archived-dialog__empty">加载中…</div>}
-            {archivedError && <div className="archived-dialog__empty">{archivedError}</div>}
-            {!archivedLoading && !archivedError && archivedSessions.length === 0 && <div className="archived-dialog__empty">暂无已归档会话</div>}
-            {!archivedLoading && !archivedError && archivedSessions.map((session) => (
-              <div className="archived-dialog__item" key={session.id}>
-                <div className="archived-dialog__info">
-                  <div className="archived-dialog__title" title={session.title}>{session.title}</div>
-                  <div className="archived-dialog__meta">
-                    <span>项目：{projects.find((project) => project.hash_id === session.project_id)?.name || '未知项目'}</span>
-                    <span>会话时间：{formatTime(session.session_time || session.created_at)}</span>
-                  </div>
-                </div>
-                <button className="archived-dialog__restore" onClick={() => void handleRestore(session.id)} title="恢复会话"><ArchiveRestore size={14} /> 恢复</button>
-              </div>
-            ))}
+    {editingSession && createPortal(
+      <div className="dialog-overlay" onClick={() => { if (!savingTitleId) setEditingSession(null) }}>
+        <form
+          className="dialog rename-session-dialog"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="rename-session-title"
+          onClick={(event) => event.stopPropagation()}
+          onKeyDown={(event) => { if (event.key === 'Escape' && !savingTitleId) setEditingSession(null) }}
+          onSubmit={(event) => { event.preventDefault(); void saveSessionTitle() }}
+        >
+          <div className="dialog__header">
+            <span className="dialog__title" id="rename-session-title">重命名会话</span>
+            <button type="button" className="dialog__close" aria-label="关闭" disabled={Boolean(savingTitleId)} onClick={() => setEditingSession(null)}>×</button>
           </div>
-        </div>
+          <div className="dialog__body">
+            <label className="form-label" htmlFor="rename-session-input">会话标题</label>
+            <input
+              id="rename-session-input"
+              className="form-input"
+              autoFocus
+              maxLength={200}
+              value={editingSession.title}
+              onFocus={(event) => event.currentTarget.select()}
+              onChange={(event) => setEditingSession({ ...editingSession, title: event.target.value })}
+            />
+          </div>
+          <div className="dialog__footer">
+            <button type="button" className="btn btn--ghost" disabled={Boolean(savingTitleId)} onClick={() => setEditingSession(null)}>取消</button>
+            <button type="submit" className="btn btn--primary" disabled={!editingSession.title.trim() || Boolean(savingTitleId)}>{savingTitleId ? '保存中…' : '保存'}</button>
+          </div>
+        </form>
       </div>, document.body,
     )}
-    {hoveredSession && !archivedOpen && !menu && createPortal(
+    {hoveredSession && !menu && createPortal(
       <div className="sidebar-preview" style={{ left: Math.max(8, hoveredSession.left), top: Math.max(8, hoveredSession.top) }} role="tooltip">
         <div className="sidebar-preview__title">{hoveredSession.session.title}</div>
         {hoveredSession.session.preview && <div className="sidebar-preview__content">{hoveredSession.session.preview}</div>}
         <div className="sidebar-preview__time">更新于 {formatTime(hoveredSession.session.updated_at || hoveredSession.session.created_at)} · {formatRelativeTime(hoveredSession.session.updated_at || hoveredSession.session.created_at)}</div>
       </div>, document.body,
     )}
-    {previewProject && hoveredProject && !archivedOpen && !menu && createPortal(
+    {previewProject && hoveredProject && !menu && createPortal(
       <div className="sidebar-project-preview" style={{ left: hoveredProject.left, top: hoveredProject.top }} role="tooltip" onMouseEnter={() => { if (projectPreviewTimer.current !== null) window.clearTimeout(projectPreviewTimer.current) }} onMouseLeave={() => setHoveredProject(null)}>
         <div className="sidebar-project-preview__heading"><Folder size={16} /><strong>{previewProject.name}</strong></div>
         <div className="sidebar-project-preview__count">{sessions.filter((session) => session.project_id === previewProject.hash_id).length} 个会话</div>

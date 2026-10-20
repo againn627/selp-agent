@@ -7,7 +7,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 
 @dataclass(frozen=True)
@@ -39,6 +39,7 @@ class RunContext:
     tools: Any
     llm: Any
     model_id: str
+    llm_factory: Callable[[], Any]
     runner: Any | None = None
     cancel_requested: bool = False
     started_at: float = field(default_factory=time.time)
@@ -51,7 +52,8 @@ class RunManager:
         self._by_session: dict[str, str] = {}
         self._lock = threading.RLock()
 
-    def create(self, project, session_id, memory, tools, llm, model_id: str) -> RunContext:
+    def create(self, project, session_id, memory, tools, llm, model_id: str,
+               llm_factory: Callable[[], Any]) -> RunContext:
         with self._lock:
             existing = self._by_session.get(session_id)
             if existing and existing in self._runs:
@@ -64,6 +66,7 @@ class RunManager:
                 tools=tools,
                 llm=llm,
                 model_id=model_id,
+                llm_factory=llm_factory,
             )
             self.store.execute(
                 """

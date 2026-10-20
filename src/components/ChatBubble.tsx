@@ -1,3 +1,4 @@
+import ContentImages from './ContentImages'
 import { useEffect, useRef, useState } from 'react'
 import { marked } from 'marked'
 import {
@@ -25,6 +26,7 @@ import type { ChatBubble as ChatBubbleType } from '@/types'
 import { useUIStore } from '@/stores/uiStore'
 import { useWorkspaceStore, workspaceTarget } from '@/stores/workspaceStore'
 import { displayAttachmentName, isPastedImagePath, parseMessageAttachments } from '@/utils/messageAttachments'
+import ImagePreview from './ImagePreview'
 
 marked.setOptions({ breaks: false, gfm: true, async: false })
 
@@ -58,7 +60,7 @@ function normalizeWindowsImageLinks(content: string): string {
   ))
 }
 
-function MarkdownContent({ content, className = '' }: { content: string; className?: string }) {
+export function MarkdownContent({ content, className = '' }: { content: string; className?: string }) {
   const [previews, setPreviews] = useState<Record<string, string | null>>({})
   const pending = useRef(new Set<string>())
   const localPaths = new Set<string>()
@@ -136,6 +138,19 @@ interface ToolDisplayConfig {
 }
 
 const TOOL_DISPLAY: Record<string, ToolDisplayConfig> = {
+  'browser.tabs': {label:'管理网页标签',icon:Globe},
+  'browser.navigate': {label:'打开网页',icon:Globe},
+  'browser.read': {label:'读取页面',icon:Globe},
+  'browser.screenshot': {label:'网页截图',icon:ImageIcon},
+  'browser.click': {label:'点击页面',icon:Globe},
+  'browser.input': {label:'填写内容',icon:FilePenLine},
+  'browser.key': {label:'按键',icon:Wrench},
+  'browser.scroll': {label:'滚动页面',icon:Globe},
+  'browser.wait': {label:'等待页面',icon:Wrench},
+  wait: {label:'等待',icon:Wrench},
+  request_user_input: {label:'请求用户填写',icon:Wrench},
+  credentials: {label:'管理密码',icon:Wrench},
+  extension_tools: {label:'查询扩展工具',icon:PackagePlus},
   run_shell: { label: '执行命令', icon: Terminal },
   manage_background_process: { label: '管理后台进程', icon: Terminal },
   read_file: { label: '读取文件', icon: FileText },
@@ -250,6 +265,12 @@ function formatToolArgsPreview(toolName: string, rawArgs?: string): string {
   return preview.length > 120 ? `${preview.slice(0, 120)}...` : preview
 }
 
+export function extensionOperation(bubble: ChatBubbleType) {
+  if(bubble.tool_name !== 'extension_call') return {name:bubble.tool_name||'',args:bubble.tool_args}
+  try {const args=JSON.parse(bubble.tool_args||'{}');return {name:`${args.extension}.${args.tool}`,args:JSON.stringify(args.arguments||{})}}
+  catch{return {name:'extension_call',args:bubble.tool_args}}
+}
+
 interface Props {
   bubble: ChatBubbleType
   showMeta?: boolean
@@ -263,8 +284,9 @@ function UserBubble({ bubble, showMeta, canEdit, onEdit }: Props) {
   const textRef = useRef<HTMLDivElement>(null)
   const [expanded, setExpanded] = useState(false)
   const [collapsible, setCollapsible] = useState(false)
-  const parsed = parseMessageAttachments(bubble.content)
+  const parsed = parseMessageAttachments(bubble.content, bubble.payload)
   const [imagePreviews, setImagePreviews] = useState<Record<string, string>>({})
+  const [selectedImage, setSelectedImage] = useState<{ path: string; name: string } | null>(null)
 
   useEffect(() => {
     let disposed = false
@@ -281,7 +303,7 @@ function UserBubble({ bubble, showMeta, canEdit, onEdit }: Props) {
       setImagePreviews(Object.fromEntries(items.filter((item) => item.preview).map((item) => [item.path, item.preview!])))
     }).catch(() => undefined)
     return () => { disposed = true }
-  }, [bubble.content])
+  }, [bubble.content, bubble.payload])
 
   useEffect(() => {
     setExpanded(false)
@@ -292,7 +314,7 @@ function UserBubble({ bubble, showMeta, canEdit, onEdit }: Props) {
     const observer = new ResizeObserver(measure)
     observer.observe(element)
     return () => observer.disconnect()
-  }, [bubble.content])
+  }, [bubble.content, bubble.payload])
 
   return (
     <div className="bubble bubble--user">
@@ -303,21 +325,25 @@ function UserBubble({ bubble, showMeta, canEdit, onEdit }: Props) {
         >
           {parsed.attachments.length > 0 && (
             <div className="user-message__attachments">
-              {parsed.attachments.map((attachment, index) => (
-                <div className="user-message__attachment" key={`${attachment.kind}:${attachment.path}`} title={attachment.path}>
+              {parsed.attachments.map((attachment, index) => {
+                const name = attachment.name || displayAttachmentName(
+                  attachment.path,
+                  attachment.kind === 'image'
+                    ? parsed.attachments.slice(0, index + 1).filter((item) => isPastedImagePath(item.path)).length
+                    : 1,
+                )
+                const content = <>
                   {attachment.kind === 'image'
                     ? imagePreviews[attachment.path]
                       ? <img className="user-message__attachment-preview" src={imagePreviews[attachment.path]} alt="" />
                       : <ImageIcon size={13} />
                     : attachment.kind === 'file' ? <FileText size={13} /> : <FolderOpen size={13} />}
-                  <span>{displayAttachmentName(
-                    attachment.path,
-                    attachment.kind === 'image'
-                      ? parsed.attachments.slice(0, index + 1).filter((item) => isPastedImagePath(item.path)).length
-                      : 1,
-                  )}</span>
-                </div>
-              ))}
+                  <span>{name}</span>
+                </>
+                return attachment.kind === 'image'
+                  ? <button type="button" className="user-message__attachment user-message__attachment--image" key={`${attachment.kind}:${attachment.path}`} title={`查看 ${name}`} onClick={() => setSelectedImage({ path: attachment.path, name })}>{content}</button>
+                  : <button type="button" className="user-message__attachment" key={`${attachment.kind}:${attachment.path}`} title={attachment.path} onClick={() => useWorkspaceStore.getState().open(attachment.path)}>{content}</button>
+              })}
             </div>
           )}
           {parsed.text && <div className="bubble__text">{parsed.text}</div>}
@@ -336,6 +362,7 @@ function UserBubble({ bubble, showMeta, canEdit, onEdit }: Props) {
         )}
       </div>
       {showMeta && <MessageMeta content={bubble.content} timestamp={bubble.created_at} canEdit={canEdit} onEdit={onEdit} />}
+      {selectedImage && <ImagePreview path={selectedImage.path} name={selectedImage.name} preview={imagePreviews[selectedImage.path]} onClose={() => setSelectedImage(null)} />}
     </div>
   )
 }
@@ -523,6 +550,8 @@ function ToolCard({ bubble }: { bubble: ChatBubbleType }) {
       {expanded && (bubble.tool_args || bubble.tool_result) && (
         <div className="process-item__body process-item__body--tool">
           {bubble.tool_args && <><span className="process-item__label">参数</span><pre>{bubble.tool_args}</pre></>}
+          {bubble.payload?.parts?.length ? <ContentImages parts={bubble.payload.parts}/> : null}
+          {bubble.payload?.status === 'error' && <span role="alert">操作失败</span>}
           {bubble.tool_result && <><span className="process-item__label">结果</span><pre>{bubble.tool_result.slice(0, 3000)}{bubble.tool_result.length > 3000 ? '\n...(已截断)' : ''}</pre></>}
           {memoryTool && <button className="process-item__memory-link" onClick={() => openMemoryActivity(memoryJobId)}>查看记忆 Agent 执行记录</button>}
         </div>
@@ -532,10 +561,11 @@ function ToolCard({ bubble }: { bubble: ChatBubbleType }) {
 }
 
 export function ToolActionLabel({ bubble }: { bubble: ChatBubbleType }) {
-  const toolName = bubble.tool_name || ''
+  const operation = extensionOperation(bubble)
+  const toolName = operation.name
   const display = TOOL_DISPLAY[toolName] || { label: toolName || '工具调用', icon: Wrench }
   const ToolIcon = display.icon
-  const argsPreview = formatToolArgsPreview(toolName, bubble.tool_args)
+  const argsPreview = formatToolArgsPreview(toolName, operation.args)
 
   return <>
     <span className="process-item__tool-icon" aria-hidden="true"><ToolIcon size={14} strokeWidth={1.8} /></span>
@@ -546,16 +576,26 @@ export function ToolActionLabel({ bubble }: { bubble: ChatBubbleType }) {
 
 function SubAgentCard({ bubble }: { bubble: ChatBubbleType }) {
   const [expanded, setExpanded] = useState(false)
+  const agentName = bubble.content === 'explore' ? '探索 Agent' : `${bubble.content} Agent`
+  const state = bubble.loading ? 'active' : bubble.status === 'success' ? 'completed' : bubble.status === 'stopped' ? 'stopped' : 'error'
+  const stateLabel = { active: '运行中', completed: '已完成', stopped: '已停止', error: '执行失败' }[state]
+  const hasDetails = Boolean(bubble.children?.length || bubble.final_text)
   return (
-    <div className="process-item process-item--agent">
-      <button className="process-item__header" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
+    <div className={`process-item process-item--agent process-item--agent-${state} ${expanded ? 'process-item--agent-expanded' : ''}`}>
+      <button className="process-item__header process-item__header--agent" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
         <span className="process-item__tool-icon process-item__tool-icon--agent" aria-hidden="true">
           <Bot size={14} strokeWidth={1.8} />
         </span>
-        <span className="process-item__name">探索Agent</span>
-        <span className="process-item__preview">{bubble.loading ? '运行中' : bubble.status === 'success' ? '已完成' : '执行失败'}</span>
+        <span className="process-item__agent-main">
+          <span className="process-item__agent-heading">
+            <span className="process-item__name">{agentName}</span>
+            <span className={`process-item__agent-status process-item__agent-status--${state}`}>{stateLabel}</span>
+          </span>
+          {bubble.agent_task && <span className="process-item__agent-task" title={bubble.agent_task}>{bubble.agent_task}</span>}
+        </span>
+        <DisclosureIcon expanded={expanded} />
       </button>
-      {expanded && (
+      {expanded && hasDetails && (
         <div className="process-item__body process-item__children">
           {bubble.children?.map((child, index) => <ChatBubble key={child.id || index} bubble={child} showMeta={false} />)}
           {bubble.final_text && (

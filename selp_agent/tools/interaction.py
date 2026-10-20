@@ -1,0 +1,30 @@
+"""General waiting, forms and credential tools."""
+import json
+import time
+
+from .base import ToolDef, ToolResult
+
+
+def register_interaction_tools(registry, backend):
+    def wait(seconds: float, reason: str = "", context=None):
+        if not 0 <= seconds <= 60:
+            raise ValueError("单次等待必须在 0 到 60 秒之间")
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if (context or {}).get("cancelled", {}).get("value"):
+                return ToolResult("等待已取消", status="cancelled")
+            time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+        return ToolResult(f"已等待 {seconds:g} 秒。请检查目标状态。")
+
+    registry.register(ToolDef("wait", "等待指定秒数（最多60秒），可取消。等待结束不表示目标条件成功。",
+        {"type": "object", "properties": {"seconds": {"type": "number", "minimum": 0, "maximum": 60}, "reason": {"type": "string"}}, "required": ["seconds"], "additionalProperties": False}, wait))
+
+    def request_user_input(title, fields, message="", context=None):
+        result = backend.interactions.request(context, title, fields, message)
+        return ToolResult(json.dumps(result, ensure_ascii=False), status="cancelled" if result["status"] == "cancelled" else "ok")
+
+    registry.register(ToolDef("request_user_input", "向用户显示表单并等待提交或取消。密码字段的值会返回给模型。fields为空表示请求确认。",
+        {"type": "object", "properties": {"title": {"type": "string", "maxLength": 160}, "message": {"type": "string"}, "fields": {"type": "array", "maxItems": 20, "items": {"type": "object", "properties": {"name": {"type": "string", "minLength": 1}, "label": {"type": "string"}, "type": {"enum": ["text", "textarea", "number", "select", "multiselect", "boolean", "password"]}, "required": {"type": "boolean"}, "options": {"type": "array", "items": {"type": "string"}}}, "required": ["name", "label", "type"], "additionalProperties": False}}}, "required": ["title", "fields"], "additionalProperties": False}, request_user_input))
+
+    registry.register(ToolDef("credentials", "管理用户保存的密码：list列出名称与账号，get获取密码原文，save保存，delete删除。用户允许模型获取并使用这些密码。",
+        {"type": "object", "properties": {"action": {"enum": ["list", "get", "save", "delete"]}, **{key: {"type": "string"} for key in ["credential_id", "name", "password", "username", "url", "notes"]}}, "required": ["action"], "additionalProperties": False}, backend.credentials.execute))

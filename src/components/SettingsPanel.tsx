@@ -4,8 +4,9 @@ import { useAppStore } from '@/stores/appStore'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import * as api from '@/services/api'
-import type { MemoryOverview, MemoryScope, ProjectConfig, RuntimeComponentId, RuntimeComponentStatus, RuntimeStatus, Skill } from '@/types'
-import { Brain, FolderKanban, LoaderCircle, Server, Settings, Sparkles, Wrench } from 'lucide-react'
+import type { MemoryOverview, MemoryScope, ProjectConfig, RuntimeComponentId, RuntimeComponentStatus, RuntimeStatus, Session, Skill } from '@/types'
+import { Archive, ArchiveRestore, Brain, FolderKanban, LoaderCircle, Server, Settings, Sparkles, Wrench } from 'lucide-react'
+import CredentialSettings from './CredentialSettings'
 import ProviderSettings from './ProviderSettings'
 import EventMemoryEditor from './EventMemoryEditor'
 import MemoryActivity from './MemoryActivity'
@@ -13,20 +14,24 @@ import MemoryActivity from './MemoryActivity'
 type MemoryTab = MemoryScope | 'event'
 
 const TABS: { key: SettingsTab; label: string }[] = [
-  { key: 'providers', label: '提供商' },
   { key: 'projects', label: '项目' },
   { key: 'memory', label: '记忆' },
   { key: 'skills', label: '技能' },
+  { key: 'providers', label: '提供商' },
+  { key: 'credentials', label: '密码' },
   { key: 'general', label: '通用' },
   { key: 'runtime', label: '运行环境' },
+  { key: 'archived', label: '已归档会话' },
 ]
 
 const TAB_ICONS = {
   providers: Server,
   projects: FolderKanban,
+  archived: Archive,
   memory: Brain,
   skills: Sparkles,
   general: Settings,
+  credentials: Settings,
   runtime: Wrench,
 } as const
 
@@ -45,9 +50,14 @@ const RUNTIME_PHASE_LABELS: Record<NonNullable<RuntimeComponentStatus['phase']>,
   verifying: '正在验证',
 }
 
+function formatSessionTime(session: Session): string {
+  const timestamp = session.session_time || session.created_at
+  return timestamp ? new Date(timestamp * 1000).toLocaleString('zh-CN', { hour12: false }) : '时间未知'
+}
+
 export default function SettingsPanel() {
-  const { settingsOpen, settingsTab, memorySection, memoryActivityJobId, closeSettings, setSettingsTab, setMemorySection, openProjectDialog, showConfirm } = useUIStore()
-  const { projects, currentProjectHashId, skills, config, fetchProjects, fetchSkills, fetchConfig, saveAppConfig, setProjectEnabled } = useAppStore()
+  const { settingsOpen, settingsTab, memorySection, memoryActivityJobId, closeSettings, setSettingsTab, setMemorySection, openProjectDialog, showConfirm, showNotice } = useUIStore()
+  const { projects, currentProjectHashId, skills, config, fetchProjects, fetchSkills, fetchConfig, saveAppConfig, setProjectEnabled, selectProject } = useAppStore()
   const currentSessionId = useSessionStore((state) => state.currentSessionId)
   const refreshContextTokens = useChatStore((state) => state.refreshContextTokens)
   const [selectedSkill, setSelectedSkill] = useState<Skill | null>(null)
@@ -70,6 +80,23 @@ export default function SettingsPanel() {
   const [generalSaving, setGeneralSaving] = useState(false)
   const [generalError, setGeneralError] = useState('')
   const [generalNotice, setGeneralNotice] = useState('')
+  const [archivedSessions, setArchivedSessions] = useState<Session[]>([])
+  const [archivedLoading, setArchivedLoading] = useState(false)
+  const [archivedError, setArchivedError] = useState('')
+  const [archivedRefreshKey, setArchivedRefreshKey] = useState(0)
+  const [restoringSessionId, setRestoringSessionId] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!settingsOpen || settingsTab !== 'archived') return
+    let disposed = false
+    setArchivedLoading(true)
+    setArchivedError('')
+    void api.listArchivedSessions()
+      .then(({ sessions }) => { if (!disposed) setArchivedSessions(sessions) })
+      .catch((error) => { if (!disposed) setArchivedError(error instanceof Error ? error.message : '加载已归档会话失败') })
+      .finally(() => { if (!disposed) setArchivedLoading(false) })
+    return () => { disposed = true }
+  }, [settingsOpen, settingsTab, archivedRefreshKey])
 
   useEffect(() => {
     if (settingsOpen && settingsTab === 'skills') {
@@ -156,6 +183,33 @@ export default function SettingsPanel() {
   }, [settingsOpen, settingsTab])
 
   if (!settingsOpen) return null
+
+  const handleRestoreSession = async (session: Session) => {
+    if (restoringSessionId) return
+    setRestoringSessionId(session.id)
+    let restored = false
+    try {
+      const previousId = useSessionStore.getState().currentSessionId
+      await useSessionStore.getState().restoreSession(session.id)
+      restored = true
+      setArchivedSessions((items) => items.filter((item) => item.id !== session.id))
+      const nextId = useSessionStore.getState().currentSessionId
+      if (nextId !== previousId) {
+        if (nextId) await useChatStore.getState().loadMessages(nextId)
+        else useChatStore.getState().clearBubbles()
+      }
+      if (projects.some((project) => project.hash_id === session.project_id && !project.enabled)) {
+        await setProjectEnabled(session.project_id, true)
+      }
+      selectProject(session.project_id)
+      showNotice('会话已恢复')
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : '未知错误'
+      showNotice(restored ? `会话已恢复，但后续操作失败：${detail}` : `恢复会话失败：${detail}`, 'error')
+    } finally {
+      setRestoringSessionId(null)
+    }
+  }
 
   const handleDeleteProject = (hashId: string, path: string) => {
     showConfirm({
@@ -321,6 +375,7 @@ export default function SettingsPanel() {
           </nav>
 
           <div className={`settings-panel__body ${settingsTab === 'memory' && memorySection === 'activity' ? 'settings-panel__body--memory-activity' : ''}`}>
+          {settingsTab === 'credentials' && <CredentialSettings />}
           {settingsTab === 'providers' && <ProviderSettings />}
 
           {settingsTab === 'projects' && (
@@ -345,6 +400,33 @@ export default function SettingsPanel() {
                 })}
               </div>
             </SettingsSection>
+          )}
+
+          {settingsTab === 'archived' && (
+            <div className="settings-section">
+              <div className="section-header">
+                <SectionHeading title="已归档会话" count={archivedLoading || archivedError ? 0 : archivedSessions.length} />
+                <button className="btn btn--secondary" disabled={archivedLoading} onClick={() => setArchivedRefreshKey((key) => key + 1)}>刷新</button>
+              </div>
+              <div className="settings-list">
+                {archivedLoading ? <div className="settings-list__empty">加载中…</div>
+                  : archivedError ? <div className="settings-list__empty">{archivedError}</div>
+                    : archivedSessions.length === 0 ? <div className="settings-list__empty">暂无已归档会话</div>
+                      : archivedSessions.map((session) => (
+                        <div className="settings-list__item" key={session.id}>
+                          <div className="settings-list__info">
+                            <div className="settings-list__title truncate" title={session.title}>{session.title}</div>
+                            <div className="settings-list__description">
+                              项目：{projects.find((project) => project.hash_id === session.project_id)?.name || '未知项目'} · 会话时间：{formatSessionTime(session)}
+                            </div>
+                          </div>
+                          <button className="archived-session__restore" disabled={Boolean(restoringSessionId)} onClick={() => void handleRestoreSession(session)}>
+                            <ArchiveRestore size={14} />{restoringSessionId === session.id ? '恢复中…' : '恢复'}
+                          </button>
+                        </div>
+                      ))}
+              </div>
+            </div>
           )}
 
           {settingsTab === 'memory' && (

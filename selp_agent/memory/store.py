@@ -79,6 +79,7 @@ class MemoryStore:
                     role TEXT NOT NULL,
                     kind TEXT NOT NULL,
                     content TEXT,
+                    payload_json TEXT NOT NULL DEFAULT '{}',
                     tool_name TEXT,
                     tool_args_json TEXT,
                     tool_call_id TEXT,
@@ -108,6 +109,7 @@ class MemoryStore:
                     role TEXT NOT NULL,
                     kind TEXT NOT NULL,
                     content TEXT,
+                    payload_json TEXT NOT NULL DEFAULT '{}',
                     tool_name TEXT,
                     tool_args_json TEXT,
                     tool_call_id TEXT,
@@ -183,6 +185,12 @@ class MemoryStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_memory_jobs_status ON memory_jobs(status, created_at);
 
+                CREATE TABLE IF NOT EXISTS memory_job_summaries (
+                    job_id TEXT PRIMARY KEY REFERENCES memory_jobs(id) ON DELETE CASCADE,
+                    summary_text TEXT NOT NULL,
+                    source_until_message_id INTEGER NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS memory_job_steps (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     job_id TEXT NOT NULL REFERENCES memory_jobs(id) ON DELETE CASCADE,
@@ -208,24 +216,6 @@ class MemoryStore:
 
                 """
             )
-            columns = {
-                row["name"] for row in self._conn.execute("PRAGMA table_info(projects)").fetchall()
-            }
-            if "sort_order" not in columns:
-                self._conn.execute(
-                    "ALTER TABLE projects ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0"
-                )
-            session_columns = {
-                row["name"] for row in self._conn.execute("PRAGMA table_info(sessions)").fetchall()
-            }
-            if "context_tokens" not in session_columns:
-                self._conn.execute("ALTER TABLE sessions ADD COLUMN context_tokens INTEGER")
-            if "context_tokens_estimated" not in session_columns:
-                self._conn.execute(
-                    "ALTER TABLE sessions ADD COLUMN context_tokens_estimated INTEGER NOT NULL DEFAULT 1"
-                )
-            if "archived_at" not in session_columns:
-                self._conn.execute("ALTER TABLE sessions ADD COLUMN archived_at REAL")
             self._conn.commit()
 
     @contextmanager

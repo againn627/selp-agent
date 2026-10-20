@@ -54,10 +54,11 @@ def run_explore_agent(
         if on_event is not None:
             event["source"] = "sub_agent"
             event["agent_type"] = "explore"
+            event["sub_session_id"] = sub_session_id
             on_event(event)
 
     # 通知前端子 Agent 开始
-    emit({"type": "sub_agent_start", "agent_type": "explore", "sub_session_id": sub_session_id})
+    emit({"type": "sub_agent_start", "agent_type": "explore", "sub_session_id": sub_session_id, "task": task})
 
     def make_callbacks() -> dict[str, Callable]:
         def on_error(error: str) -> None:
@@ -66,6 +67,7 @@ def run_explore_agent(
             result_buffer.append(f"探索失败: {error}")
 
         return {
+            "_raw": emit,
             "thinking_start": lambda: emit({"type": "thinking_start"}),
             "thinking_delta": lambda text: emit({"type": "thinking_delta", "text": text}),
             "thinking_end": lambda: emit({"type": "thinking_end"}),
@@ -97,8 +99,9 @@ def run_explore_agent(
         failed = True
         result_buffer.append(f"探索失败: {e}")
 
-    status = "error" if failed or not result_buffer else "success"
-    final_text = result_buffer[-1] if result_buffer else ""
+    stopped = bool(cancelled and cancelled["value"])
+    status = "stopped" if stopped else "error" if failed or not result_buffer else "success"
+    final_text = "探索已取消" if stopped else (result_buffer[-1] if result_buffer else "")
     sub_memory.update_status(sub_session_id, status)
 
     emit({

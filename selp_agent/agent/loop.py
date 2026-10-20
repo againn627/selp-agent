@@ -20,11 +20,13 @@ import json
 import re
 import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
 from ..logging_utils import get_logger
 from ..llm.provider import ModelProvider
 from ..tools.base import ToolRegistry, ToolResult
+from ..tools.agent import runs_in_parallel
 
 
 # 安全上限，防止异常情况下无限循环
@@ -83,6 +85,9 @@ def run_agent_sync(
     callbacks: dict[str, Callable] | None = None,
     cancelled: dict[str, bool] | None = None,
     is_sub_agent: bool = False,
+    llm_factory: Callable[[], ModelProvider] | None = None,
+    register_sub_agent_llm: Callable[[ModelProvider], None] | None = None,
+    unregister_sub_agent_llm: Callable[[ModelProvider], None] | None = None,
 ) -> str:
     """同步执行 ReAct 循环（在当前线程跑，用于 threading.Thread 包装或测试）。
 
@@ -153,7 +158,7 @@ def run_agent_sync(
                                     break
                 turn_final = _execute_turn(
                     llm, tools, memory, session_id, messages, cb, cancelled, logger,
-                    is_sub_agent,
+                    is_sub_agent, llm_factory, register_sub_agent_llm, unregister_sub_agent_llm,
                 )
                 if turn_final is not None:
                     final_text = turn_final
@@ -186,6 +191,9 @@ def _execute_turn(
     cancelled: dict[str, bool],
     logger,
     is_sub_agent: bool = False,
+    llm_factory: Callable[[], ModelProvider] | None = None,
+    register_sub_agent_llm: Callable[[ModelProvider], None] | None = None,
+    unregister_sub_agent_llm: Callable[[ModelProvider], None] | None = None,
 ) -> str | None:
     """执行单轮。返回 None = 继续下一轮，返回 str = 最终文本结束。"""
     thinking_started = False
@@ -397,111 +405,112 @@ def _execute_turn(
                     assistant_message["reasoning_content"] = reasoning_content
                 messages.append(assistant_message)
 
+                # 先记录整批调用，再记录结果，保证历史上下文仍是一组完整的工具调用。
+                prepared: list[dict[str, Any]] = []
                 for tc in tool_calls:
-                    if cancelled["value"]:
-                        return None
-                    function = tc.get("function") or {}
-                    if not isinstance(function, dict):
-                        function = {}
-                    name = str(function.get("name") or "unknown_tool")
-                    raw_arguments = function.get("arguments", "{}")
-                    tool_call_id = str(tc.get("id") or f"invalid_tool_call_{uuid.uuid4().hex}")
-                    argument_error = tool_call_argument_errors.get(tool_call_id, "")
-                    args = json.loads(raw_arguments or "{}")
+                    function = tc["function"]
+                    name = function["name"]
+                    tool_call_id = tc["id"]
+                    args = json.loads(function["arguments"] or "{}")
                     args_json = json.dumps(args, ensure_ascii=False)
-                    logger.info(
-                        "Agent 准备执行工具: name=%s tool_call_id=%s args=%s",
-                        name, tool_call_id, args_json,
-                    )
+                    logger.info("Agent 准备执行工具: name=%s tool_call_id=%s", name, tool_call_id)
                     _emit(cb.get("tool_call"), name, args_json, tool_call_id)
-                    # 持久化 tool_call
                     try:
-                        memory.record_tool_call(
-                            session_id, name, args, tool_call_id=tool_call_id,
-                        )
+                        memory.record_tool_call(session_id, name, args, tool_call_id=tool_call_id)
                     except Exception:
                         logger.exception("持久化 tool_call 失败")
+                    prepared.append({
+                        "name": name, "id": tool_call_id, "args": args,
+                        "error": tool_call_argument_errors.get(tool_call_id, ""),
+                        "parallel": bool(
+                            not is_sub_agent and llm_factory and name == "call_agent"
+                            and runs_in_parallel(str(args.get("agent_type", "")))
+                        ),
+                    })
 
+                def execute_tool(call: dict[str, Any]) -> tuple[str | ToolResult, str | None]:
+                    name, tool_call_id, args = call["name"], call["id"], call["args"]
                     sub_session_id: str | None = None
-                    if argument_error:
-                        result = argument_error
-                    else:
-                        try:
-                            # 构建工具上下文也属于工具调用的一部分，失败时仍返回 tool_result。
-                            tool_context: dict[str, Any] = {
-                                "session_id": session_id,
-                                "cancelled": cancelled,
-                                "plan_store": memory.store.plans,
-                                "is_sub_agent": is_sub_agent,
-                                "change_recorder": getattr(memory, "change_recorder", None),
-                            }
-                            project = getattr(memory, "project_context", None)
-                            if project is not None:
-                                tool_context["project"] = project
-                            if name == "call_agent":
-                                # 子 Agent 需要事件转发和 LLM/tools/memory 引用
-                                raw_cb = cb.get("_raw")
+                    if call["error"]:
+                        return call["error"], None
+                    if cancelled["value"]:
+                        return "任务已取消", None
+                    try:
+                        tool_context: dict[str, Any] = {
+                            "session_id": session_id,
+                            "tool_call_id": tool_call_id,
+                            "on_event": cb.get("_raw"),
+                            "cancelled": cancelled,
+                            "plan_store": memory.store.plans,
+                            "is_sub_agent": is_sub_agent,
+                            "change_recorder": getattr(memory, "change_recorder", None),
+                        }
+                        project = getattr(memory, "project_context", None)
+                        if project is not None:
+                            tool_context["project"] = project
+                        if name == "call_agent":
+                            raw_cb = cb.get("_raw")
 
-                                def on_sub_event(event: dict) -> None:
-                                    nonlocal sub_session_id
-                                    if event.get("type") == "sub_agent_start":
-                                        sub_session_id = event.get("sub_session_id")
-                                    if raw_cb:
-                                        raw_cb(event)
+                            def on_sub_event(event: dict) -> None:
+                                nonlocal sub_session_id
+                                if event.get("type") == "sub_agent_start":
+                                    sub_session_id = event.get("sub_session_id")
+                                event["parent_tool_call_id"] = tool_call_id
+                                if raw_cb:
+                                    raw_cb(event)
 
-                                tool_context["on_event"] = on_sub_event
-                                tool_context["llm"] = llm
-                                tool_context["tools"] = tools
-                                tool_context["memory"] = memory
-                            result = tools.execute(name, context=tool_context, **args)
-                        except Exception as exc:
-                            # 工具失败也必须写入 tool_result，否则下一轮上下文会留下
-                            # assistant.tool_calls 但没有对应响应，API 会直接拒绝请求。
-                            logger.exception(
-                                "工具调用异常，转为 tool_result: name=%s tool_call_id=%s",
-                                name,
-                                tool_call_id,
-                            )
-                            result = f"工具执行失败（{type(exc).__name__}）: {exc}"
+                            tool_context.update({
+                                "on_event": on_sub_event,
+                                "llm_factory": llm_factory,
+                                "register_sub_agent_llm": register_sub_agent_llm,
+                                "unregister_sub_agent_llm": unregister_sub_agent_llm,
+                                "tools": tools,
+                                "memory": memory,
+                            })
+                        return tools.execute(name, context=tool_context, **args), sub_session_id
+                    except Exception as exc:
+                        logger.exception("工具调用异常，转为 tool_result: name=%s tool_call_id=%s", name, tool_call_id)
+                        return f"工具执行失败（{type(exc).__name__}）: {exc}", sub_session_id
+
+                def record_result(call: dict[str, Any], outcome: tuple[str | ToolResult, str | None]) -> None:
+                    result, sub_session_id = outcome
+                    name, tool_call_id = call["name"], call["id"]
                     raw_result = result.text if isinstance(result, ToolResult) else str(result)
                     try:
-                        display_result = memory.format_large_tool_result(
-                            session_id, tool_call_id, raw_result,
-                        )
-                    except Exception as exc:
-                        logger.exception(
-                            "工具结果格式化失败，使用原始结果: name=%s tool_call_id=%s",
-                            name,
-                            tool_call_id,
-                        )
+                        display_result = memory.format_large_tool_result(session_id, tool_call_id, raw_result)
+                    except Exception:
+                        logger.exception("工具结果格式化失败，使用原始结果: name=%s tool_call_id=%s", name, tool_call_id)
                         display_result = raw_result
-                    preview = raw_result[:300]
-                    logger.info(
-                        "Agent 工具执行完成: name=%s tool_call_id=%s preview=%s",
-                        name, tool_call_id, preview,
-                    )
+                    logger.info("Agent 工具执行完成: name=%s tool_call_id=%s", name, tool_call_id)
+                    payload = result.payload() if isinstance(result, ToolResult) else {}
+                    if payload and (raw_cb := cb.get("_raw")):
+                        raw_cb({"type": "tool_payload", "tool_call_id": tool_call_id, "payload": payload})
                     _emit(cb.get("tool_result"), name, raw_result, tool_call_id)
-                    # 持久化 tool_result
                     try:
-                        result_kwargs: dict[str, Any] = {
-                            "tool_call_id": tool_call_id,
-                        }
-                        # 只有主 Agent 的 call_agent 结果需要关联子会话。
-                        # 子 Agent 自身的普通工具结果只写入 sub_messages。
+                        result_kwargs: dict[str, Any] = {"tool_call_id": tool_call_id, "payload": payload}
                         if name == "call_agent" and sub_session_id:
                             result_kwargs["sub_session_id"] = sub_session_id
-                        memory.record_tool_result(
-                            session_id, name, raw_result, **result_kwargs,
-                        )
+                        memory.record_tool_result(session_id, name, raw_result, **result_kwargs)
                     except Exception:
                         logger.exception("持久化 tool_result 失败")
-
                     messages.append({
-                        "role": "tool",
-                        "tool_call_id": tool_call_id,
+                        "role": "tool", "tool_call_id": tool_call_id,
                         "content": result.model_content() if isinstance(result, ToolResult) else display_result,
                     })
 
+                # 相邻的只读探索 Agent 并行；其他工具是顺序屏障。
+                with ThreadPoolExecutor(max_workers=3, thread_name_prefix="explore-agent") as pool:
+                    pending = []
+                    for call in prepared:
+                        if call["parallel"]:
+                            pending.append((call, pool.submit(execute_tool, call)))
+                            continue
+                        for child_call, future in pending:
+                            record_result(child_call, future.result())
+                        pending.clear()
+                        record_result(call, execute_tool(call))
+                    for child_call, future in pending:
+                        record_result(child_call, future.result())
                 if text_started:
                     _emit(cb.get("text_end"))
                 return None  # 继续下一轮
@@ -532,6 +541,7 @@ class AgentRunner:
         user_input: str,
         max_turns: int | None = None,
         callbacks: dict[str, Callable] | None = None,
+        llm_factory: Callable[[], ModelProvider] | None = None,
     ):
         self.llm = llm
         self.tools = tools
@@ -541,9 +551,26 @@ class AgentRunner:
         self.user_input = user_input
         self.max_turns = max_turns
         self.callbacks = callbacks or {}
+        self.llm_factory = llm_factory
         self._thread: threading.Thread | None = None
         self._cancelled = {"value": False}
+        self._child_llms: set[ModelProvider] = set()
+        self._child_lock = threading.Lock()
         self.logger = get_logger("selp_agent.agent.loop")
+
+    def _register_child_llm(self, llm: ModelProvider) -> None:
+        with self._child_lock:
+            self._child_llms.add(llm)
+            cancelled = self._cancelled["value"]
+        if cancelled:
+            try:
+                llm.cancel_current()
+            except Exception:
+                self.logger.exception("取消子 Agent 模型请求失败")
+
+    def _unregister_child_llm(self, llm: ModelProvider) -> None:
+        with self._child_lock:
+            self._child_llms.discard(llm)
 
     def start(self) -> None:
         def _target():
@@ -557,17 +584,23 @@ class AgentRunner:
                 max_turns=self.max_turns,
                 callbacks=self.callbacks,
                 cancelled=self._cancelled,
+                llm_factory=self.llm_factory,
+                register_sub_agent_llm=self._register_child_llm,
+                unregister_sub_agent_llm=self._unregister_child_llm,
             )
 
         self._thread = threading.Thread(target=_target, daemon=True)
         self._thread.start()
 
     def cancel(self, timeout: float = 2.0) -> None:
-        self._cancelled["value"] = True
-        try:
-            self.llm.cancel_current()
-        except Exception:
-            pass
+        with self._child_lock:
+            self._cancelled["value"] = True
+            llms = [self.llm, *self._child_llms]
+        for llm in llms:
+            try:
+                llm.cancel_current()
+            except Exception:
+                self.logger.exception("取消模型请求失败")
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=timeout)
 
@@ -587,10 +620,12 @@ def run_agent_in_thread(
     user_input: str,
     max_turns: int | None = None,
     callbacks: dict[str, Callable] | None = None,
+    llm_factory: Callable[[], ModelProvider] | None = None,
 ) -> AgentRunner:
     """创建并启动 Agent 线程（向后兼容的命名）。"""
     runner = AgentRunner(
         llm, tools, memory, session_id, system_prompt, user_input, max_turns, callbacks,
+        llm_factory,
     )
     runner.start()
     return runner

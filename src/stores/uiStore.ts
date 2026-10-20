@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-export type SettingsTab = 'providers' | 'projects' | 'memory' | 'skills' | 'general' | 'runtime'
+export type SettingsTab = 'providers' | 'projects' | 'archived' | 'memory' | 'skills' | 'general' | 'runtime' | 'credentials'
 export type MemorySection = 'content' | 'activity'
 
 interface ConfirmConfig {

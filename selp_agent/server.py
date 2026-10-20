@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import time
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -32,6 +32,11 @@ from .tools.search import register_search_tools
 from .tools.shell import register_shell_tools, shared_background_processes
 from .tools.skill import register_skill_tools
 from .tools.web import register_web_tools
+from .tools.interaction import register_interaction_tools
+from .extensions import ExtensionRegistry
+from .browser_bridge import BrowserBridge
+from .interactions import InteractionService
+from .credentials import CredentialStore
 
 
 class BackendApp:
@@ -58,6 +63,11 @@ class BackendApp:
             (time.time(),),
         )
         self.run_manager = RunManager(self.store)
+        self.browser = BrowserBridge()
+        self.interactions = InteractionService(self.store)
+        self.credentials = CredentialStore(self.store)
+        self.extensions = ExtensionRegistry()
+        self.extensions.register("browser", "内置浏览器：网页阅读、截图、点击、输入和登录", self.browser.tools(), lambda: self.browser.available)
         self._init_llm()
         if not self.store.sessions.list_sessions(limit=1, archived=None):
             self.store.sessions.create_session("default", "默认会话")
@@ -80,12 +90,16 @@ class BackendApp:
             max_tokens=provider.get("max_tokens", 8192),
         )
 
-    def create_llm(self) -> tuple[ModelProvider, str]:
+    def create_llm_factory(self) -> tuple[Callable[[], ModelProvider], str]:
         selected = get_active_model()
         if not selected:
             raise ValueError("尚未选择模型，请先添加提供商")
         provider, model_id = selected
-        return self._llm_from_config(provider, model_id), f"{provider['id']}:{model_id}"
+        return lambda: self._llm_from_config(provider, model_id), f"{provider['id']}:{model_id}"
+
+    def create_llm(self) -> tuple[ModelProvider, str]:
+        factory, model_id = self.create_llm_factory()
+        return factory(), model_id
 
     def get_project_context(self, project_id: str) -> ProjectContext:
         record = self.store.projects.get(project_id)
@@ -116,6 +130,8 @@ class BackendApp:
         register_search_tools(tools)
         register_shell_tools(tools)
         register_web_tools(tools)
+        register_interaction_tools(tools, self)
+        self.extensions.register_tools(tools)
         register_plan_tools(tools)
         register_agent_tools(tools)
         register_skill_tools(tools, memory)
@@ -133,13 +149,14 @@ class BackendApp:
         project = self.get_project_context(session["project_id"])
         memory = self.memory_for_project(project)
         tools = self.build_tools(memory)
-        llm, model_id = self.create_llm()
+        llm_factory, model_id = self.create_llm_factory()
+        llm = llm_factory()
         memory.on_prompt_tokens = lambda tokens, sid=session_id: self.store.sessions.update_context_tokens(
             sid, tokens, estimated=False
         )
         if memory.automatic_memory:
-            memory.on_compact_saved = lambda sid, until: self.memory_jobs.enqueue_extract(sid, until)
-        return self.run_manager.create(project, session_id, memory, tools, llm, model_id)
+            memory.on_compact_saved = lambda sid, until, summary: self.memory_jobs.enqueue_extract(sid, until, summary_snapshot=summary)
+        return self.run_manager.create(project, session_id, memory, tools, llm, model_id, llm_factory)
 
     def build_system_prompt(self, run: RunContext) -> str:
         return self.build_system_prompt_for_project(run.project, run.memory)
@@ -194,11 +211,22 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="selp-agent", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=["http://localhost:5174", "http://127.0.0.1:5174"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def authenticate_local_api(request, call_next):
+    import hmac
+    from fastapi.responses import JSONResponse
+    token = os.environ.get("SELPA_BROWSER_TOKEN", "")
+    if token and request.url.path.startswith("/api/") and request.url.path != "/api/health" and request.method != "OPTIONS":
+        if not hmac.compare_digest(request.headers.get("authorization", ""), f"Bearer {token}"):
+            return JSONResponse({"detail": "未授权的本地请求"}, status_code=401)
+    return await call_next(request)
 
 
 @app.get("/api/health")
@@ -218,8 +246,9 @@ def status() -> dict[str, Any]:
     }
 
 
-from .api import chat, codebuddy, memories, messages, providers, projects, runtime, sessions, settings, skills  # noqa: E402
+from .api import interaction, chat, codebuddy, memories, messages, providers, projects, runtime, sessions, settings, skills  # noqa: E402
 
+app.include_router(interaction.router)
 app.include_router(sessions.router)
 app.include_router(messages.router)
 app.include_router(chat.router)

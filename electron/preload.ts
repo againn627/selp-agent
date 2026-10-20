@@ -6,6 +6,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   apiPut: (endpoint: string, body: unknown) => ipcRenderer.invoke('api:put', endpoint, body),
   apiDelete: (endpoint: string) => ipcRenderer.invoke('api:delete', endpoint),
   apiPatch: (endpoint: string, body: unknown) => ipcRenderer.invoke('api:patch', endpoint, body),
+  getBackendToken: () => ipcRenderer.invoke('get:backendToken'),
+  browserState: () => ipcRenderer.invoke('browser:state'),
+  browserLayout: (bounds: unknown, tabId?: string) => ipcRenderer.invoke('browser:layout', bounds, tabId),
+  browserCommand: (tool: string, args: unknown, projectId: string, sessionId: string) => ipcRenderer.invoke('browser:command', tool, args, projectId, sessionId),
+  browserControl: (action: string) => ipcRenderer.invoke('browser:control', action),
+  onBrowserState: (callback: (state: unknown) => void) => {
+    const listener = (_event: unknown, state: unknown) => callback(state)
+    ipcRenderer.on('browser:state', listener)
+    return () => ipcRenderer.removeListener('browser:state', listener)
+  },
   getBackendUrl: () => ipcRenderer.invoke('get:backendUrl'),
   openExternal: (url: string) => ipcRenderer.invoke('browser:open-external', url),
   openWorkspaceExternal: (url: string) => ipcRenderer.invoke('workspace:open-external', url),
@@ -33,7 +43,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('dialog:select-attachments', kind, defaultPath)
   ),
   saveClipboardImage: (data: ArrayBuffer, mimeType: string) => ipcRenderer.invoke('dialog:save-clipboard-image', data, mimeType),
-  readAttachmentPreview: (path: string) => ipcRenderer.invoke('dialog:read-attachment-preview', path),
+  readAttachmentPreview: (path: string, fullSize = false) => ipcRenderer.invoke('dialog:read-attachment-preview', path, fullSize),
   openDevTools: () => ipcRenderer.invoke('dev:open-tools'),
   reload: () => ipcRenderer.invoke('dev:reload'),
 })

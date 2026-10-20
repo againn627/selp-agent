@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+from pathlib import Path
+from ..config import USER_DATA_DIR
+from ..llm.vision import IMAGE_EXTENSIONS, MAX_IMAGE_BYTES
 import json
 import queue
 import threading
@@ -10,7 +14,8 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from typing import Literal
 
 from .._backend_ref import get_backend
 from ..agent.loop import AgentRunner, run_agent_in_thread
@@ -21,8 +26,15 @@ from ..change_tracking import ChangeRecorder
 router = APIRouter()
 
 
+class Attachment(BaseModel):
+    type: Literal["image", "file", "directory"]
+    path: str
+    name: str = ""
+
+
 class SendMessageReq(BaseModel):
     text: str
+    attachments: list[Attachment] = Field(default_factory=list, max_length=30)
 
 
 class _EventBridge:
@@ -94,8 +106,23 @@ def _callbacks(bridge: _EventBridge) -> dict[str, Any]:
 @router.post("/api/sessions/{session_id}/messages")
 async def send_message(session_id: str, req: SendMessageReq) -> StreamingResponse:
     backend = get_backend()
+    for item in req.attachments:
+        source = Path(item.path).expanduser().resolve()
+        if not source.exists():
+            raise HTTPException(400, f"附件不存在：{source.name}")
+        item.name = item.name or source.name
+        if source.suffix.lower() in IMAGE_EXTENSIONS and source.is_file():
+            if source.stat().st_size > MAX_IMAGE_BYTES:
+                raise HTTPException(400, "图片不能超过20MB")
+            image = source.read_bytes()
+            directory = USER_DATA_DIR / "attachments"
+            directory.mkdir(parents=True, exist_ok=True)
+            target = directory / f"{hashlib.sha256(image).hexdigest()}{source.suffix.lower()}"
+            if not target.exists():
+                target.write_bytes(image)
+            item.path, item.type = str(target), "image"
     text = req.text.strip()
-    if not text:
+    if not text and not req.attachments:
         raise HTTPException(400, "消息内容不能为空")
     try:
         run = backend.create_run(session_id)
@@ -103,7 +130,8 @@ async def send_message(session_id: str, req: SendMessageReq) -> StreamingRespons
         raise HTTPException(409 if "正在运行" in str(exc) else 400, str(exc)) from exc
 
     try:
-        message_id = run.memory.record_user_message(session_id, text)
+        payload = {"parts": [item.model_dump() for item in req.attachments]}
+        message_id = run.memory.record_user_message(session_id, text, payload)
         # 新一轮请求开始后，旧上下文值只保留在前端暂时展示；完成后由实际 usage 或估算值覆盖。
         run.memory.store.sessions.invalidate_context_tokens(session_id)
     except Exception:
@@ -112,7 +140,7 @@ async def send_message(session_id: str, req: SendMessageReq) -> StreamingRespons
 
     event_queue: queue.Queue = queue.Queue()
     bridge = _EventBridge(event_queue, run.run_id, run.project.project_id, session_id)
-    bridge._put({"type": "user_message", "message_id": message_id, "text": text})
+    bridge._put({"type": "user_message", "message_id": message_id, "text": text, "payload": payload})
 
     def start_agent() -> None:
         runner: AgentRunner | None = None
@@ -127,6 +155,7 @@ async def send_message(session_id: str, req: SendMessageReq) -> StreamingRespons
                 system_prompt += f"\n\n{plan_context}"
             runner = run_agent_in_thread(
                 llm=run.llm,
+                llm_factory=run.llm_factory,
                 tools=run.tools,
                 memory=run.memory,
                 session_id=session_id,
@@ -160,6 +189,7 @@ async def send_message(session_id: str, req: SendMessageReq) -> StreamingRespons
                 bridge._put({"type": "changes_updated"})
             except Exception:
                 backend.logger.exception("文件变更记录失败: run_id=%s", run.run_id)
+            backend.browser.release(session_id)
             backend.run_manager.finish(run.run_id, status, error)
             event_queue.put(None)
 

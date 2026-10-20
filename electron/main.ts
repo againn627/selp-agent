@@ -1,10 +1,17 @@
-import { app, BrowserWindow, ipcMain, dialog, shell, Notification } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, shell, Notification, nativeImage } from 'electron'
 import path from 'path'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs'
 import { execFileSync, spawn, ChildProcess } from 'child_process'
 import { randomUUID } from 'crypto'
 
+import { BrowserService, registerBrowserIPC } from './browser'
+
+let browserService: BrowserService | null = null
 let mainWindow: BrowserWindow | null = null
+const browserTokenPath = path.join(expectedUserDataDir(), 'browser-token')
+mkdirSync(path.dirname(browserTokenPath), { recursive: true })
+const browserToken = existsSync(browserTokenPath) ? readFileSync(browserTokenPath, 'utf8').trim() : randomUUID()
+if (!existsSync(browserTokenPath)) writeFileSync(browserTokenPath, browserToken, 'utf8')
 let backendProcess: ChildProcess | null = null
 let backendStopRequested = false
 const activeNotifications = new Set<Notification>()
@@ -123,6 +130,7 @@ async function startBackend(): Promise<void> {
       env: {
         ...process.env,
         SELPA_USER_DATA_DIR: expectedDir,
+        SELPA_BROWSER_TOKEN: browserToken,
         PYTHONIOENCODING: 'utf-8',
       },
     })
@@ -205,7 +213,6 @@ function createWindow(): void {
     webPreferences: {
       preload: path.resolve(__dirname, 'preload.js'),
       contextIsolation: true, nodeIntegration: false,
-      webviewTag: true,
       webSecurity: !isDev,
     },
   })
@@ -217,23 +224,7 @@ function createWindow(): void {
     if (/^https?:\/\//i.test(url)) mainWindow?.webContents.send('workspace:open-link', url)
     return { action: 'deny' }
   })
-  mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
-    if (!/^https?:\/\//i.test(params.src)) { event.preventDefault(); return }
-    delete webPreferences.preload
-    webPreferences.nodeIntegration = false
-    webPreferences.contextIsolation = true
-    webPreferences.sandbox = true
-    webPreferences.webSecurity = true
-  })
-  mainWindow.webContents.on('did-attach-webview', (_event, guest) => {
-    guest.setWindowOpenHandler(({ url }) => {
-      if (/^https?:\/\//i.test(url)) mainWindow?.webContents.send('workspace:open-link', url)
-      return { action: 'deny' }
-    })
-    guest.on('will-navigate', (event, url) => {
-      if (!/^https?:\/\//i.test(url)) event.preventDefault()
-    })
-  })
+  browserService = new BrowserService(mainWindow, BACKEND_URL, browserToken)
   mainWindow.once('ready-to-show', () => mainWindow?.show())
   if (isDev) {
     mainWindow.loadURL('http://localhost:5174')
@@ -246,8 +237,10 @@ function createWindow(): void {
 // ─── IPC ─────────────────────────────────────
 
 function setupIPC(): void {
+  registerBrowserIPC(() => browserService, () => mainWindow)
+  ipcMain.handle('get:backendToken', () => browserToken)
   const backendRequest = async (endpoint: string, init?: RequestInit) => {
-    const res = await fetch(`${BACKEND_URL}${endpoint}`, init)
+    const res = await fetch(`${BACKEND_URL}${endpoint}`, { ...init, headers: { ...init?.headers, Authorization: `Bearer ${browserToken}` } })
     const body = await res.json().catch(() => null)
     if (!res.ok) throw new Error(body?.detail || `后端请求失败（HTTP ${res.status}）`)
     return body
@@ -357,13 +350,17 @@ function setupIPC(): void {
     writeFileSync(filePath, bytes)
     return filePath
   })
-  ipcMain.handle('dialog:read-attachment-preview', async (_event, filePath: string) => {
+  ipcMain.handle('dialog:read-attachment-preview', async (_event, filePath: string, fullSize = false) => {
     const extension = path.extname(filePath).toLocaleLowerCase()
     const mime = extension === '.jpg' || extension === '.jpeg' ? 'image/jpeg'
       : extension === '.webp' ? 'image/webp' : extension === '.gif' ? 'image/gif' : 'image/png'
     if (!['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(extension)) return null
-    if (!existsSync(filePath) || statSync(filePath).size > 8 * 1024 * 1024) return null
-    return `data:${mime};base64,${readFileSync(filePath).toString('base64')}`
+    if (!existsSync(filePath) || statSync(filePath).size > 20 * 1024 * 1024) return null
+    if (fullSize) return `data:${mime};base64,${readFileSync(filePath).toString('base64')}`
+    const image = nativeImage.createFromPath(filePath)
+    if (image.isEmpty()) return null
+    const size = image.getSize()
+    return image.resize({ width: Math.min(size.width, 320) }).toDataURL()
   })
   ipcMain.handle(
     'dialog:select-attachments',

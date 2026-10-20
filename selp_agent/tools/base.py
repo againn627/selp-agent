@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import inspect
+from jsonschema import Draft202012Validator
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from ..logging_utils import get_logger
@@ -13,15 +14,16 @@ from ..logging_utils import get_logger
 @dataclass
 class ToolResult:
     text: str
-    image_url: str | None = None
+    parts: list[dict] = field(default_factory=list)
+    status: str = "ok"
+    data: dict = field(default_factory=dict)
 
     def model_content(self) -> str | list[dict]:
-        if not self.image_url:
-            return self.text
-        return [
-            {"type": "text", "text": self.text},
-            {"type": "image_url", "image_url": {"url": self.image_url}},
-        ]
+        from ..llm.vision import render_content
+        return render_content(self.text, self.parts)
+
+    def payload(self) -> dict:
+        return {"parts": self.parts, "status": self.status, "data": self.data}
 
 
 class ToolDef:
@@ -71,16 +73,18 @@ class ToolRegistry:
                 new_registry._tools[name] = tool
         return new_registry
 
-    def execute(self, name: str, context: dict[str, Any] | None = None, **kwargs: Any) -> str | ToolResult:
+    def execute(self, name: str, /, context: dict[str, Any] | None = None, **kwargs: Any) -> str | ToolResult:
+        """工具名仅按位置传入，避免与工具自身的 name 参数冲突。"""
         tool = self._tools.get(name)
         if not tool:
             self.logger.warning("调用未知工具: %s", name)
             return f"未知工具: {name}"
         try:
-            self.logger.info("执行工具: %s args=%s", name, json.dumps(kwargs, ensure_ascii=False))
+            Draft202012Validator(tool.parameters).validate(kwargs)
+            self.logger.info("执行工具: %s", name)
             if context is not None and "context" in inspect.signature(tool.handler).parameters:
                 return tool.handler(context=context, **kwargs)
             return tool.handler(**kwargs)
         except Exception as e:
-            self.logger.exception("工具执行异常: %s", name)
+            self.logger.error("工具执行异常: %s type=%s", name, type(e).__name__)
             return f"工具执行错误: {e}"

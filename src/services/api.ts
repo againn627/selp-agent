@@ -1,10 +1,14 @@
 import type { Session, ProviderConfig, ProviderModel, ActiveModel, ProjectConfig, AppConfig, Skill, AppStatus, Message, MemoryOverview, MemoryScope, MemoryJobRecord, MemoryJobStep, EventMemory, EventMemorySummary, RuntimeComponentId, RuntimeStatus, CodeBuddyStatus, CodeBuddyCatalogModel, CodeBuddyUsage } from '@/types'
 
+let backendToken = ''
+export const backendHeaders = (): Record<string,string> => backendToken ? { Authorization: `Bearer ${backendToken}` } : {}
+
 let backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://127.0.0.1:6790'
 
 export async function initBackendUrl(): Promise<void> {
   if (window.electronAPI) {
     backendUrl = await window.electronAPI.getBackendUrl()
+    backendToken = await window.electronAPI.getBackendToken()
   }
 }
 export function getBackendUrl(): string { return backendUrl }
@@ -22,9 +26,9 @@ async function req<T>(method: string, endpoint: string, body?: unknown): Promise
       if (fn) return fn(endpoint, body)
     }
   }
-  const opts: RequestInit = { method, headers: {} }
+  const opts: RequestInit = { method, headers: backendHeaders() }
   if (body !== undefined) {
-    opts.headers = { 'Content-Type': 'application/json' }
+    opts.headers = { ...backendHeaders(), 'Content-Type': 'application/json' }
     opts.body = JSON.stringify(body)
   }
   const res = await fetch(`${backendUrl}${endpoint}`, opts)
@@ -132,7 +136,7 @@ export function cancelMessage(sessionId: string): Promise<{ status: string }> {
 }
 export async function rewindMessage(sessionId: string, messageId: number): Promise<{ status: string; text: string }> {
   const response = await fetch(`${backendUrl}/api/sessions/${sessionId}/messages/${messageId}/rewind`, {
-    method: 'POST',
+    method: 'POST', headers: backendHeaders(),
   })
   if (!response.ok) {
     const body = await response.json().catch(() => null)
@@ -260,3 +264,10 @@ export function getRuntimeStatus(): Promise<RuntimeStatus> {
 export function installRuntime(component: RuntimeComponentId, force: boolean): Promise<RuntimeStatus & { accepted: boolean }> {
   return post('/api/runtime/install', { component, force })
 }
+
+export const listInteractions = (sessionId: string) => get<{requests: import('@/types').InteractionRequest[]}>(`/api/sessions/${sessionId}/interactions`)
+export const respondInteraction = (sessionId: string, id: string, status: string, values: Record<string, unknown>) => post(`/api/sessions/${sessionId}/interactions/${id}`, {status, values})
+export const listCredentials = () => get<{credentials: import('@/types').Credential[]}>('/api/credentials')
+export const getCredential = (id: string) => get<import('@/types').Credential>(`/api/credentials/${id}`)
+export const saveCredential = (value: Omit<import('@/types').Credential, 'id'> & {credential_id?: string}) => post('/api/credentials', value)
+export const deleteCredential = (id: string) => del(`/api/credentials/${id}`)

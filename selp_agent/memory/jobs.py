@@ -55,7 +55,17 @@ class MemoryJobs:
             return not self._thread.is_alive()
         return True
 
-    def enqueue_extract(self, session_id: str, until_message_id: int, kind: str = "extract") -> str | None:
+    @staticmethod
+    def _save_summary_snapshot(conn, job_id: str, summary: dict[str, Any] | None) -> None:
+        if summary and summary.get("summary_text"):
+            conn.execute(
+                """INSERT OR IGNORE INTO memory_job_summaries(job_id, summary_text, source_until_message_id)
+                   VALUES (?, ?, ?)""",
+                (job_id, summary["summary_text"], summary["source_until_message_id"]),
+            )
+
+    def enqueue_extract(self, session_id: str, until_message_id: int, kind: str = "extract",
+                        summary_snapshot: dict[str, Any] | None = None) -> str | None:
         if not self.backend.memory_enabled:
             return None
         session = self.backend.store.sessions.get_session(session_id)
@@ -63,6 +73,8 @@ class MemoryJobs:
             return None
         now = time.time()
         with self.backend.store.transaction() as conn:
+            if summary_snapshot is None and kind == "idle":
+                summary_snapshot = self.backend.store.summaries.get_latest_summary(session_id)
             row = conn.execute(
                 "SELECT last_extracted_message_id FROM memory_extraction_state WHERE session_id = ?",
                 (session_id,),
@@ -84,6 +96,7 @@ class MemoryJobs:
             if queued:
                 conn.execute("UPDATE memory_jobs SET until_message_id = MAX(until_message_id, ?), updated_at = ? WHERE id = ?",
                              (until_message_id, now, queued["id"]))
+                self._save_summary_snapshot(conn, queued["id"], summary_snapshot)
                 return str(queued["id"])
             job_id = uuid.uuid4().hex
             conn.execute(
@@ -91,6 +104,7 @@ class MemoryJobs:
                    VALUES (?, 'extract', ?, ?, ?, ?, 'queued', 0, ?, ?)""",
                 (job_id, session_id, session["project_id"], until_message_id, kind, now, now),
             )
+            self._save_summary_snapshot(conn, job_id, summary_snapshot)
             return job_id
 
     def enqueue_remember(self, session_id: str, task: str, until_message_id: int) -> str:
@@ -99,11 +113,13 @@ class MemoryJobs:
             raise ValueError("会话不存在")
         job_id = uuid.uuid4().hex
         now = time.time()
-        self.backend.store.execute(
-            """INSERT INTO memory_jobs (id, kind, session_id, project_id, until_message_id, task, status, notify_user, created_at, updated_at)
-               VALUES (?, 'remember', ?, ?, ?, ?, 'queued', 1, ?, ?)""",
-            (job_id, session_id, session["project_id"], until_message_id, task, now, now),
-        )
+        with self.backend.store.transaction() as conn:
+            conn.execute(
+                """INSERT INTO memory_jobs (id, kind, session_id, project_id, until_message_id, task, status, notify_user, created_at, updated_at)
+                   VALUES (?, 'remember', ?, ?, ?, ?, 'queued', 1, ?, ?)""",
+                (job_id, session_id, session["project_id"], until_message_id, task, now, now),
+            )
+            self._save_summary_snapshot(conn, job_id, self.backend.store.summaries.get_latest_summary(session_id))
         return job_id
 
     def notifications(self, session_id: str, after: float) -> dict[str, Any]:
@@ -316,12 +332,16 @@ class MemoryJobs:
             return True
         project_id = session["project_id"]
         end = int(job["until_message_id"])
+        snapshot = self.backend.store.fetchone(
+            "SELECT summary_text, source_until_message_id FROM memory_job_summaries WHERE job_id = ?", (job["id"],),
+        )
+        summary_snapshot = dict(snapshot) if snapshot else None
         if kind == "extract":
             row = self.backend.store.fetchone("SELECT last_extracted_message_id FROM memory_extraction_state WHERE session_id = ?", (session_id,))
             previous = int(row["last_extracted_message_id"]) if row else 0
             if previous < end:
                 source = {"session_id": session_id, "start_message_id": previous + 1, "until_message_id": end}
-                self.agent.run("extract", "提取本次新增会话中的长期有用信息；先搜索已有记忆，合并同一事件。没有值得记录的内容就不要写入。", project_id, source, job_id=job["id"])
+                self.agent.run("extract", "提取本次新增会话中的长期有用信息；先搜索已有记忆，合并同一事件。没有值得记录的内容就不要写入。", project_id, source, job_id=job["id"], summary_snapshot=summary_snapshot)
                 self.backend.store.execute(
                     """INSERT INTO memory_extraction_state(session_id, last_extracted_message_id) VALUES (?, ?)
                        ON CONFLICT(session_id) DO UPDATE SET last_extracted_message_id = MAX(last_extracted_message_id, excluded.last_extracted_message_id)""",
@@ -329,7 +349,7 @@ class MemoryJobs:
                 )
         else:
             source = {"session_id": session_id, "start_message_id": 1, "until_message_id": end}
-            self.agent.run("remember", f"主 Agent 主动请求记住或整理：{job['task']}。核对会话上下文和现有记忆后处理。", project_id, source, job_id=job["id"])
+            self.agent.run("remember", f"主 Agent 主动请求记住或整理：{job['task']}。核对会话上下文和现有记忆后处理。", project_id, source, job_id=job["id"], summary_snapshot=summary_snapshot)
         return True
 
     def _loop(self) -> None:

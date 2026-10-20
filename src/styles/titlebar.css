@@ -151,7 +151,7 @@
 .titlebar__btn:hover { background: var(--bg-hover); color: var(--text); }
 .titlebar__btn--close:hover { background: var(--red); color: #fff; }
 
-.titlebar__settings-btn {
+.titlebar__preview-btn {
   width: 28px; height: 28px;
   display: flex;
   align-items: center;
@@ -160,5 +160,4 @@
   color: var(--text-sub);
   transition: background var(--transition);
 }
-.titlebar__settings-btn:hover { background: var(--bg-hover); color: var(--text); }
-.titlebar__settings-btn--active { background: var(--bg-active); color: var(--blue); }
+.titlebar__preview-btn:hover { background: var(--bg-hover); color: var(--text); }

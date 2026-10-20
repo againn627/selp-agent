@@ -3,11 +3,10 @@ export type AttachmentKind = 'file' | 'directory' | 'image'
 export interface PathAttachment {
   path: string
   kind: AttachmentKind
+  name?: string
   preview?: string
 }
 
-const ATTACHMENT_MARKER = '\n\n附件：\n'
-const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
 
 export function normalizePath(value: string): string {
   return value.replace(/\\/g, '/').replace(/\/+$/, '').toLocaleLowerCase()
@@ -29,34 +28,6 @@ export function isPastedImagePath(value: string): boolean {
   return /^pasted-\d+-[a-z0-9]+\.[^.]+$/i.test(filename)
 }
 
-export function messageWithAttachments(text: string, attachments: PathAttachment[]): string {
-  if (attachments.length === 0) return text
-  const paths = attachments.map(({ path, kind }) => `- ${kind === 'file' ? '文件' : kind === 'image' ? '图片' : '目录'}：${path}`)
-  return [text || '请查看附件。', '', '附件：', ...paths].join('\n')
-}
-
-export function parseMessageAttachments(content: string): {
-  text: string
-  attachments: PathAttachment[]
-} {
-  const markerIndex = content.lastIndexOf(ATTACHMENT_MARKER)
-  if (markerIndex < 0) return { text: content, attachments: [] }
-
-  const lines = content.slice(markerIndex + ATTACHMENT_MARKER.length).split('\n')
-  const attachments: PathAttachment[] = []
-  for (const line of lines) {
-    const match = line.match(/^- (文件|图片|目录)：(.+)$/)
-    if (!match) return { text: content, attachments: [] }
-    const path = match[2]
-    const extension = path.slice(path.lastIndexOf('.')).toLocaleLowerCase()
-    const kind = match[1] === '目录'
-      ? 'directory'
-      : match[1] === '图片' || IMAGE_EXTENSIONS.has(extension)
-        ? 'image'
-        : 'file'
-    attachments.push({ kind, path })
-  }
-  return attachments.length > 0
-    ? { text: content.slice(0, markerIndex), attachments }
-    : { text: content, attachments: [] }
+export function parseMessageAttachments(content: string, payload?: import('@/types').ContentPayload): { text: string; attachments: PathAttachment[] } {
+  return { text: content, attachments: (payload?.parts || []).map(part => ({kind: part.type, path: part.path, name: part.name})) }
 }

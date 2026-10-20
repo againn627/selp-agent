@@ -13,6 +13,8 @@ dist-backend/
 .coverage
 coverage/
 htmlcov/
+/tests/
+/scripts/
 
 # Node / Electron build output
 node_modules/

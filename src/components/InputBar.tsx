@@ -1,12 +1,11 @@
 import { useRef, useCallback, useEffect, useState } from 'react'
-import { FileText, FolderOpen, Image as ImageIcon, Plus, X } from 'lucide-react'
+import { ChevronDown, FileText, Folder, FolderOpen, Image as ImageIcon, Plus, X } from 'lucide-react'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useAppStore } from '@/stores/appStore'
 import { useUIStore } from '@/stores/uiStore'
 import { useNewSessionDraftStore } from '@/stores/newSessionDraftStore'
 import {
-  messageWithAttachments,
   displayAttachmentName,
   isPastedImagePath,
   normalizePath,
@@ -14,6 +13,7 @@ import {
   type AttachmentKind,
   type PathAttachment,
 } from '@/utils/messageAttachments'
+import ImagePreview from './ImagePreview'
 
 export default function InputBar() {
   const { loading, statusText, contextTokens, contextLimit, contextEstimated, refreshContextTokens, editingMessage, sendMessage, stopMessage, rewindMessage, cancelEditing } = useChatStore()
@@ -26,9 +26,11 @@ export default function InputBar() {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const [attachments, setAttachments] = useState<PathAttachment[]>([])
+  const [selectedImage, setSelectedImage] = useState<{ path: string; name: string; preview?: string } | null>(null)
   const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false)
   const [rewinding, setRewinding] = useState(false)
   const [creating, setCreating] = useState(false)
+  const [pendingAttachments, setPendingAttachments] = useState(0)
   const creatingRef = useRef(false)
   const visibleProjects = projects.filter((project) => project.enabled)
   const activeProvider = providers.find((provider) => provider.id === activeModel?.provider_id)
@@ -59,6 +61,7 @@ export default function InputBar() {
     const draft = useNewSessionDraftStore.getState()
     if (textareaRef.current) textareaRef.current.value = draft.active ? draft.text : ''
     setAttachments(draft.active ? draft.attachments : [])
+    setSelectedImage(null)
     setAttachmentMenuOpen(false)
     cancelEditing()
     autoResize()
@@ -84,7 +87,7 @@ export default function InputBar() {
 
   useEffect(() => {
     if (!editingMessage || editingMessage.sessionId !== currentSessionId) return
-    const parsed = parseMessageAttachments(editingMessage.content)
+    const parsed = parseMessageAttachments(editingMessage.content, editingMessage.payload)
     setAttachments(parsed.attachments)
     if (textareaRef.current) {
       textareaRef.current.value = parsed.text
@@ -109,10 +112,11 @@ export default function InputBar() {
 
   const handleSend = async () => {
     const text = textareaRef.current?.value.trim() || ''
-    if ((!text && attachments.length === 0) || loading || rewinding || creatingRef.current || !activeModel) return
+    if ((!text && attachments.length === 0) || loading || rewinding || pendingAttachments > 0 || creatingRef.current || !activeModel) return
     if (draftActive && !draftProjectId) return
     if (!draftActive && !currentSessionId) return
-    const message = messageWithAttachments(text, attachments)
+    const message = text
+    const parts = attachments.map(({kind, path, name}) => ({type: kind, path, name}))
     if (editingMessage) {
       setRewinding(true)
       try {
@@ -141,7 +145,7 @@ export default function InputBar() {
     if (textareaRef.current) textareaRef.current.value = ''
     updateAttachments(() => [])
     autoResize()
-    void sendMessage(sessionId, message)
+    void sendMessage(sessionId, message, parts)
   }
 
   const handleSelectAttachments = async (kind: AttachmentKind) => {
@@ -152,11 +156,12 @@ export default function InputBar() {
     const selected = await window.electronAPI.selectAttachments(kind, currentProject.path || undefined)
     if (selected.length === 0 || !composerIsCurrent()) return
 
+    setPendingAttachments(count => count + 1)
     const selectedAttachments = await Promise.all(selected.map(async (path) => ({
       path,
       kind,
       preview: kind === 'image' ? await window.electronAPI!.readAttachmentPreview(path) || undefined : undefined,
-    })))
+    }))).finally(() => setPendingAttachments(count => count - 1))
     if (!composerIsCurrent()) return
     updateAttachments((current) => {
       const known = new Set(current.map((item) => normalizePath(item.path)))
@@ -170,22 +175,20 @@ export default function InputBar() {
   }
 
   const handlePaste = async (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const imageItem = Array.from(event.clipboardData.items)
-      .find((item) => item.kind === 'file' && item.type.startsWith('image/'))
-    if (!imageItem) return
+    const files = Array.from(event.clipboardData.items).filter(item => item.kind === 'file' && item.type.startsWith('image/')).map(item => item.getAsFile()).filter((file): file is File => !!file)
+    if (!files.length || !window.electronAPI) return
     event.preventDefault()
-    const file = imageItem.getAsFile()
-    if (!file || !window.electronAPI) return
+    setPendingAttachments(count => count + 1)
     try {
-      const path = await window.electronAPI.saveClipboardImage(await file.arrayBuffer(), file.type || 'image/png')
-      const preview = await window.electronAPI.readAttachmentPreview(path)
-      if (!composerIsCurrent()) return
-      updateAttachments((current) => current.some((item) => normalizePath(item.path) === normalizePath(path))
-        ? current
-        : [...current, { path, kind: 'image', preview: preview || undefined }])
+      const images = await Promise.all(files.map(async file => {
+        const path = await window.electronAPI!.saveClipboardImage(await file.arrayBuffer(), file.type)
+        const preview = await window.electronAPI!.readAttachmentPreview(path)
+        return { path, name: displayAttachmentName(path), kind: 'image' as const, preview: preview || undefined }
+      }))
+      if (composerIsCurrent()) updateAttachments(current => [...current, ...images])
     } catch (error) {
       showNotice(error instanceof Error ? error.message : '无法读取剪贴板图片', 'error')
-    }
+    } finally { setPendingAttachments(count => count - 1) }
   }
 
   const handleStop = () => {
@@ -200,7 +203,7 @@ export default function InputBar() {
   }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault()
       void handleSend()
     }
@@ -212,7 +215,7 @@ export default function InputBar() {
     closeModelSelector()
   }
 
-  const disabled = !activeModel || loading || rewinding || creating || (draftActive ? !draftProjectId : !currentSessionId)
+  const disabled = !activeModel || loading || rewinding || creating || pendingAttachments > 0 || (draftActive ? !draftProjectId : !currentSessionId)
   const compacting = statusText === '上下文压缩中'
   const modelLabel = activeEntry?.name || activeModel?.model_id || status?.model_name || '无模型'
   const contextLabel = contextTokens === null
@@ -225,16 +228,23 @@ export default function InputBar() {
     <div className="input-bar">
       {draftActive && (
         <div className="input-bar__project-row">
-          <select className="input-bar__project" aria-label="新会话项目" value={draftProjectId} onChange={(event) => {
-            useNewSessionDraftStore.getState().setProject(event.target.value)
-            useAppStore.getState().selectProject(event.target.value)
-          }}>
-            {visibleProjects.length === 0 && <option value="">暂无可用项目</option>}
-            {visibleProjects.map((project) => <option key={project.hash_id} value={project.hash_id}>{project.name}</option>)}
-          </select>
-          <button className="input-bar__add-project" onClick={() => openProjectDialog()} title="新增项目">
-            <Plus size={14} strokeWidth={1.8} aria-hidden="true" />新增项目
-          </button>
+          <div className="input-bar__project-control">
+            <div className="input-bar__project-select">
+              <Folder className="input-bar__project-icon" size={14} strokeWidth={1.7} aria-hidden="true" />
+              <select className="input-bar__project" aria-label="新会话项目" title={visibleProjects.find((project) => project.hash_id === draftProjectId)?.name} disabled={visibleProjects.length === 0} value={draftProjectId} onChange={(event) => {
+                useNewSessionDraftStore.getState().setProject(event.target.value)
+                useAppStore.getState().selectProject(event.target.value)
+              }}>
+                {visibleProjects.length === 0 && <option value="">暂无可用项目</option>}
+                {visibleProjects.map((project) => <option key={project.hash_id} value={project.hash_id}>{project.name}</option>)}
+              </select>
+              <ChevronDown className="input-bar__project-chevron" size={12} strokeWidth={1.7} aria-hidden="true" />
+            </div>
+            <span className="input-bar__project-divider" aria-hidden="true" />
+            <button type="button" className="input-bar__add-project" onClick={() => openProjectDialog()} title="新建项目" aria-label="新建项目">
+              <Plus size={15} strokeWidth={1.8} aria-hidden="true" />
+            </button>
+          </div>
         </div>
       )}
       <div className="input-bar__container">
@@ -248,17 +258,26 @@ export default function InputBar() {
         )}
         {attachments.length > 0 && (
           <div className="input-bar__attachments">
-            {attachments.map((attachment, index) => (
-              <div className="input-attachment" key={normalizePath(attachment.path)} title={attachment.path}>
-                {attachment.kind === 'image'
-                  ? (attachment.preview ? <img className="input-attachment__preview" src={attachment.preview} alt="" /> : <ImageIcon size={13} />)
-                  : attachment.kind === 'file' ? <FileText size={13} /> : <FolderOpen size={13} />}
-                <span>{displayAttachmentName(
-                  attachment.path,
-                  attachment.kind === 'image'
-                    ? attachments.slice(0, index + 1).filter((item) => isPastedImagePath(item.path)).length
-                    : 1,
-                )}</span>
+            {attachments.map((attachment, index) => {
+              const name = displayAttachmentName(
+                attachment.path,
+                attachment.kind === 'image'
+                  ? attachments.slice(0, index + 1).filter((item) => isPastedImagePath(item.path)).length
+                  : 1,
+              )
+              return <div className="input-attachment" key={normalizePath(attachment.path)} title={attachment.path}>
+                {attachment.kind === 'image' ? <button
+                  type="button"
+                  className="input-attachment__open"
+                  title={`查看 ${name}`}
+                  onClick={() => setSelectedImage({ path: attachment.path, name, preview: attachment.preview })}
+                >
+                  {attachment.preview ? <img className="input-attachment__preview" src={attachment.preview} alt="" /> : <ImageIcon size={13} />}
+                  <span>{name}</span>
+                </button> : <>
+                  {attachment.kind === 'file' ? <FileText size={13} /> : <FolderOpen size={13} />}
+                  <span>{name}</span>
+                </>}
                 <button
                   onClick={() => updateAttachments((current) => current.filter((item) => item !== attachment))}
                   title="移除"
@@ -267,9 +286,10 @@ export default function InputBar() {
                   <X size={12} />
                 </button>
               </div>
-            ))}
+            })}
           </div>
         )}
+        {selectedImage && <ImagePreview path={selectedImage.path} name={selectedImage.name} preview={selectedImage.preview} onClose={() => setSelectedImage(null)} />}
         <textarea
           ref={textareaRef}
           className="input-bar__textarea"

@@ -33,7 +33,9 @@
 .memory-activity__step-index { display: grid; flex: none; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--bg-surface1); color: var(--text-dim); font-size: 10px; }
 .memory-activity__step-title { flex: 1; min-width: 0; overflow: hidden; color: var(--text-sub); font-size: var(--font-xs); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .memory-activity__step time { flex: none; color: var(--text-dim); font-size: 10px; }
-.memory-activity__step pre { overflow-x: auto; max-height: 540px; margin: 0; padding: 11px 13px; border-top: 1px solid var(--border); color: var(--text); font-family: var(--font-mono, monospace); font-size: var(--font-xs); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.memory-activity__step > pre, .memory-activity__tool-part pre { overflow-x: auto; max-height: 540px; margin: 0; padding: 11px 13px; border-top: 1px solid var(--border); color: var(--text); font-family: var(--font-mono, monospace); font-size: var(--font-xs); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.memory-activity__step-output { max-height: 540px; overflow: auto; padding: 13px 16px; border-top: 1px solid var(--border); color: #000; font-family: var(--font-sans); font-size: var(--font-xs); line-height: 1.7; user-select: text; }
+.memory-activity__step-output .markdown-body code { color: #000; font-size: 1em; }
 .memory-activity__tool-details { border-top: 1px solid var(--border); }
 .memory-activity__tool-part + .memory-activity__tool-part, .memory-activity__tool-pending { border-top: 1px solid var(--border); }
 .memory-activity__tool-part > span { display: block; padding: 9px 13px 0; color: var(--text-dim); font-size: var(--font-xs); font-weight: 600; }

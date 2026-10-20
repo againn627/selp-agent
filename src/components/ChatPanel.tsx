@@ -5,8 +5,9 @@ import { useSessionStore } from '@/stores/sessionStore'
 import { useUIStore } from '@/stores/uiStore'
 import { useNewSessionDraftStore } from '@/stores/newSessionDraftStore'
 import type { ChatBubble as ChatBubbleType } from '@/types'
-import ChatBubble, { ToolActionLabel } from './ChatBubble'
+import ChatBubble, { ToolActionLabel, extensionOperation } from './ChatBubble'
 import ChangeReview from './ChangeReview'
+import InteractionForms from './InteractionForms'
 import InputBar from './InputBar'
 import * as api from '@/services/api'
 
@@ -76,7 +77,8 @@ const TOOL_SUMMARIES: Record<string, string> = {
 function completedAction(item: ChatBubbleType): string {
   if (item.role === 'thinking') return '完成了分析'
   if (item.role === 'sub_agent') return '探索了项目'
-  return TOOL_SUMMARIES[item.tool_name || ''] || `使用了 ${item.tool_name || '工具'}`
+  const name=extensionOperation(item).name
+  return TOOL_SUMMARIES[name] || `使用了 ${name || '工具'}`
 }
 
 function formatElapsed(seconds: number): string {
@@ -136,13 +138,20 @@ function ProcessGroup({ items, active, startedAt, completedAt }: {
     return () => window.clearInterval(timer)
   }, [active, startedAt])
 
-  const steps = items.filter((item) => item.role !== 'assistant').length
+  const agentCallIds = new Set(items
+    .filter((item) => item.role === 'sub_agent' && item.tool_call_id)
+    .map((item) => item.tool_call_id))
+  const visibleItems = items.filter((item) => !(
+    item.role === 'tool' && item.tool_name === 'call_agent' &&
+    item.tool_call_id && agentCallIds.has(item.tool_call_id)
+  ))
+  const steps = visibleItems.filter((item) => item.role !== 'assistant').length
   const elapsed = startedAt && (active || completedAt)
     ? formatElapsed((active ? now : completedAt!) - startedAt)
     : null
   const segments: Array<{ id: number; message?: ChatBubbleType; steps?: ChatBubbleType[] }> = []
   let pending: ChatBubbleType[] = []
-  for (const item of items) {
+  for (const item of visibleItems) {
     if (item.role === 'assistant') {
       if (pending.length) {
         segments.push({ id: pending[0].id, steps: pending })
@@ -482,6 +491,7 @@ export default function ChatPanel() {
         </div>
       )}
       {memoryNotice && <button className="chat-memory-notice" onClick={() => openMemoryActivity(memoryNotice.jobId)} title="查看记忆 Agent 执行记录">{memoryNotice.text} · 查看过程</button>}
+      <InteractionForms />
       <InputBar />
     </div>
   )

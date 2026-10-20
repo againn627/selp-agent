@@ -45,7 +45,9 @@ def _enrich_sub_agent(messages: list[dict], sub_memory: SubMemory) -> None:
         sub_session_id = item.get("sub_session_id")
         if not sub_session_id or item.get("tool_name") != "call_agent":
             continue
-        item["sub_agent_status"] = sub_memory.get_session_status(sub_session_id)
+        info = sub_memory.get_session_info(sub_session_id)
+        item["sub_agent_status"] = info["status"]
+        item["sub_agent_type"] = info["agent_type"]
         children: list[dict] = []
         pending: dict[str, dict] = {}
         for message in sub_memory.get_messages_since(sub_session_id):
@@ -57,6 +59,7 @@ def _enrich_sub_agent(messages: list[dict], sub_memory: SubMemory) -> None:
                     "kind": "thinking",
                     "content": message.get("content", ""),
                     "created_at": message.get("created_at"),
+                    "payload": message.get("payload", {}),
                 })
             elif kind == "assistant":
                 children.append({
@@ -65,6 +68,7 @@ def _enrich_sub_agent(messages: list[dict], sub_memory: SubMemory) -> None:
                     "kind": "assistant",
                     "content": message.get("content", ""),
                     "created_at": message.get("created_at"),
+                    "payload": message.get("payload", {}),
                 })
             elif kind == "tool_call":
                 child = {
@@ -76,6 +80,7 @@ def _enrich_sub_agent(messages: list[dict], sub_memory: SubMemory) -> None:
                     "tool_args": json.dumps(message.get("tool_args") or {}, ensure_ascii=False),
                     "tool_call_id": message.get("tool_call_id", ""),
                     "created_at": message.get("created_at"),
+                    "payload": message.get("payload", {}),
                 }
                 pending[child["tool_call_id"] or child["tool_name"]] = child
                 children.append(child)
@@ -83,6 +88,7 @@ def _enrich_sub_agent(messages: list[dict], sub_memory: SubMemory) -> None:
                 key = message.get("tool_call_id", "") or message.get("tool_name", "")
                 if key in pending:
                     pending[key]["tool_result"] = message.get("content", "")
+                    pending[key]["payload"] = message.get("payload", {})
                 else:
                     children.append({
                         "id": message.get("id"),
@@ -92,6 +98,7 @@ def _enrich_sub_agent(messages: list[dict], sub_memory: SubMemory) -> None:
                         "tool_name": message.get("tool_name", ""),
                         "tool_call_id": message.get("tool_call_id", ""),
                         "created_at": message.get("created_at"),
+                    "payload": message.get("payload", {}),
                     })
         item["sub_agent_messages"] = children
 
