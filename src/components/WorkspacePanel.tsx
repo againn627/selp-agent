@@ -29,7 +29,7 @@ function WebPreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
     const layout=()=>{
       cancelAnimationFrame(frame)
       frame=requestAnimationFrame(()=>{
-        const overlay=document.querySelector('.image-preview__overlay')
+        const overlay=document.querySelector('.image-preview__overlay, .app-modal-overlay')
         const blocked=ui.settingsOpen||ui.projectDialogOpen||ui.providerDialogOpen||!!ui.confirmDialog||!!overlay
         if(!active||blocked){void window.electronAPI?.browserLayout(null);return}
         const r=target.getBoundingClientRect()

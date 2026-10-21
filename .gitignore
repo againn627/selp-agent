@@ -26,6 +26,7 @@ release/
 
 # Local application data. Real user data belongs in ~/.selp-agent.
 .selp-agent-data/
+.dsh-acl-recovery/
 
 # Editors and operating-system files
 .env
