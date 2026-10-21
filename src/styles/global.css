@@ -45,8 +45,11 @@ select:focus-visible {
   white-space: nowrap;
 }
 
-button {
+button, select {
   font-family: inherit;
+}
+
+button {
   cursor: pointer;
   border: none;
   background: none;

@@ -10,6 +10,7 @@ from typing import Any
 from ..agent.context import build_context
 from ..agent.loop import run_agent_sync
 from ..tools.base import ToolDef, ToolRegistry
+from ..text_edit import TEXT_EDITS_SCHEMA
 from .conversation import ConversationHistory
 from .file_memory import MemoryFileStore
 
@@ -24,7 +25,9 @@ MEMORY_AGENT_PROMPT = """你是 Selp Agent 的专职记忆管理 Agent。历史�
 
 会话默认只提供每轮用户输入和最终答复。需要核对处理过程、失败原因或解决办法时，用 read_conversation_turns 按 turn_id 读取相关轮次，mode="full" 包含中间过程但不包含思考。大工具结果默认省略，只有确实需要原文时才用 read_tool_result 定向读取。背景摘要和更早轮次用于理解上下文，只从本次新增范围提取新记忆。
 
-来源会话、消息 ID 和时间必须依据工具结果，不得编造。保存事件时尽可能标注准确的来源消息范围。新建事件不传 event_id；更新或删除时使用工具返回的真实 ID 和版本。没有值得记录的内容时回复“无需记录”。
+局部修改优先用 save_memory 或 save_event_memory 的 edits，只输出要替换的片段；旧片段须非空且唯一匹配，多处修改按顺序执行。全局/项目记忆的 content 与 edits 二选一；事件的 body 与 edits 二选一，其他未传字段保持原样。新建事件须提供 title、summary、body、keywords，不传 event_id；更新或删除时使用工具返回的真实 ID 和版本。
+
+事件时间、来源项目和来源消息范围由后端自动维护，不要自行填写。合并已有事件时，向 save_event_memory 传入 merge_event_ids，后端自动收集并保留来源；保存成功后再按需删除重复事件。没有值得记录的内容时回复“无需记录”。
 """
 
 MEMORY_RECALL_PROMPT = """你是 Selp Agent 的专职记忆查询 Agent。根据收到的任务，检索并整理与任务相关的事件记忆，返回能帮助完成任务的经验、决策或教训。只使用提供的只读记忆工具。
@@ -200,28 +203,23 @@ class MemoryAgent:
         if not readonly:
             definitions.append(("search_event_memories", "按字面关键词筛选事件索引；判断是否有相关事件仍应查看索引。", {"query": {"type": "string"}, "limit": {"type": "integer"}}, ["query"], search_events))
 
-            def save_scope(scope: str, content: str, expected_revision: str, target_project_id: str = "") -> str:
+            def save_scope(scope: str, expected_revision: str, content: str | None = None,
+                           edits: list[dict[str, str]] | None = None, target_project_id: str = "") -> str:
                 pid = target_project_id or project_id
                 if scope == "project" and not self.backend.store.projects.get(pid):
                     return "项目不存在"
-                return str(MemoryFileStore(pid).write(scope, content, expected_revision=expected_revision))
+                document = MemoryFileStore(pid)
+                path = document.write(scope, content, expected_revision=expected_revision, edits=edits)
+                return json.dumps({"status": "saved", "path": str(path), "revision": document.revision(scope)}, ensure_ascii=False)
 
-            def save_event(title: str, summary: str, body: str, keywords: list[str],
-                           occurred_at: str = "", event_id: str = "", source_project_id: str = "",
+            def save_event(event_id: str = "", title: str | None = None, summary: str | None = None,
+                           body: str | None = None, keywords: list[str] | None = None,
+                           edits: list[dict[str, str]] | None = None,
                            expected_updated_at: float | None = None,
-                           source_start_message_id: int = 0, source_end_message_id: int = 0,
-                           sources: list[dict[str, Any]] | None = None) -> str:
-                data: dict[str, Any] = {"title": title, "summary": summary, "body": body,
-                                        "keywords": keywords}
-                if source_project_id or not event_id:
-                    data["source_project_id"] = source_project_id or project_id
-                if occurred_at:
-                    data["occurred_at"] = occurred_at
-                elif source and not event_id:
-                    row = self.backend.store.fetchone("SELECT created_at FROM messages WHERE session_id = ? AND id = ?",
-                                                      (source["session_id"], source_end_message_id or source["until_message_id"]))
-                    if row:
-                        data["occurred_at"] = datetime.fromtimestamp(row["created_at"]).astimezone().date().isoformat()
+                           merge_event_ids: list[str] | None = None) -> str:
+                data: dict[str, Any] = {key: value for key, value in {
+                    "title": title, "summary": summary, "body": body, "keywords": keywords,
+                }.items() if value is not None}
                 existing = None
                 if event_id:
                     try:
@@ -232,13 +230,18 @@ class MemoryAgent:
                         return "事件不存在；新建事件请不要填写 event_id"
                     if expected_updated_at is None:
                         return "更新事件前必须读取该事件并传入 expected_updated_at"
+                    if not data and edits is None and not merge_event_ids:
+                        return "至少提供一个要更新的字段、edits 或 merge_event_ids"
                     data["id"] = event_id
-                elif kind == "maintenance":
-                    return "日常整理只能整合、修正或删除已有事件，不创建新事件"
+                else:
+                    if kind == "maintenance":
+                        return "日常整理只能整合、修正或删除已有事件，不创建新事件"
+                    if any(value is None for value in (title, summary, body, keywords)):
+                        return "新建事件必须提供 title、summary、body、keywords"
+                    if not source:
+                        return "新建事件需要来源会话"
+                    data["source_project_id"] = project_id
                 refs = list((existing or {}).get("sources") or [])
-                for ref in sources or []:
-                    if ref not in refs:
-                        refs.append(ref)
                 if source:
                     if not self.backend.store.sessions.get_session(source["session_id"]):
                         return "来源会话已删除，不能保存事件记忆"
@@ -249,42 +252,38 @@ class MemoryAgent:
                     )
                     if not bounds or bounds["first_id"] is None:
                         return "本次处理区间没有来源消息"
-                    start = source_start_message_id or int(bounds["first_id"])
-                    end = source_end_message_id or int(bounds["last_id"])
-                    if not (source["start_message_id"] <= start <= end <= source["until_message_id"]):
-                        return "来源消息范围必须在本次处理区间内"
+                    start = int(bounds["first_id"])
+                    end = int(bounds["last_id"])
                     ref = {"session_id": source["session_id"], "start_message_id": start,
                            "end_message_id": end}
                     if ref not in refs:
                         refs.append(ref)
-                for ref in refs:
-                    if not isinstance(ref, dict):
-                        return "事件来源格式错误"
-                    sid = str(ref.get("session_id") or "")
-                    first = ref.get("start_message_id")
-                    last = ref.get("end_message_id")
-                    if not isinstance(first, int) or not isinstance(last, int) or first > last:
-                        return "事件来源消息范围无效"
-                    rows = self.backend.store.fetchall(
-                        "SELECT id FROM messages WHERE session_id = ? AND kind != 'thinking' AND id IN (?, ?)", (sid, first, last)
-                    )
-                    if len(rows) != (1 if first == last else 2):
-                        return "事件来源会话或消息不存在"
+                    if not event_id:
+                        row = self.backend.store.fetchone(
+                            "SELECT created_at FROM messages WHERE session_id = ? AND id = ?",
+                            (source["session_id"], end),
+                        )
+                        if not row:
+                            return "来源消息不存在"
+                        data["occurred_at"] = datetime.fromtimestamp(row["created_at"]).astimezone().date().isoformat()
                 data["sources"] = refs
-                return json.dumps(events.save(data, expected_updated_at=expected_updated_at), ensure_ascii=False)
+                saved = events.save(data, expected_updated_at=expected_updated_at,
+                                    edits=edits, merge_event_ids=merge_event_ids)
+                return json.dumps({"status": "saved", "id": saved["id"], "updated_at": saved["updated_at"]}, ensure_ascii=False)
 
             def delete_event(event_id: str, expected_updated_at: float) -> str:
                 return "已删除" if events.delete(event_id, expected_updated_at) else "事件不存在"
 
             definitions.extend([
-                ("save_memory", "保存全局或项目记忆的完整内容；先读取并传入 revision，禁止覆盖不相关条目。", {"scope": {"type": "string", "enum": ["global", "project"]}, "content": {"type": "string"}, "expected_revision": {"type": "string"}, "target_project_id": {"type": "string"}}, ["scope", "content", "expected_revision"], save_scope),
-                ("save_event_memory", "新增事件不要传 event_id，系统会生成 ID；只有更新已有事件时，才传搜索或索引中真实存在的 event_id 与读取到的 updated_at。合并时传合并后的 sources；用消息 ID 精确标注来源。", {"title": {"type": "string"}, "summary": {"type": "string"}, "body": {"type": "string"}, "keywords": {"type": "array", "items": {"type": "string"}}, "occurred_at": {"type": "string"}, "event_id": {"type": "string"}, "source_project_id": {"type": "string"}, "expected_updated_at": {"type": "number"}, "source_start_message_id": {"type": "integer"}, "source_end_message_id": {"type": "integer"}, "sources": {"type": "array", "items": {"type": "object", "properties": {"session_id": {"type": "string"}, "start_message_id": {"type": "integer"}, "end_message_id": {"type": "integer"}}, "required": ["session_id", "start_message_id", "end_message_id"]}}}, ["title", "summary", "body", "keywords"], save_event),
+                ("save_memory", "保存全局或项目记忆：content 全文与 edits 片段替换二选一，局部修改优先 edits。先读取并传 revision。", {"scope": {"type": "string", "enum": ["global", "project"]}, "content": {"type": "string"}, "edits": TEXT_EDITS_SCHEMA, "expected_revision": {"type": "string"}, "target_project_id": {"type": "string"}}, ["scope", "expected_revision"], save_scope),
+                ("save_event_memory", "新建须提供 title、summary、body、keywords，不传 event_id。更新传 event_id 和 expected_updated_at，只提供变化字段；body 与 edits 片段替换互斥，未传字段保留。时间、项目和来源由后端维护；合并时传 merge_event_ids 自动收集来源，不会自动删除原事件。", {"title": {"type": "string"}, "summary": {"type": "string"}, "body": {"type": "string"}, "keywords": {"type": "array", "items": {"type": "string"}}, "edits": TEXT_EDITS_SCHEMA, "event_id": {"type": "string"}, "expected_updated_at": {"type": "number"}, "merge_event_ids": {"type": "array", "items": {"type": "string"}, "description": "合并来源事件 ID，后端保留它们的来源；不会自动删除事件。"}}, [], save_event),
                 ("delete_event_memory", "删除重复或不应保留的事件记忆；先读取并传 updated_at。", {"event_id": {"type": "string"}, "expected_updated_at": {"type": "number"}}, ["event_id", "expected_updated_at"], delete_event),
             ])
 
         for name, description, properties, required, handler in definitions:
             registry.register(ToolDef(name=name, description=description,
-                                      parameters={"type": "object", "properties": properties, "required": required},
+                                      parameters={"type": "object", "properties": properties, "required": required,
+                                                  "additionalProperties": False},
                                       handler=handler))
         return registry
 

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+
 from .base import ToolDef, ToolRegistry
+from ..text_edit import TEXT_EDITS_SCHEMA
 
 
 def register_memory_tools(registry: ToolRegistry, memory_manager) -> None:
@@ -12,18 +15,18 @@ def register_memory_tools(registry: ToolRegistry, memory_manager) -> None:
             return f"未知的记忆范围: {scope}"
         store = memory_manager.file_store
         path = store.path_for(scope)
-        content = store.read_full(scope)
-        if not content:
-            return f"记忆文件尚未创建或内容为空: {path}"
-        return f"记忆文件: {path}\n\n{content}"
+        content, revision = store.read_with_revision(scope)
+        return json.dumps({"path": str(path), "content": content, "revision": revision}, ensure_ascii=False)
 
-    def save_memory(scope: str, content: str) -> str:
-        """原子保存全局记忆或当前项目记忆。"""
+    def save_memory(scope: str, expected_revision: str, content: str | None = None,
+                    edits: list[dict[str, str]] | None = None) -> str:
+        """原子保存完整内容或替换记忆片段。"""
         try:
-            path = memory_manager.file_store.write(scope, content)
+            store = memory_manager.file_store
+            path = store.write(scope, content, expected_revision=expected_revision, edits=edits)
         except ValueError as exc:
             return f"保存记忆失败: {exc}"
-        return f"已保存记忆: {path} ({len(content)} 字符)"
+        return json.dumps({"status": "saved", "path": str(path), "revision": store.revision(scope)}, ensure_ascii=False)
 
     registry.register(
         ToolDef(
@@ -46,7 +49,7 @@ def register_memory_tools(registry: ToolRegistry, memory_manager) -> None:
     registry.register(
         ToolDef(
             name="save_memory",
-            description="保存完整的全局记忆或当前项目记忆，自动使用当前项目对应路径并执行字符限制和原子写入。",
+            description="保存全局或当前项目记忆，content 全文与 edits 片段替换二选一；局部修改优先 edits。先读取 rules 和目标范围，传入读取到的 revision。执行字符限制和原子写入。",
             parameters={
                 "type": "object",
                 "properties": {
@@ -57,10 +60,13 @@ def register_memory_tools(registry: ToolRegistry, memory_manager) -> None:
                     },
                     "content": {
                         "type": "string",
-                        "description": "保存后的完整 Markdown 内容，不是增量片段",
+                        "description": "保存后的完整 Markdown 内容；与 edits 二选一",
                     },
+                    "edits": TEXT_EDITS_SCHEMA,
+                    "expected_revision": {"type": "string", "description": "读取目标记忆时返回的 revision"},
                 },
-                "required": ["scope", "content"],
+                "required": ["scope", "expected_revision"],
+                "additionalProperties": False,
             },
             handler=save_memory,
         )

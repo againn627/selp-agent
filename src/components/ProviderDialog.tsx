@@ -10,7 +10,7 @@ function newForm(kind: Kind): OpenAIProvider {
   return {
     id: '', type: 'openai', name: kind === 'deepseek' ? 'DeepSeek' : '',
     base_url: kind === 'deepseek' ? 'https://api.deepseek.com' : '',
-    api_key: '', models: [], temperature: 0.7, max_tokens: 8192,
+    api_key: '', models: [], temperature: 0.7, max_tokens: 24576,
   }
 }
 

@@ -15,6 +15,7 @@ import threading
 from pathlib import Path
 
 from ..config import USER_DATA_DIR, get_project_dir
+from ..text_edit import apply_text_edits
 
 
 RULES_PATH = USER_DATA_DIR / "memory" / "rules.md"
@@ -92,16 +93,21 @@ class MemoryFileStore:
             content = self.read_full(scope)
             return content, hashlib.sha256(content.encode("utf-8")).hexdigest()
 
-    def write(self, scope: str, content: str, expected_revision: str | None = None) -> Path:
+    def write(self, scope: str, content: str | None = None, expected_revision: str | None = None,
+              *, edits: list[dict[str, str]] | None = None) -> Path:
         """写入可编辑记忆，并执行与上下文一致的字符数限制。"""
         if scope not in {"global", "project"}:
             raise ValueError(f"不可写入的记忆范围: {scope}")
-        if len(content) > self.max_chars:
-            raise ValueError(f"记忆内容不能超过 {self.max_chars} 个字符")
+        if (content is None) == (edits is None):
+            raise ValueError("content 和 edits 必须且只能提供一个")
         path = self.path_for(scope)
         with self._write_lock:
             if expected_revision is not None and self.revision(scope) != expected_revision:
                 raise ValueError("记忆已被其他操作修改，请重新读取")
+            if edits is not None:
+                content = apply_text_edits(self.read_full(scope), edits)
+            if len(content) > self.max_chars:
+                raise ValueError(f"记忆内容不能超过 {self.max_chars} 个字符")
             self._atomic_write(path, content)
         return path
 

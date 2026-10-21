@@ -1,4 +1,5 @@
 export interface ContentPart { type: 'image' | 'file' | 'directory'; path: string; name?: string }
+export interface WorkspaceFilePreview { kind: 'image' | 'pdf' | 'text' | 'unsupported' | 'missing' | 'error'; content: string }
 export interface ContentPayload { parts?: ContentPart[]; status?: string; data?: Record<string, unknown> }
 export interface BrowserTab { id: string; projectId: string; sessionId: string; url: string; title: string; back: boolean; forward: boolean }
 export interface BrowserState { tabs: BrowserTab[]; activeId: string; paused: boolean; owner: string; status: string }
@@ -24,7 +25,7 @@ interface ElectronAPI {
   openExternal: (url: string) => Promise<void>
   openWorkspaceExternal: (url: string) => Promise<void>
   revealWorkspaceFile: (path: string) => Promise<void>
-  readWorkspaceFile: (path: string) => Promise<{ kind: 'image' | 'pdf' | 'text' | 'unsupported'; content: string }>
+  readWorkspaceFile: (path: string) => Promise<WorkspaceFilePreview>
   onWorkspaceLink: (callback: (url: string) => void) => () => void
   logError: (message: string) => void
   notifyTaskCompleted: (sessionId: string, title: string, currentTaskVisible: boolean) => void

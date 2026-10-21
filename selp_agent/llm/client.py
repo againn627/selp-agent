@@ -8,6 +8,7 @@ import openai
 from openai import OpenAI
 
 from ..logging_utils import get_logger
+from .provider import DEFAULT_MAX_TOKENS
 
 
 class LLMClient:
@@ -20,7 +21,7 @@ class LLMClient:
         base_url: str,
         model: str,
         temperature: float = 0.7,
-        max_tokens: int = 20481,
+        max_tokens: int = DEFAULT_MAX_TOKENS,
     ):
         self.model = model
         self.temperature = temperature

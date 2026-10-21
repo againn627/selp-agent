@@ -1,3 +1,11 @@
+@font-face {
+  font-family: 'Source Han Sans CN';
+  src: url('/fonts/SourceHanSansCN-VF.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 250 900;
+  font-display: swap;
+}
+
 :root {
   /* 浅色工作台：白色内容区、柔和侧栏、清晰的文字层级。 */
   --bg-base: #ffffff;
@@ -35,8 +43,8 @@
   --radius-lg: 18px;
 
   /* ─── 字体 ─── */
-  --font-sans: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
-  --font-mono: 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
+  --font-sans: 'Source Han Sans CN', 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
+  --font-mono: 'Cascadia Code', 'Fira Code', 'Consolas', 'Source Han Sans CN', monospace;
   --font-xs: 11px;
   --font-sm: 12px;
   --font-base: 13px;

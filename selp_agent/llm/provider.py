@@ -5,6 +5,9 @@ from __future__ import annotations
 from typing import Iterator, Protocol
 
 
+DEFAULT_MAX_TOKENS = 24_576
+
+
 class ModelProvider(Protocol):
     model: str
     max_tokens: int

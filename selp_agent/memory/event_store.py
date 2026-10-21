@@ -18,6 +18,7 @@ from typing import Any
 import yaml
 
 from ..config import USER_DATA_DIR
+from ..text_edit import apply_text_edits
 from .file_memory import MemoryFileStore
 
 
@@ -102,7 +103,9 @@ class EventStore:
         with self._lock:
             return self._decode(path) if path.exists() else None
 
-    def save(self, data: dict[str, Any], expected_updated_at: float | None = None) -> dict[str, Any]:
+    def save(self, data: dict[str, Any], expected_updated_at: float | None = None,
+             *, edits: list[dict[str, str]] | None = None,
+             merge_event_ids: list[str] | None = None) -> dict[str, Any]:
         with self._lock:
             event_id = str(data.get("id") or uuid.uuid4().hex)
             path = self._path(event_id)
@@ -111,6 +114,25 @@ class EventStore:
                 previous is None or previous.get("updated_at") != expected_updated_at
             ):
                 raise ValueError("事件记忆已被其他操作修改，请重新读取")
+            if edits is not None and "body" in data:
+                raise ValueError("body 和 edits 不能同时提供")
+            data = {**(previous or {}), **data}
+            if edits is not None:
+                if previous is None:
+                    raise ValueError("新建事件必须提供完整 body，不能使用 edits")
+                data["body"] = apply_text_edits(previous["body"], edits)
+            if merge_event_ids:
+                refs = list(data.get("sources") or [])
+                for merged_id in dict.fromkeys(merge_event_ids):
+                    if merged_id == event_id:
+                        raise ValueError("不能将事件自身作为合并来源")
+                    merged = self.get(merged_id)
+                    if merged is None:
+                        raise ValueError(f"合并来源事件不存在: {merged_id}")
+                    for ref in merged.get("sources") or []:
+                        if ref not in refs:
+                            refs.append(ref)
+                data["sources"] = refs
             title = str(data.get("title") or "").strip()
             summary = str(data.get("summary") or "").strip()
             body = str(data.get("body") or "").strip()

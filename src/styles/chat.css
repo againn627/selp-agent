@@ -230,7 +230,7 @@
 .bubble--user .bubble__text {
   color: var(--text);
   font-size: var(--font-base);
-  line-height: 1.55;
+  line-height: 1.75;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
@@ -310,7 +310,7 @@
 .bubble--assistant > .bubble__text {
   color: var(--text);
   font-size: var(--font-base);
-  line-height: 1.68;
+  line-height: 1.75;
   overflow-wrap: anywhere;
 }
 

@@ -16,7 +16,7 @@ from .agent_runtime import ProjectContext, RunContext, RunManager
 from .config import DATABASE_PATH, USER_DATA_DIR, _hash_path, get_active_model, get_compaction_settings, load_config_dict
 from .llm.client import LLMClient
 from .llm.codebuddy import CodeBuddyClient
-from .llm.provider import ModelProvider
+from .llm.provider import DEFAULT_MAX_TOKENS, ModelProvider
 from .logging_utils import get_logger, setup_logging
 from .memory import MemoryManager
 from .memory.store import MemoryStore
@@ -87,7 +87,7 @@ class BackendApp:
             base_url=provider["base_url"],
             model=model_id,
             temperature=provider.get("temperature", 0.7),
-            max_tokens=provider.get("max_tokens", 8192),
+            max_tokens=provider.get("max_tokens", DEFAULT_MAX_TOKENS),
         )
 
     def create_llm_factory(self) -> tuple[Callable[[], ModelProvider], str]:

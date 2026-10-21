@@ -97,7 +97,8 @@ class ChangeRecorder:
         total_diff_chars = 0
         partial = False
         for path in sorted(self.after, key=str):
-            change = _diff(path, self.before[path], self.after[path])
+            # Shell commands may clean up or update a tracked file after its last tool edit.
+            change = _diff(path, self.before[path], _read_state(path))
             if change:
                 if len(changes) >= MAX_CHANGES:
                     partial = True

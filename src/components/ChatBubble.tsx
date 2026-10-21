@@ -69,12 +69,24 @@ export function MarkdownContent({ content, className = '' }: { content: string; 
   const defaultImageRenderer = imageRenderer.image.bind(imageRenderer)
   const defaultLinkRenderer = imageRenderer.link.bind(imageRenderer)
   const defaultCodeRenderer = imageRenderer.code.bind(imageRenderer)
+  const defaultCodespanRenderer = imageRenderer.codespan.bind(imageRenderer)
+  let renderingLink = false
+  imageRenderer.codespan = (token) => {
+    const html = defaultCodespanRenderer(token)
+    const target = workspaceTarget(token.text)
+    if (renderingLink || target?.kind !== 'file') return html
+    const href = encodeURI(target.target.replace(/\\/g, '/') + (target.line ? `#L${target.line}` : '')).replace(/&/g, '&amp;')
+    return `<a class="markdown-file-link" href="${href}">${fileLinkIcon}${html}</a>`
+  }
   imageRenderer.code = (token) => {
     const index = codeBlocks.push(token.text) - 1
     return `<div class="markdown-code-block"><button class="markdown-code-copy" type="button" data-code-index="${index}" title="复制代码" aria-label="复制代码">${copyCodeIcon}${copiedCodeIcon}</button>${defaultCodeRenderer(token)}</div>`
   }
   imageRenderer.link = (token) => {
-    const html = defaultLinkRenderer(token)
+    const previousRenderingLink = renderingLink
+    renderingLink = true
+    let html: string
+    try { html = defaultLinkRenderer(token) } finally { renderingLink = previousRenderingLink }
     if (workspaceTarget(token.href)?.kind !== 'file') return html
     return html.replace(/^<a /, '<a class="markdown-file-link" ').replace(/(<a\b[^>]*>)/, `$1${fileLinkIcon}`)
   }

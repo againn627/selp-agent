@@ -5,7 +5,7 @@ import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import * as api from '@/services/api'
 import type { MemoryOverview, MemoryScope, ProjectConfig, RuntimeComponentId, RuntimeComponentStatus, RuntimeStatus, Session, Skill } from '@/types'
-import { Archive, ArchiveRestore, Brain, FolderKanban, LoaderCircle, Server, Settings, Sparkles, Wrench } from 'lucide-react'
+import { Archive, ArchiveRestore, Brain, FolderKanban, KeyRound, LoaderCircle, Server, Settings, Sparkles, Wrench } from 'lucide-react'
 import CredentialSettings from './CredentialSettings'
 import ProviderSettings from './ProviderSettings'
 import EventMemoryEditor from './EventMemoryEditor'
@@ -31,7 +31,7 @@ const TAB_ICONS = {
   memory: Brain,
   skills: Sparkles,
   general: Settings,
-  credentials: Settings,
+  credentials: KeyRound,
   runtime: Wrench,
 } as const
 

@@ -396,9 +396,9 @@
   border-radius: 5px;
   background: var(--bg-surface1);
   color: var(--text-sub);
-  font-family: var(--font-mono);
-  font-size: var(--font-xs);
-  line-height: 1.55;
+  font-family: var(--font-sans);
+  font-size: var(--font-base);
+  line-height: 1.75;
   white-space: pre-wrap;
 }
 
@@ -640,8 +640,8 @@
   outline: none;
   background: var(--bg-base);
   color: #000;
-  font-family: var(--font-mono);
-  font-size: var(--font-xs);
+  font-family: var(--font-sans);
+  font-size: var(--font-sm);
   line-height: 1.6;
   transition: border-color var(--transition);
 }

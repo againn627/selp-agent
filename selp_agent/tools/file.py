@@ -8,6 +8,7 @@ from .base import ToolDef, ToolRegistry, ToolResult
 from ..config import resolve_project_path
 from ..llm.vision import IMAGE_EXTENSIONS, MAX_IMAGE_BYTES, image_data_url
 from ..memory.file_memory import RULES_PATH
+from ..text_edit import replace_text
 
 
 _APP_ROOT: Path | None = None
@@ -166,17 +167,10 @@ def _edit_file(path: str, old_string: str, new_string: str, replace_all: bool = 
     if old_string == new_string:
         return "old_string 和 new_string 相同，无需修改"
 
-    if old_string not in content:
-        return f"未找到要替换的文本:\n{old_string}"
-
-    matches = content.count(old_string)
-    if matches > 1 and not replace_all:
-        return (
-            f"找到 {matches} 处匹配，但 replace_all 为 false。"
-            f"请提供更多上下文使 old_string 唯一，或设置 replace_all 为 true 以全部替换。"
-        )
-
-    updated = content.replace(old_string, new_string) if replace_all else content.replace(old_string, new_string, 1)
+    try:
+        updated = replace_text(content, old_string, new_string, replace_all)
+    except ValueError as exc:
+        return str(exc)
 
     try:
         _write_text(p, updated, recorder)

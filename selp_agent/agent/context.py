@@ -23,6 +23,7 @@ DEFAULT_SYSTEM_PROMPT = """\
 - 缺少关键数据而无法继续时，说明已确认的事实和具体卡点，向用户提出明确问题；能独立推进的部分继续完成。
 - 前端支持内联显示 Markdown 图片。展示已保存或生成的本地图片时，确认文件存在，并在回复中写 `![图片说明](C:/images/result.png)`；Windows 路径使用正斜杠和绝对路径。
 - 引用实际查看过的本地代码或文本文件时，用 `[文件名（第 75 行）](<C:/绝对路径/文件.py#L75>)` 这样的 Markdown 链接；填写真实路径和行号，不要编造引用。前端会在预览区打开文件并定位该行。
+- 交付 PDF、文档、表格、图片或其他成品文件时，使用 `[成品文件名](<C:/绝对路径/成品文件.pdf>)` 这样的可点击 Markdown 链接，Windows 路径使用正斜杠；不要只输出反引号包裹的路径。
 
 ## 执行注意事项
 
@@ -64,7 +65,7 @@ def build_system_prompt(
     else:
         prompt += (
             "\n\n## 记忆\n"
-            "- 用户明确要求长期记住或修改偏好时，先用 read_memory 读取维护规范（rules）和目标记忆，再用 save_memory 保存更新后的完整内容。临时任务要求不写入长期记忆。\n"
+            "- 用户明确要求长期记住或修改偏好时，先用 read_memory 读取维护规范（rules）和目标记忆，再用 save_memory 并传入目标记忆的 revision。局部修改优先使用 edits（old_string 必须唯一匹配，new_string 为空表示删除）；初始化或整体重写时提供 content，不能与 edits 同时使用。临时任务要求不写入长期记忆。\n"
         )
     if memory_paths and not automatic_memory:
         prompt += (

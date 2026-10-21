@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from .._backend_ref import get_backend
 from ..config import get_active_model, get_providers, save_providers, set_active_model
+from ..llm.provider import DEFAULT_MAX_TOKENS
 
 
 router = APIRouter()
@@ -28,7 +29,7 @@ class OpenAIProvider(BaseModel):
     api_key: str = ""
     models: list[ProviderModel]
     temperature: float = 0.7
-    max_tokens: int = 8192
+    max_tokens: int = DEFAULT_MAX_TOKENS
 
 
 class CodeBuddyProvider(BaseModel):

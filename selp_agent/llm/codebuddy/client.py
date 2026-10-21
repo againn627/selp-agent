@@ -9,6 +9,7 @@ from typing import Any, Iterator
 import httpx
 
 from ...logging_utils import get_logger
+from ..provider import DEFAULT_MAX_TOKENS
 from .session import CodeBuddyError, IDE_USER_AGENT, SITES, session
 
 
@@ -61,7 +62,7 @@ class CodeBuddyClient:
         self,
         model: str,
         temperature: float = 0.7,
-        max_tokens: int = 8192,
+        max_tokens: int = DEFAULT_MAX_TOKENS,
     ) -> None:
         self.model = model
         self.temperature = temperature
