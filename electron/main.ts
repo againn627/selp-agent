@@ -5,10 +5,22 @@ import { execFileSync, spawn, ChildProcess } from 'child_process'
 import { randomUUID } from 'crypto'
 
 import { BrowserService, registerBrowserIPC } from './browser'
+import { resolveRuntime } from './runtime'
+
+const runtime = resolveRuntime(app.isPackaged, app.getAppPath(), app.getPath('home'))
+const isDev = runtime.mode === 'development'
+const BACKEND_PORT = runtime.backendPort
+const BACKEND_URL = runtime.backendUrl
+if (isDev) {
+  const profile = path.join(runtime.dataDir, 'electron')
+  mkdirSync(profile, { recursive: true })
+  app.setPath('userData', profile)
+  app.setPath('sessionData', profile)
+}
 
 let browserService: BrowserService | null = null
 let mainWindow: BrowserWindow | null = null
-const browserTokenPath = path.join(expectedUserDataDir(), 'browser-token')
+const browserTokenPath = path.join(runtime.dataDir, 'browser-token')
 mkdirSync(path.dirname(browserTokenPath), { recursive: true })
 const browserToken = existsSync(browserTokenPath) ? readFileSync(browserTokenPath, 'utf8').trim() : randomUUID()
 if (!existsSync(browserTokenPath)) writeFileSync(browserTokenPath, browserToken, 'utf8')
@@ -16,29 +28,25 @@ let backendProcess: ChildProcess | null = null
 let backendStopRequested = false
 const activeNotifications = new Set<Notification>()
 
-const BACKEND_PORT = Number.parseInt(process.env.SELPA_BACKEND_PORT || '6790', 10)
-const BACKEND_URL = `http://127.0.0.1:${BACKEND_PORT}`
-const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged
 const ELECTRON_LOG_MAX_BYTES = 10 * 1024 * 1024
 const ELECTRON_LOG_BACKUPS = 5
 
 app.commandLine.appendSwitch('log-level', '3')
-if (process.platform === 'win32') app.setAppUserModelId('com.selp.agent')
+if (process.platform === 'win32') app.setAppUserModelId(isDev ? 'com.selp.agent.dev' : 'com.selp.agent')
 
 // ─── 后端进程管理 ─────────────────────────────
 
 interface BackendHealth {
   status?: string
   user_data_dir?: string
-}
-
-function expectedUserDataDir(): string {
-  return path.resolve(process.env.SELPA_USER_DATA_DIR || path.join(app.getPath('home'), '.selp-agent'))
+  app_mode?: string
+  pid?: number
+  owner_pid?: number
 }
 
 function writeElectronLog(message: string): void {
   try {
-    const logDir = path.join(expectedUserDataDir(), 'logs')
+    const logDir = path.join(runtime.dataDir, 'logs')
     const logPath = path.join(logDir, 'selp-agent-electron.log')
     mkdirSync(logDir, { recursive: true })
     if (existsSync(logPath) && statSync(logPath).size >= ELECTRON_LOG_MAX_BYTES) {
@@ -67,7 +75,7 @@ function isSamePath(left: string | undefined, right: string): boolean {
 
 async function probeBackend(): Promise<BackendHealth | null> {
   try {
-    const res = await fetch(`${BACKEND_URL}/api/health`)
+    const res = await fetch(`${BACKEND_URL}/api/health`, { signal: AbortSignal.timeout(1000) })
     if (!res.ok) return null
     return await res.json() as BackendHealth
   } catch {
@@ -76,38 +84,49 @@ async function probeBackend(): Promise<BackendHealth | null> {
 }
 
 async function waitForBackend(expectedDir: string, maxSeconds = 30): Promise<void> {
-  const start = Date.now()
-  return new Promise((resolve, reject) => {
-    const interval = setInterval(async () => {
-      const health = await probeBackend()
-      if (health?.status === 'ok') {
-        clearInterval(interval)
-        if (isSamePath(health.user_data_dir, expectedDir)) resolve()
-        else reject(new Error(`端口 ${BACKEND_PORT} 上的后端使用了其他用户数据目录：${health.user_data_dir || '未知'}`))
-      } else if (Date.now() - start > maxSeconds * 1000) {
-        clearInterval(interval)
-        reject(new Error(`后端服务 ${maxSeconds} 秒内未就绪`))
+  const deadline = Date.now() + maxSeconds * 1000
+  while (Date.now() < deadline) {
+    if (!backendProcess) throw new Error('后端进程已退出，请查看启动日志')
+    const health = await probeBackend()
+    if (health?.status === 'ok') {
+      if (!isSamePath(health.user_data_dir, expectedDir) || health.app_mode !== runtime.mode || health.owner_pid !== process.pid) {
+        throw new Error(`端口 ${BACKEND_PORT} 上的后端不属于当前实例`)
       }
-    }, 500)
-  })
+      return
+    }
+    await new Promise(resolve => setTimeout(resolve, 250))
+  }
+  throw new Error(`后端服务 ${maxSeconds} 秒内未就绪`)
+}
+
+function isProcessAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+function stopProcessTree(pid: number): void {
+  if (process.platform === 'win32') {
+    execFileSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+  } else {
+    process.kill(pid, 'SIGTERM')
+  }
 }
 
 async function startBackend(): Promise<void> {
-  const expectedDir = expectedUserDataDir()
+  const expectedDir = runtime.dataDir
   const existing = await probeBackend()
   if (existing?.status === 'ok') {
-    if (!isSamePath(existing.user_data_dir, expectedDir)) {
-      throw new Error(`端口 ${BACKEND_PORT} 已被另一套 Selp Agent 后端占用，其用户数据目录为：${existing.user_data_dir || '未知'}`)
+    const orphan = isSamePath(existing.user_data_dir, expectedDir) && existing.app_mode === runtime.mode
+      && Number.isSafeInteger(existing.pid) && existing.pid! > 0
+      && Number.isSafeInteger(existing.owner_pid) && existing.owner_pid! > 0 && !isProcessAlive(existing.owner_pid!)
+    if (!orphan) {
+      throw new Error(`端口 ${BACKEND_PORT} 已有后端运行，请先关闭该实例。数据目录：${existing.user_data_dir || '未知'}`)
     }
-    if (isDev) {
-      console.log(`[electron] 发现旧后端，正在重启: ${expectedDir}`)
-      stopExistingBackendOnWindows()
-      for (let attempt = 0; attempt < 20 && await probeBackend(); attempt++) {
-        await new Promise((resolve) => setTimeout(resolve, 100))
-      }
-    } else {
-      console.log(`[electron] 复用已有后端: ${expectedDir}`)
-      return
+    console.log(`[electron] 清理本实例遗留后端: pid=${existing.pid}`)
+    stopProcessTree(existing.pid!)
+    for (let attempt = 0; attempt < 20 && await probeBackend(); attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 100))
     }
   }
 
@@ -123,81 +142,63 @@ async function startBackend(): Promise<void> {
       return
     }
     console.log(`[electron] 启动后端: ${command}`)
-    backendProcess = spawn(command, args, {
+    const child = spawn(command, args, {
       cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       env: {
         ...process.env,
         SELPA_USER_DATA_DIR: expectedDir,
+        SELPA_BACKEND_PORT: String(BACKEND_PORT),
+        SELPA_ELECTRON_PID: String(process.pid),
         SELPA_BROWSER_TOKEN: browserToken,
+        PYINSTALLER_RESET_ENVIRONMENT: '1',
         PYTHONIOENCODING: 'utf-8',
       },
     })
-    backendProcess.stdout?.on('data', (chunk) => {
+    backendProcess = child
+    child.stdout?.on('data', (chunk) => {
       const output = String(chunk).trimEnd()
       if (output) console.log(output)
     })
-    backendProcess.stderr?.on('data', (chunk) => {
+    child.stderr?.on('data', (chunk) => {
       const output = String(chunk).trimEnd()
       if (output) {
         console.error(output)
         recentBackendStderr = `${recentBackendStderr}\n${output}`.slice(-64 * 1024)
       }
     })
-    backendProcess.on('error', (err) => {
+    child.on('error', (err) => {
       writeElectronLog(
         `[backend error] ${err.stack || err.message}${recentBackendStderr}`,
       )
       reject(new Error(`启动后端失败: ${err.message}`))
     })
-    backendProcess.on('exit', (code, signal) => {
+    child.on('exit', (code, signal) => {
       if (!backendStopRequested && (code !== 0 || signal)) {
         console.error(`[electron] 后端异常退出: code=${code} signal=${signal || 'none'}`)
         writeElectronLog(
           `[backend exit] code=${code} signal=${signal || 'none'}${recentBackendStderr}`,
         )
       }
-      backendProcess = null
+      if (backendProcess === child) backendProcess = null
     })
     waitForBackend(expectedDir).then(() => {
       console.log('[electron] 后端已就绪')
       resolve()
     }).catch((err) => {
       writeElectronLog(`[backend startup failed] ${String(err)}${recentBackendStderr}`)
+      stopBackend()
       reject(err)
     })
   })
-}
-
-function stopExistingBackendOnWindows(): void {
-  if (process.platform !== 'win32') return
-  try {
-    const output = execFileSync(
-      'powershell.exe',
-      ['-NoProfile', '-Command',
-        `$pids = Get-NetTCPConnection -LocalPort ${BACKEND_PORT} -State Listen -ErrorAction SilentlyContinue | ` +
-        'Select-Object -ExpandProperty OwningProcess -Unique; $pids -join " "'
-      ],
-      { encoding: 'utf8', windowsHide: true },
-    ).trim()
-    for (const pid of output.split(/\s+/).filter(Boolean)) {
-      spawn('taskkill.exe', ['/PID', pid, '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
-    }
-  } catch {
-    // The subsequent health probe reports a useful startup error if cleanup fails.
-  }
 }
 
 function stopBackend(): void {
   if (backendProcess && !backendProcess.killed) {
     console.log('[electron] 正在停止后端服务...')
     backendStopRequested = true
-    if (process.platform === 'win32' && backendProcess.pid) {
-      spawn('taskkill.exe', ['/PID', String(backendProcess.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
-    } else {
-      backendProcess.kill('SIGTERM')
-    }
+    try { if (backendProcess.pid) stopProcessTree(backendProcess.pid) } catch { /* Already exited. */ }
     backendProcess = null
   }
 }
@@ -207,7 +208,7 @@ function stopBackend(): void {
 function createWindow(): void {
   mainWindow = new BrowserWindow({
     width: 1140, height: 760, minWidth: 760, minHeight: 500,
-    title: 'Selp Agent',
+    title: isDev ? 'Selp Agent · 开发版' : 'Selp Agent',
     icon: isDev ? path.join(__dirname, '../public/icon.png') : path.join(__dirname, '../dist/icon.png'),
     frame: false, show: false,
     webPreferences: {
@@ -216,6 +217,7 @@ function createWindow(): void {
       webSecurity: !isDev,
     },
   })
+  mainWindow.on('page-title-updated', event => event.preventDefault())
   mainWindow.webContents.on('will-navigate', (event, url) => {
     event.preventDefault()
     if (/^https?:\/\//i.test(url)) mainWindow?.webContents.send('workspace:open-link', url)
@@ -239,6 +241,7 @@ function createWindow(): void {
 function setupIPC(): void {
   registerBrowserIPC(() => browserService, () => mainWindow)
   ipcMain.handle('get:backendToken', () => browserToken)
+  ipcMain.handle('get:appInfo', () => ({ isDevelopment: isDev }))
   const backendRequest = async (endpoint: string, init?: RequestInit) => {
     const res = await fetch(`${BACKEND_URL}${endpoint}`, { ...init, headers: { ...init?.headers, Authorization: `Bearer ${browserToken}` } })
     const body = await res.json().catch(() => null)
@@ -351,7 +354,7 @@ function setupIPC(): void {
       : Buffer.from(data.buffer, data.byteOffset, data.byteLength)
     if (bytes.byteLength > 20 * 1024 * 1024) throw new Error('图片不能超过 20 MB')
     const extension = mimeType === 'image/jpeg' ? '.jpg' : `.${mimeType.slice('image/'.length)}`
-    const dir = path.join(expectedUserDataDir(), 'attachments')
+    const dir = path.join(runtime.dataDir, 'attachments')
     mkdirSync(dir, { recursive: true })
     const filePath = path.join(dir, `pasted-${Date.now()}-${randomUUID().slice(0, 8)}${extension}`)
     writeFileSync(filePath, bytes)
@@ -390,16 +393,25 @@ function setupIPC(): void {
 
 // ─── 生命周期 ─────────────────────────────────
 
-app.whenReady().then(async () => {
-  try { await startBackend() } catch (err) {
-    console.error('[electron] 后端启动失败:', err)
-    dialog.showErrorBox('后端启动失败', String(err))
-    app.quit(); return
-  }
-  setupIPC()
-  createWindow()
-  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow() })
-})
+if (!app.requestSingleInstanceLock()) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow?.isMinimized()) mainWindow.restore()
+    mainWindow?.show()
+    mainWindow?.focus()
+  })
+  app.whenReady().then(async () => {
+    try { await startBackend() } catch (err) {
+      console.error('[electron] 后端启动失败:', err)
+      dialog.showErrorBox('后端启动失败', String(err))
+      app.quit(); return
+    }
+    setupIPC()
+    createWindow()
+    app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow() })
+  })
+}
 
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit() })
 app.on('before-quit', () => stopBackend())

@@ -45,6 +45,14 @@
 }
 
 /* ─── 模型选择器 ─── */
+.titlebar__dev-badge {
+  padding: 1px 6px;
+  border: 1px solid var(--border-light);
+  border-radius: 4px;
+  color: var(--yellow);
+  font-size: var(--font-xs);
+}
+
 .model-selector {
   position: relative;
   -webkit-app-region: no-drag;

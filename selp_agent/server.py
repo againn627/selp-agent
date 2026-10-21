@@ -13,7 +13,7 @@ import uvicorn
 
 from .agent.context import build_system_prompt
 from .agent_runtime import ProjectContext, RunContext, RunManager
-from .config import DATABASE_PATH, USER_DATA_DIR, _hash_path, get_active_model, get_compaction_settings, load_config_dict
+from .config import APP_MODE, DATABASE_PATH, DEFAULT_BACKEND_PORT, USER_DATA_DIR, _hash_path, get_active_model, get_compaction_settings, load_config_dict
 from .llm.client import LLMClient
 from .llm.codebuddy import CodeBuddyClient
 from .llm.provider import DEFAULT_MAX_TOKENS, ModelProvider
@@ -230,8 +230,9 @@ async def authenticate_local_api(request, call_next):
 
 
 @app.get("/api/health")
-def health() -> dict[str, str]:
-    return {"status": "ok", "user_data_dir": str(USER_DATA_DIR.resolve())}
+def health() -> dict[str, Any]:
+    return {"status": "ok", "user_data_dir": str(USER_DATA_DIR), "app_mode": APP_MODE,
+            "pid": os.getpid(), "owner_pid": int(os.environ.get("SELPA_ELECTRON_PID", "0"))}
 
 
 @app.get("/api/status")
@@ -262,7 +263,7 @@ app.include_router(skills.router)
 
 
 def main() -> None:
-    port = int(os.environ.get("SELPA_BACKEND_PORT", "6790"))
+    port = int(os.environ.get("SELPA_BACKEND_PORT", str(DEFAULT_BACKEND_PORT)))
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")
 
 

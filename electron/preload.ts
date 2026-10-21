@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   apiDelete: (endpoint: string) => ipcRenderer.invoke('api:delete', endpoint),
   apiPatch: (endpoint: string, body: unknown) => ipcRenderer.invoke('api:patch', endpoint, body),
   getBackendToken: () => ipcRenderer.invoke('get:backendToken'),
+  getAppInfo: () => ipcRenderer.invoke('get:appInfo'),
   browserState: () => ipcRenderer.invoke('browser:state'),
   browserLayout: (bounds: unknown, tabId?: string) => ipcRenderer.invoke('browser:layout', bounds, tabId),
   browserCommand: (tool: string, args: unknown, projectId: string, sessionId: string) => ipcRenderer.invoke('browser:command', tool, args, projectId, sessionId),

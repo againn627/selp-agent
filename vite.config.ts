@@ -41,8 +41,9 @@ export default defineConfig({
   },
   server: {
     port: 5174,
+    strictPort: true,
     proxy: {
-      '/api': 'http://127.0.0.1:6790',
+      '/api': process.env.VITE_BACKEND_URL || 'http://127.0.0.1:6791',
     },
   },
 })

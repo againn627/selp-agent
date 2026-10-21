@@ -6,7 +6,7 @@
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "node scripts/dev.mjs",
-    "dev:web": "cross-env VITE_ELECTRON=false vite",
+    "dev:web": "node scripts/dev.mjs --web",
     "build": "vite build",
     "build:backend": "python -m PyInstaller --noconfirm --clean --distpath dist-backend --workpath build/backend selp-agent-backend.spec",
     "build:app": "npm run build && npm run build:backend",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sys
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,10 @@ from typing import Any
 import yaml
 
 
-USER_DATA_DIR = Path(os.environ.get("SELPA_USER_DATA_DIR", str(Path.home() / ".selp-agent")))
+APP_MODE = "installed" if getattr(sys, "frozen", False) else "development"
+DEFAULT_BACKEND_PORT = 6790 if APP_MODE == "installed" else 6791
+_DEFAULT_DATA_DIR = Path.home() / ".selp-agent" if APP_MODE == "installed" else Path(__file__).resolve().parents[1] / ".selp-agent-data"
+USER_DATA_DIR = Path(os.environ.get("SELPA_USER_DATA_DIR", str(_DEFAULT_DATA_DIR))).resolve()
 CONFIG_PATH = USER_DATA_DIR / "config.yaml"
 PROJECTS_DIR = USER_DATA_DIR / "projects"
 COMMON_PROJECT_DIR = PROJECTS_DIR / "common"

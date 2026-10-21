@@ -14,7 +14,10 @@ dist-backend/
 coverage/
 htmlcov/
 /tests/
-/scripts/
+/scripts/*
+!/scripts/dev.mjs
+!/scripts/backend_entry.py
+!/scripts/prepare-package.mjs
 
 # Node / Electron build output
 node_modules/
@@ -24,7 +27,7 @@ dist-electron/
 release/
 .packaging/
 
-# Local application data. Real user data belongs in ~/.selp-agent.
+# Development data stays in the repository; installed data uses ~/.selp-agent.
 .selp-agent-data/
 .dsh-acl-recovery/
 

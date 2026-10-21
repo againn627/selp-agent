@@ -3,7 +3,7 @@ import type { Session, ProviderConfig, ProviderModel, ActiveModel, ProjectConfig
 let backendToken = ''
 export const backendHeaders = (): Record<string,string> => backendToken ? { Authorization: `Bearer ${backendToken}` } : {}
 
-let backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://127.0.0.1:6790'
+let backendUrl = import.meta.env.VITE_BACKEND_URL || `http://127.0.0.1:${import.meta.env.DEV ? 6791 : 6790}`
 
 export async function initBackendUrl(): Promise<void> {
   if (window.electronAPI) {

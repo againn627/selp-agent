@@ -1,8 +1,15 @@
 import { useUIStore } from '@/stores/uiStore'
 import { PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen } from 'lucide-react'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
+import { useEffect, useState } from 'react'
 
 export default function TitleBar() {
+  const [isDevelopment, setIsDevelopment] = useState(!window.electronAPI && import.meta.env.DEV)
+  useEffect(() => {
+    let disposed = false
+    void window.electronAPI?.getAppInfo().then(info => { if (!disposed) setIsDevelopment(info.isDevelopment) })
+    return () => { disposed = true }
+  }, [])
   const sidebarCollapsed = useUIStore((s) => s.sidebarCollapsed)
   const toggleSidebar = useUIStore((s) => s.toggleSidebar)
   const previewVisible = useWorkspaceStore((state) => state.visible)
@@ -19,6 +26,7 @@ export default function TitleBar() {
         </button>
         <img className="titlebar__icon" src="icon.png" alt="" draggable={false} />
         <span className="titlebar__title">Selp Agent</span>
+        {isDevelopment && <span className="titlebar__dev-badge">开发版</span>}
       </div>
 
       <div className="titlebar__right">

@@ -10,6 +10,7 @@ export interface Credential { id: string; name: string; username: string; url: s
 // ─── Electron API ─────────────────────────────
 interface ElectronAPI {
   getBackendToken: () => Promise<string>
+  getAppInfo: () => Promise<{ isDevelopment: boolean }>
   browserState: () => Promise<BrowserState>
   browserLayout: (bounds: {x:number;y:number;width:number;height:number} | null, tabId?: string) => Promise<void>
   browserCommand: (tool: string, args: unknown, projectId: string, sessionId: string) => Promise<unknown>
