@@ -69,8 +69,6 @@ class BackendApp:
         self.extensions = ExtensionRegistry()
         self.extensions.register("browser", "内置浏览器：网页阅读、截图、点击、输入和登录", self.browser.tools(), lambda: self.browser.available)
         self._init_llm()
-        if not self.store.sessions.list_sessions(limit=1, archived=None):
-            self.store.sessions.create_session("default", "默认会话")
 
     def _init_llm(self) -> None:
         selected = get_active_model()

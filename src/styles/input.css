@@ -6,46 +6,50 @@
   flex-shrink: 0;
 }
 
-.input-bar__project-row { display: flex; align-items: center; margin-bottom: 10px; }
+.input-bar__project-row { display: flex; align-items: center; margin-bottom: 8px; }
 
+/* 折叠成一颗轻量胶囊：透明底 + 细描边，避免在输入框上方堆出“框中框” */
 .input-bar__project-control {
   display: inline-flex;
   align-items: center;
   min-width: 0;
   max-width: 100%;
-  padding: 3px;
+  height: 28px;
+  padding: 0 2px;
   border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--bg-base);
+  border-radius: 999px;
+  background: transparent;
+  transition: border-color var(--transition), background var(--transition);
 }
+.input-bar__project-control:hover { border-color: var(--border-light); background: var(--bg-mantle); }
 
 .input-bar__project-select { position: relative; min-width: 0; max-width: 220px; }
 .input-bar__project-icon, .input-bar__project-chevron { position: absolute; top: 50%; color: var(--text-dim); pointer-events: none; transform: translateY(-50%); }
-.input-bar__project-icon { left: 8px; }
-.input-bar__project-chevron { right: 7px; }
+.input-bar__project-icon { left: 9px; }
+.input-bar__project-chevron { right: 9px; }
 
 .input-bar__project {
   display: block;
   width: 100%;
   min-width: 0;
-  height: 28px;
-  padding: 0 25px 0 29px;
+  height: 26px;
+  padding: 0 26px 0 28px;
   appearance: none;
   border: 0;
-  border-radius: 6px;
+  border-radius: 999px;
   background: transparent;
-  color: var(--text-sub);
+  color: var(--text-dim);
   font-size: var(--font-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
   transition: background var(--transition), color var(--transition);
 }
-.input-bar__project:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
-.input-bar__project:disabled { color: var(--text-dim); cursor: default; }
+.input-bar__project:hover:not(:disabled) { color: var(--text-sub); }
+.input-bar__project:disabled { color: var(--text-placeholder); cursor: default; }
 .input-bar__project:focus-visible, .input-bar__add-project:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
-.input-bar__project-divider { width: 1px; height: 14px; margin: 0 3px; background: var(--border); flex-shrink: 0; }
-.input-bar__add-project { display: grid; place-items: center; width: 28px; height: 28px; flex-shrink: 0; border-radius: 6px; color: var(--text-sub); transition: background var(--transition), color var(--transition); }
+.input-bar__project-divider { width: 1px; height: 13px; margin: 0 2px; background: var(--border); flex-shrink: 0; }
+.input-bar__add-project { display: grid; place-items: center; width: 26px; height: 26px; flex-shrink: 0; border-radius: 50%; color: var(--text-dim); transition: background var(--transition), color var(--transition); }
 .input-bar__add-project:hover { background: var(--bg-hover); color: var(--blue); }
 
 @media (max-width: 760px) {
