@@ -404,7 +404,8 @@ def register_file_tools(registry: ToolRegistry) -> None:
     ))
     registry.register(ToolDef(
         name="list_files",
-        description="列出目录内容",
+        description="列出指定目录的直接子项，不递归；path 默认是当前项目主目录。目录名以 / 结尾，按名称排序，最多返回前 50 项。"
+                    "查找深层文件或更多结果使用 glob_files。",
         parameters={
             "type": "object",
             "properties": {

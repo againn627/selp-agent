@@ -43,7 +43,13 @@ class ExtensionRegistry:
         return result
 
     def register_tools(self, registry):
-        registry.register(ToolDef("extension_tools", "查询扩展。无参数列出目录；指定extension获取工具名称、说明、参数；tools可只查询部分工具。说明作为工具结果返回，不改变函数列表。",
+        registry.register(ToolDef("extension_tools", (
+            "查询扩展及其可用状态。无参数列出扩展；指定 extension 返回工具名称、说明和 inputSchema；tools 可限定查询的工具名称。"
+            "查询不会执行扩展操作，也不会新增可直接调用的函数；执行操作须使用 extension_call。"
+        ),
             {"type": "object", "properties": {"extension": {"type": "string"}, "tools": {"type": "array", "items": {"type": "string"}}}, "additionalProperties": False}, self.describe))
-        registry.register(ToolDef("extension_call", "调用扩展工具。先通过extension_tools获取参数定义，然后提供extension、tool和arguments。",
+        registry.register(ToolDef("extension_call", (
+            "按 extension_tools 查询得到的定义执行扩展工具。提供 extension、tool 和 arguments，arguments 须符合该工具的 inputSchema。"
+            "扩展或工具不存在时重新查询；参数校验失败时按返回的错误和字段修正参数后再调用。结果由对应扩展工具返回。"
+        ),
             {"type": "object", "properties": {"extension": {"type": "string"}, "tool": {"type": "string"}, "arguments": {"type": "object"}}, "required": ["extension", "tool", "arguments"], "additionalProperties": False}, self.call))

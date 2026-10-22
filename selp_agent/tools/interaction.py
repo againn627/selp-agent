@@ -23,7 +23,12 @@ def register_interaction_tools(registry, backend):
         result = backend.interactions.request(context, title, fields, message)
         return ToolResult(json.dumps(result, ensure_ascii=False), status="cancelled" if result["status"] == "cancelled" else "ok")
 
-    registry.register(ToolDef("request_user_input", "向用户显示表单并等待提交或取消。密码字段的值会返回给模型。fields为空表示请求确认。",
+    registry.register(ToolDef("request_user_input", (
+        "向用户显示表单，并阻塞等待提交或取消；等待期间主 Agent 不继续执行其他工具。"
+        "返回 JSON：status 为 submitted 或 cancelled，values 为用户填写的字段值；仅 submitted 表示已提交，取消时 values 为空。"
+        "title 为标题，message 可补充问题背景；fields 最多 20 项，字段 name 不能重复，选择字段须提供 options。"
+        "fields=[] 用于请求确认。密码字段的值也会返回给模型。"
+    ),
         {"type": "object", "properties": {"title": {"type": "string", "maxLength": 160}, "message": {"type": "string"}, "fields": {"type": "array", "maxItems": 20, "items": {"type": "object", "properties": {"name": {"type": "string", "minLength": 1}, "label": {"type": "string"}, "type": {"enum": ["text", "textarea", "number", "select", "multiselect", "boolean", "password"]}, "required": {"type": "boolean"}, "options": {"type": "array", "items": {"type": "string"}}}, "required": ["name", "label", "type"], "additionalProperties": False}}}, "required": ["title", "fields"], "additionalProperties": False}, request_user_input))
 
     registry.register(ToolDef("credentials", "管理用户保存的密码：list列出名称与账号，get获取密码原文，save保存，delete删除。用户允许模型获取并使用这些密码。",
