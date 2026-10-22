@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import date
 from ..logging_utils import get_logger
 from ..llm.vision import render_content
@@ -10,7 +11,10 @@ from ..llm.vision import render_content
 logger = get_logger("selp_agent.agent.context")
 
 
-DEFAULT_SYSTEM_PROMPT = """\
+# 主 Agent 的完整正文模板；只有记忆策略和工作区信息随配置变化。
+# build_context 还会依次附加环境/日期、全局记忆、项目记忆和 Skill 列表。
+# 会话摘要作为另一条 system 消息发送；工具说明通过 tools 参数单独发送。
+SYSTEM_PROMPT_TEMPLATE = """\
 你是 Selp Agent，协助用户分析问题并完成开发和日常任务。默认使用中文，回答清楚、准确；先回答用户的问题，再给出支撑结论的关键依据。
 
 ## 工作方式
@@ -43,6 +47,33 @@ DEFAULT_SYSTEM_PROMPT = """\
 ## 外部项目运行环境
 - Selp Agent 自身工具和 Skill 可使用共享运行时。
 - 操作外部项目时，遵循项目文档和现有环境。仅在运行、安装或测试需要依赖且环境缺失时，为该项目创建环境并在其中安装依赖；避免全局安装或污染共享运行时。
+
+{memory_policy}
+{memory_files}
+
+## 当前工作区
+{workspace}
+"""
+
+AUTOMATIC_MEMORY_POLICY = """\
+## 长期记忆
+- 全局和当前项目的稳定记忆已加入上下文；事件记忆按需通过记忆 Agent 查询。
+- 用户要求长期记住或你发现对未来行动有关键价值的内容时，用 remember_memory 异步提交给记忆 Agent。普通小任务不记录；提交后不要声称已经保存。
+- 开始执行新任务时，用 ask_memory 查询是否有相关历史记忆；任务中出现可能需要过去经历、决策或教训的新问题，或用户明确要求查找记忆时，也应查询。将任务对象和目的整理成明确的查询主题。同一主题已有足够结果时不要重复查询。
+- 只有实际应用了事件记忆回答问题，才在最终回答末尾输出 [[memory-used:事件ID]]；多个 ID 用逗号分隔。该标记由后端移除，正文不要解释标记。
+"""
+
+MANUAL_MEMORY_POLICY = """\
+## 记忆
+- 用户明确要求长期记住或修改偏好时，先用 read_memory 读取维护规范（rules）和目标记忆，再用 save_memory 并传入目标记忆的 revision。局部修改优先使用 edits（old_string 必须唯一匹配，new_string 为空表示删除）；初始化或整体重写时提供 content，不能与 edits 同时使用。临时任务要求不写入长期记忆。
+"""
+
+MEMORY_FILES_TEMPLATE = """\
+## 记忆文件
+- 记忆维护规范：{rules}
+- 全局记忆：{global}
+- 当前项目记忆：{project}
+- 上述路径仅用于确认当前记忆范围；读取和保存必须使用 read_memory / save_memory
 """
 
 
@@ -52,37 +83,23 @@ def build_system_prompt(
     memory_paths: dict[str, str] | None = None,
     automatic_memory: bool = False,
 ) -> str:
-    """根据当前项目/工作区配置，生成完整系统提示词。"""
-    prompt = DEFAULT_SYSTEM_PROMPT.strip()
-    if automatic_memory:
-        prompt += (
-            "\n\n## 长期记忆\n"
-            "- 全局和当前项目的稳定记忆已加入上下文；事件记忆按需通过记忆 Agent 查询。\n"
-            "- 用户要求长期记住或你发现对未来行动有关键价值的内容时，用 remember_memory 异步提交给记忆 Agent。普通小任务不记录；提交后不要声称已经保存。\n"
-            "- 开始执行新任务时，用 ask_memory 查询是否有相关历史记忆；任务中出现可能需要过去经历、决策或教训的新问题，或用户明确要求查找记忆时，也应查询。将任务对象和目的整理成明确的查询主题。同一主题已有足够结果时不要重复查询。\n"
-            "- 只有实际应用了事件记忆回答问题，才在最终回答末尾输出 [[memory-used:事件ID]]；多个 ID 用逗号分隔。该标记由后端移除，正文不要解释标记。\n"
-        )
-    else:
-        prompt += (
-            "\n\n## 记忆\n"
-            "- 用户明确要求长期记住或修改偏好时，先用 read_memory 读取维护规范（rules）和目标记忆，再用 save_memory 并传入目标记忆的 revision。局部修改优先使用 edits（old_string 必须唯一匹配，new_string 为空表示删除）；初始化或整体重写时提供 content，不能与 edits 同时使用。临时任务要求不写入长期记忆。\n"
-        )
+    """填充主 Agent 正文；日期、记忆正文等由 build_context 继续注入。"""
+    memory_policy = AUTOMATIC_MEMORY_POLICY if automatic_memory else MANUAL_MEMORY_POLICY
+    memory_files = ""
     if memory_paths and not automatic_memory:
-        prompt += (
-            "\n\n## 记忆文件\n"
-            f"- 记忆维护规范：{memory_paths['rules']}\n"
-            f"- 全局记忆：{memory_paths['global']}\n"
-            f"- 当前项目记忆：{memory_paths['project']}\n"
-            "- 上述路径仅用于确认当前记忆范围；读取和保存必须使用 read_memory / save_memory\n"
-        )
+        memory_files = "\n" + MEMORY_FILES_TEMPLATE.format(**memory_paths).strip()
+
     if work_dir:
-        prompt += f"\n- 当前项目主目录：{work_dir}\n"
+        workspace = f"- 当前项目主目录：{work_dir}\n"
         if auxiliary_dirs:
-            prompt += "- 当前项目辅助目录：\n" + "\n".join(f"  - {path}" for path in auxiliary_dirs) + "\n"
-        prompt += "- 相对路径以当前项目主目录为基准；用户明确提供的绝对路径可以直接访问\n"
+            workspace += "- 当前项目辅助目录：\n" + "\n".join(f"  - {path}" for path in auxiliary_dirs) + "\n"
+        workspace += "- 相对路径以当前项目主目录为基准；用户明确提供的绝对路径可以直接访问"
     else:
-        prompt += "\n- 当前无固定项目目录，仅在用户需要的时候才访问文件系统（绝对禁止访问 selp-agent 目录）\n"
-    return prompt
+        workspace = "- 当前无固定项目目录，仅在用户需要的时候才访问文件系统（绝对禁止访问 selp-agent 目录）"
+
+    return SYSTEM_PROMPT_TEMPLATE.format(
+        memory_policy=memory_policy.strip(), memory_files=memory_files, workspace=workspace,
+    ).strip()
 
 
 def build_context(
@@ -101,7 +118,7 @@ def build_context(
     today = date.today()
     weekday_names = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
     weekday = weekday_names[today.weekday()]
-    system_sections.append(f"当前环境: Windows\n当前日期: {today.isoformat()} {weekday}")
+    system_sections.append(f"当前环境: {'Windows' if os.name == 'nt' else 'POSIX'}\n当前日期: {today.isoformat()} {weekday}")
 
     if global_memory.strip():
         system_sections.append(f"【全局记忆】\n{global_memory.strip()}")

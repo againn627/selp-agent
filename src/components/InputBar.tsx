@@ -1,5 +1,5 @@
 import { useRef, useCallback, useEffect, useState } from 'react'
-import { ChevronDown, FileText, Folder, FolderOpen, Image as ImageIcon, Plus, X } from 'lucide-react'
+import { FileText, FolderOpen, Image as ImageIcon, Plus, X } from 'lucide-react'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useAppStore } from '@/stores/appStore'
@@ -14,6 +14,7 @@ import {
   type PathAttachment,
 } from '@/utils/messageAttachments'
 import ImagePreview from './ImagePreview'
+import ProjectSelector from './ProjectSelector'
 
 export default function InputBar() {
   const { loading, statusText, contextTokens, contextLimit, contextEstimated, refreshContextTokens, editingMessage, sendMessage, stopMessage, rewindMessage, cancelEditing } = useChatStore()
@@ -229,17 +230,10 @@ export default function InputBar() {
       {draftActive && (
         <div className="input-bar__project-row">
           <div className="input-bar__project-control">
-            <div className="input-bar__project-select">
-              <Folder className="input-bar__project-icon" size={14} strokeWidth={1.7} aria-hidden="true" />
-              <select className="input-bar__project" aria-label="新会话项目" title={visibleProjects.find((project) => project.hash_id === draftProjectId)?.name} disabled={visibleProjects.length === 0} value={draftProjectId} onChange={(event) => {
-                useNewSessionDraftStore.getState().setProject(event.target.value)
-                useAppStore.getState().selectProject(event.target.value)
-              }}>
-                {visibleProjects.length === 0 && <option value="">暂无可用项目</option>}
-                {visibleProjects.map((project) => <option key={project.hash_id} value={project.hash_id}>{project.name}</option>)}
-              </select>
-              <ChevronDown className="input-bar__project-chevron" size={12} strokeWidth={1.7} aria-hidden="true" />
-            </div>
+            <ProjectSelector projects={visibleProjects} value={draftProjectId} onChange={(projectId) => {
+              useNewSessionDraftStore.getState().setProject(projectId)
+              useAppStore.getState().selectProject(projectId)
+            }} />
             <span className="input-bar__project-divider" aria-hidden="true" />
             <button type="button" className="input-bar__add-project" onClick={() => openProjectDialog()} title="新建项目" aria-label="新建项目">
               <Plus size={15} strokeWidth={1.8} aria-hidden="true" />

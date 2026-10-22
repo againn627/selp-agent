@@ -1,6 +1,6 @@
 export interface ContentPart { type: 'image' | 'file' | 'directory'; path: string; name?: string }
 export interface WorkspaceFilePreview { kind: 'image' | 'pdf' | 'text' | 'unsupported' | 'missing' | 'error'; content: string }
-export interface ContentPayload { parts?: ContentPart[]; status?: string; data?: Record<string, unknown> }
+export interface ContentPayload { parts?: ContentPart[]; status?: 'ok' | 'error' | 'cancelled'; data?: Record<string, unknown> }
 export interface BrowserTab { id: string; projectId: string; sessionId: string; url: string; title: string; back: boolean; forward: boolean }
 export interface BrowserState { tabs: BrowserTab[]; activeId: string; paused: boolean; owner: string; status: string }
 export interface FormField { name: string; label: string; type: 'text' | 'textarea' | 'number' | 'select' | 'multiselect' | 'boolean' | 'password'; required?: boolean; options?: string[] }
@@ -280,7 +280,7 @@ export interface Skill {
 }
 
 // ─── Runtime ─────────────────────────────────
-export type RuntimeComponentId = 'python' | 'node'
+export type RuntimeComponentId = 'python' | 'node' | 'shell'
 export type RuntimeComponentState = 'not_installed' | 'installing' | 'ready' | 'error'
 
 export interface RuntimeComponentStatus {
@@ -290,6 +290,7 @@ export interface RuntimeComponentStatus {
   phase: 'waiting' | 'preparing' | 'downloading' | 'extracting' | 'installing' | 'verifying' | null
   version: string | null
   path: string
+  managed: boolean
   error: string | null
 }
 

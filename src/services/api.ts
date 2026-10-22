@@ -108,6 +108,8 @@ export interface ChangedFile {
   status: 'added' | 'modified' | 'deleted'
   added: number
   deleted: number
+  added_chars?: number | null
+  deleted_chars?: number | null
   note: string
   diff?: string
 }

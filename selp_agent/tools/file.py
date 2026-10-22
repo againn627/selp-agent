@@ -1,17 +1,22 @@
 """file: 文件读写工具"""
 
+import json
 import os
+import re
+import stat
 import sys
+import tempfile
 from pathlib import Path
 
 from .base import ToolDef, ToolRegistry, ToolResult
 from ..config import resolve_project_path
 from ..llm.vision import IMAGE_EXTENSIONS, MAX_IMAGE_BYTES, image_data_url
 from ..memory.file_memory import RULES_PATH
-from ..text_edit import replace_text
+from ..text_edit import compare_text, replace_text
 
 
 _APP_ROOT: Path | None = None
+_MAX_READ_CHARS = 20_000
 
 
 def _get_app_root() -> Path:
@@ -44,7 +49,9 @@ def _is_memory_rules_path(p: Path) -> bool:
     return p.resolve() == RULES_PATH.resolve()
 
 
-def _read_file(path: str, lines: int | None = None, offset: int = 1, context=None) -> str:
+def _read_file(path: str, lines: int = 200, offset: int = 1, column: int = 1, context=None) -> ToolResult:
+    if not 1 <= lines <= 500 or offset < 1 or column < 1:
+        return ToolResult.error("lines 必须在 1 到 500 之间，offset 和 column 必须 >= 1。", "INVALID_ARGUMENT")
     requested = Path(path).expanduser().resolve()
     if _is_memory_rules_path(requested):
         p = requested
@@ -52,142 +59,264 @@ def _read_file(path: str, lines: int | None = None, offset: int = 1, context=Non
         try:
             p = resolve_project_path(path, (context or {}).get("project"))
         except ValueError as exc:
-            return str(exc)
+            return ToolResult.error(str(exc))
     if _is_restricted_path(p):
-        return f"不允许访问 selp-agent 项目目录: {p}"
+        return ToolResult.error(f"不允许访问 selp-agent 项目目录: {p}")
     if not p.exists():
-        return f"文件不存在: {p}"
+        return ToolResult.error(f"文件不存在: {p}")
     if p.is_dir():
-        return f"路径是目录: {p}"
+        return ToolResult.error(f"路径是目录: {p}")
     try:
-        with open(p, encoding="utf-8") as f:
-            all_lines = f.readlines()
-            start = max(0, offset - 1)
-            end = start + lines if lines else len(all_lines)
-            return "".join(all_lines[start:end])
+        with open(p, encoding="utf-8-sig") as f:
+            all_lines = f.read().splitlines()
+        total = len(all_lines)
+        if offset <= total and column > len(all_lines[offset - 1]) + 1:
+            return ToolResult.error("column 超过该行末尾；请使用上次返回的 next_column。", "INVALID_ARGUMENT")
+        content: list[str] = []
+        remaining = _MAX_READ_CHARS
+        next_offset = min(offset, total + 1)
+        next_column = 1
+        end_line = None
+        for index in range(offset - 1, min(offset - 1 + lines, total)):
+            start_column = column - 1 if index == offset - 1 else 0
+            text = all_lines[index][start_column:]
+            prefix = f"{index + 1}: " if start_column == 0 else f"{index + 1}（从第 {start_column + 1} 列）: "
+            if remaining <= len(prefix) + 1:
+                next_offset, next_column = index + 1, start_column + 1
+                break
+            # Budget the JSON-escaped content, so quotes/tabs and generated
+            # single-line files cannot silently blow past the output limit.
+            low, high = 0, min(len(text), remaining)
+            while low < high:
+                middle = (low + high + 1) // 2
+                if len(json.dumps(prefix + text[:middle], ensure_ascii=False)) <= remaining:
+                    low = middle
+                else:
+                    high = middle - 1
+            taken = low
+            content.append(prefix + text[:taken])
+            remaining -= len(json.dumps(prefix + text[:taken], ensure_ascii=False))
+            end_line = index + 1
+            if taken < len(text):
+                next_offset, next_column = index + 1, start_column + taken + 1
+                break
+            next_offset, next_column = index + 2, 1
+        has_more = next_offset <= total
+        metadata = {
+            "path": str(p), "start_line": offset, "start_column": column,
+            "end_line": end_line, "total_lines": total, "has_more": has_more,
+            "next_offset": next_offset if has_more else None,
+            "next_column": next_column if has_more else None,
+        }
+        data = {**metadata, "content": "\n".join(content),
+                "note": "行号和列位置前缀仅供定位，不属于源码；edit_file 的 old_string 不要包含这些前缀。"}
+        return ToolResult(json.dumps(data, ensure_ascii=False, indent=2), data=metadata)
     except UnicodeDecodeError:
-        return f"无法以文本方式读取: {p}"
+        return ToolResult.error(f"无法以文本方式读取: {p}")
     except Exception as e:
-        return f"读取失败: {e}"
+        return ToolResult.error(f"读取失败: {e}")
 
 
 def _read_image(path: str, context=None) -> str | ToolResult:
     try:
         p = resolve_project_path(path, (context or {}).get("project"))
     except ValueError as exc:
-        return str(exc)
+        return ToolResult.error(str(exc))
     if _is_restricted_path(p):
-        return f"不允许访问 selp-agent 项目目录: {p}"
+        return ToolResult.error(f"不允许访问 selp-agent 项目目录: {p}")
     if not p.is_file():
-        return f"图片文件不存在: {p}"
+        return ToolResult.error(f"图片文件不存在: {p}")
     if p.suffix.lower() not in IMAGE_EXTENSIONS:
-        return f"不支持的图片格式: {p.suffix}"
+        return ToolResult.error(f"不支持的图片格式: {p.suffix}")
     try:
         if p.stat().st_size > MAX_IMAGE_BYTES:
-            return f"图片超过 {MAX_IMAGE_BYTES // 1024 // 1024} MB 限制: {p}"
+            return ToolResult.error(f"图片超过 {MAX_IMAGE_BYTES // 1024 // 1024} MB 限制: {p}")
     except OSError as exc:
-        return f"读取图片失败: {exc}"
+        return ToolResult.error(f"读取图片失败: {exc}")
     image_url = image_data_url(str(p))
     if image_url is None:
-        return f"读取图片失败: {p}"
+        return ToolResult.error(f"读取图片失败: {p}")
     return ToolResult(f"已读取图片：{p}", parts=[{"type": "image", "path": str(p)}])
 
 
 def _write_text(path: Path, content: str, recorder) -> None:
     before = recorder.capture_before(path) if recorder is not None else None
     try:
-        with open(path, "w", encoding="utf-8") as file:
-            file.write(content)
+        # Share edit_file's byte-preserving writer, avoiding the OS-dependent
+        # newline translation previously performed by text-mode open().
+        _write_edited_bytes(path, content.encode("utf-8"))
     finally:
         if recorder is not None:
             recorder.capture_after(path, before)
 
 
-def _write_file(path: str, content: str, context=None) -> str:
+def _change_statistics(before: bytes, after: bytes) -> dict:
+    try:
+        if b"\0" in before or b"\0" in after:
+            raise UnicodeError
+        result = compare_text(before.decode("utf-8"), after.decode("utf-8"))
+        return {key: result[key] for key in ("added_chars", "deleted_chars", "note")}
+    except UnicodeError:
+        return {"added_chars": None, "deleted_chars": None, "note": "非 UTF-8 文本，无法统计字符变更"}
+
+
+def _change_line(change: dict) -> str:
+    label = {"added": "新增", "modified": "修改"}[change["status"]]
+    text = f"{label}：{change['path']}"
+    if change["added_chars"] is not None:
+        text += f"（新增 {change['added_chars']}、删除 {change['deleted_chars']} 字符）"
+    if change["note"]:
+        text += f"；{change['note']}"
+    return text
+
+
+def _write_file(path: str, content: str, context=None) -> str | ToolResult:
     try:
         p = resolve_project_path(path, (context or {}).get("project"))
     except ValueError as exc:
-        return str(exc)
+        return ToolResult.error(str(exc))
     if _is_restricted_path(p):
-        return f"不允许访问 selp-agent 项目目录: {p}"
+        return ToolResult.error(f"不允许访问 selp-agent 项目目录: {p}")
     if _is_memory_rules_path(p):
-        return f"不允许修改记忆维护规范文件: {p}"
+        return ToolResult.error(f"不允许修改记忆维护规范文件: {p}")
     recorder = (context or {}).get("change_recorder")
     p.parent.mkdir(parents=True, exist_ok=True)
     try:
+        existed = p.exists()
+        original = p.read_bytes() if existed else b""
         _write_text(p, content, recorder)
-        return f"已写入: {p} ({len(content)} 字符)"
+        change = {"path": str(p), "status": "modified" if existed else "added",
+                  **_change_statistics(original, content.encode("utf-8"))}
+        return ToolResult("已更新以下文件：\n" + _change_line(change), data={"changes": [change]})
     except Exception as e:
-        return f"写入失败: {e}"
+        return ToolResult.error(f"写入失败: {e}")
 
 
-def _edit_file(path: str, old_string: str, new_string: str, replace_all: bool = False, context=None) -> str:
-    try:
-        p = resolve_project_path(path, (context or {}).get("project"))
-    except ValueError as exc:
-        return str(exc)
-    if _is_restricted_path(p):
-        return f"不允许访问 selp-agent 项目目录: {p}"
-    if _is_memory_rules_path(p):
-        return f"不允许修改记忆维护规范文件: {p}"
-    recorder = (context or {}).get("change_recorder")
+def _replace_file_text(content: str, old: str, new: str, replace_all: bool) -> str:
+    """Reuse exact-match rules while retaining untouched line endings."""
+    def normalise(text: str) -> str:
+        return text.replace("\r\n", "\n").replace("\r", "\n")
+    old, new = normalise(old), normalise(new)
+    replace_text(normalise(content), old, new, replace_all)
+    if old == new:
+        return content
+    first_ending = re.search(r"\r\n|\r|\n", content)
+    ending = first_ending.group() if first_ending else "\n"
+    pattern = r"(?:\r\n|\r|\n)".join(re.escape(line) for line in old.split("\n"))
+    return re.sub(pattern, lambda _: new.replace("\n", ending), content, count=0 if replace_all else 1)
 
-    # 文件不存在时，空 old_string 表示创建新文件
-    if not p.exists():
-        if old_string == "":
-            p.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                _write_text(p, new_string, recorder)
-                return f"已创建: {p} ({len(new_string)} 字符)"
-            except Exception as e:
-                return f"创建文件失败: {e}"
-        return f"文件不存在: {p}"
 
-    if p.is_dir():
-        return f"路径是目录: {p}"
-
-    try:
-        with open(p, encoding="utf-8") as f:
-            content = f.read()
-    except UnicodeDecodeError:
-        return f"无法以文本方式读取: {p}"
-    except Exception as e:
-        return f"读取失败: {e}"
-
-    # 空 old_string 仅在文件为空时允许（等同于初始化内容）
-    if old_string == "":
-        if content != "":
-            return " old_string 为空时只能用于创建新文件或覆盖空文件"
+def _prepare_file_edits(edits: list[dict], project) -> tuple[dict[Path, bytes | None], dict[Path, bytes]]:
+    before: dict[Path, bytes | None] = {}
+    contents: dict[Path, str] = {}
+    for number, edit in enumerate(edits, 1):
         try:
-            _write_text(p, new_string, recorder)
-            return f"已写入: {p} ({len(new_string)} 字符)"
-        except Exception as e:
-            return f"写入失败: {e}"
+            if not edit["path"].strip():
+                raise ValueError("path 不能为空")
+            path = resolve_project_path(edit["path"], project)
+            if _is_restricted_path(path):
+                raise ValueError(f"不允许修改 selp-agent 项目目录: {path}")
+            if _is_memory_rules_path(path):
+                raise ValueError(f"不允许修改记忆维护规范文件: {path}")
+            if path.is_dir():
+                raise ValueError(f"路径是目录: {path}")
+            if path not in before:
+                before[path] = path.read_bytes() if path.exists() else None
+                contents[path] = before[path].decode("utf-8") if before[path] is not None else ""
+            old, new = edit["old_string"], edit["new_string"]
+            if old == "":
+                if contents[path] not in {"", "\ufeff"}:
+                    raise ValueError("old_string 为空时只能创建新文件或初始化空文件")
+                contents[path] += new
+            else:
+                if before[path] is None and contents[path] == "":
+                    raise ValueError(f"文件不存在: {path}")
+                contents[path] = _replace_file_text(contents[path], old, new, edit.get("replace_all", False))
+        except (ValueError, OSError) as exc:
+            raise ValueError(f"第 {number} 处编辑（{edit['path']}）：{exc}") from exc
+    after = {path: content.encode("utf-8") for path, content in contents.items()}
+    for path in after:
+        for parent in path.parents:
+            if parent.is_file() or parent in after:
+                raise ValueError(f"父路径是文件，不能创建子文件: {parent}")
+    return before, after
 
-    if old_string == new_string:
-        return "old_string 和 new_string 相同，无需修改"
 
+def _write_edited_bytes(path: Path, content: bytes) -> None:
+    """Replace one file completely, preserving bytes and existing permissions."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=".selp-edit-", dir=path.parent)
     try:
-        updated = replace_text(content, old_string, new_string, replace_all)
-    except ValueError as exc:
-        return str(exc)
+        with os.fdopen(descriptor, "wb") as file:
+            file.write(content)
+        if path.exists():
+            os.chmod(temporary, stat.S_IMODE(path.stat().st_mode))
+        os.replace(temporary, path)
+    finally:
+        temporary_path = Path(temporary)
+        if temporary_path.exists():
+            # A failed replacement of a read-only Windows file must not leave
+            # behind the read-only temporary copy we created.
+            temporary_path.chmod(stat.S_IWRITE | stat.S_IREAD)
+            temporary_path.unlink()
 
+
+def _edit_file(edits: list[dict], context=None) -> ToolResult:
+    context = context or {}
+    cancelled = context.get("cancelled") or {}
+    if cancelled.get("value"):
+        return ToolResult("编辑已取消，未修改任何文件。", status="cancelled")
     try:
-        _write_text(p, updated, recorder)
-        return f"已更新: {p}（替换 {'全部' if replace_all else '1'} 处，共 {len(updated)} 字符）"
-    except Exception as e:
-        return f"写入失败: {e}"
+        if not edits:
+            raise ValueError("edits 不能为空")
+        before, after = _prepare_file_edits(edits, context.get("project"))
+    except (ValueError, OSError) as exc:
+        return ToolResult.error(f"编辑校验失败：{exc}\n未修改任何文件。", "EDIT_VALIDATION_FAILED")
+    changes = [
+        {"path": str(path), "status": "added" if before[path] is None else "modified",
+         **_change_statistics(before[path] or b"", content)}
+        for path, content in after.items() if content != before[path]
+    ]
+    if not changes:
+        return ToolResult("无需修改。", data={"changes": []})
+    applied: list[dict] = []
+    recorder = context.get("change_recorder")
+
+    def summary() -> str:
+        return "\n".join(_change_line(change) for change in applied)
+
+    for change in changes:
+        path = Path(change["path"])
+        if cancelled.get("value"):
+            text = "编辑已取消。" + ("\n已完成以下文件：\n" + summary() if applied else "未修改任何文件。")
+            return ToolResult(text, status="cancelled", data={"changes": applied})
+        try:
+            current = path.read_bytes() if path.exists() else None
+            if current != before[path]:
+                raise ValueError("文件在编辑校验后发生变化，请重新读取后提交编辑")
+            captured = recorder.capture_before(path) if recorder is not None else None
+            try:
+                _write_edited_bytes(path, after[path])
+                applied.append(change)
+            finally:
+                if recorder is not None:
+                    recorder.capture_after(path, captured)
+        except (ValueError, OSError) as exc:
+            text = f"写入失败：{path}：{exc}"
+            text += "\n已完成以下文件：\n" + summary() if applied else "\n未修改任何文件。"
+            return ToolResult.error(text, "EDIT_APPLY_FAILED", changes=applied, failed_path=str(path))
+    return ToolResult("已更新以下文件：\n" + summary(), data={"changes": applied})
 
 
-def _list_files(path: str = ".", context=None) -> str:
+def _list_files(path: str = ".", context=None) -> str | ToolResult:
     try:
         p = resolve_project_path(path, (context or {}).get("project"))
     except ValueError as exc:
-        return str(exc)
+        return ToolResult.error(str(exc))
     if _is_restricted_path(p):
-        return f"不允许访问 selp-agent 项目目录: {p}"
+        return ToolResult.error(f"不允许访问 selp-agent 项目目录: {p}")
     if not p.is_dir():
-        return f"不是目录: {p}"
+        return ToolResult.error(f"不是目录: {p}")
     items = sorted(os.listdir(p))
     lines = []
     for name in items[:50]:
@@ -200,15 +329,18 @@ def _list_files(path: str = ".", context=None) -> str:
 def register_file_tools(registry: ToolRegistry) -> None:
     registry.register(ToolDef(
         name="read_file",
-        description="读取文件的部分内容。",
+        description="按行读取 UTF-8 文本，默认 200 行、最多 500 行和约 20000 字符。返回绝对路径、真实行号、总行数及续读位置。"
+                    "has_more=true 时保持 path 不变，按 next_offset 和 next_column 继续读取；超长单行也可续读。行号前缀不是源码。",
         parameters={
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "文件路径"},
-                "lines": {"type": "integer", "description": "读取多少行"},
-                "offset": {"type": "integer", "description": "从第几行开始读（从 1 开始）", "default": 1},
+                "lines": {"type": "integer", "minimum": 1, "maximum": 500, "default": 200, "description": "本次最多读取多少行"},
+                "offset": {"type": "integer", "minimum": 1, "description": "起始行号，从 1 开始", "default": 1},
+                "column": {"type": "integer", "minimum": 1, "description": "起始行内的字符位置，从 1 开始；续读超长行时传 next_column", "default": 1},
             },
             "required": ["path"],
+            "additionalProperties": False,
         },
         handler=_read_file,
     ))
@@ -224,7 +356,7 @@ def register_file_tools(registry: ToolRegistry) -> None:
     ))
     registry.register(ToolDef(
         name="write_file",
-        description="写入或覆盖文件。",
+        description="创建或整体覆盖文件；局部代码修改使用 edit_file，可一次提交多处替换。",
         parameters={
             "type": "object",
             "properties": {
@@ -237,16 +369,36 @@ def register_file_tools(registry: ToolRegistry) -> None:
     ))
     registry.register(ToolDef(
         name="edit_file",
-        description="编辑文件：通过 old_string 定位并替换为 new_string。",
+        description=(
+            "通过 edits 数组一次编辑一个或多个文件；同一文件可出现多次，每组 old_string/new_string 按数组顺序在内存中替换，"
+            "后续编辑匹配前面编辑完成后的内容。每个 old_string 默认必须唯一匹配；replace_all=true 可替换该段文本的全部匹配。"
+            "old_string 为空只能创建新文件或初始化空文件，new_string 为空表示删除匹配文本。"
+            "全部编辑和路径校验成功后，每个文件一次写入；任何一处匹配失败都不写入，并返回编辑序号和原因。"
+            "相对 path 以当前项目主目录为基准；辅助项目可传绝对路径。old_string 不要包含 read_file 的行号前缀。"
+            "写入失败或取消时会说明已完成哪些文件；成功返回中文新增/修改清单。"
+        ),
         parameters={
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "文件路径"},
-                "old_string": {"type": "string", "description": "要替换的文本（尽量提供唯一上下文）"},
-                "new_string": {"type": "string", "description": "替换后的新文本"},
-                "replace_all": {"type": "boolean", "description": "是否替换所有匹配项（默认 false）", "default": False},
+                "edits": {
+                    "type": "array",
+                    "minItems": 1,
+                    "description": "按顺序执行的编辑列表，可以包含同一文件的多处修改或多个文件。",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string", "minLength": 1, "description": "本处编辑的文件路径，必传"},
+                            "old_string": {"type": "string", "description": "要替换的原文，提供足够上下文使其唯一匹配"},
+                            "new_string": {"type": "string", "description": "替换后的新文本，空字符串表示删除匹配文本"},
+                            "replace_all": {"type": "boolean", "default": False, "description": "是否替换该段原文的全部匹配"},
+                        },
+                        "required": ["path", "old_string", "new_string"],
+                        "additionalProperties": False,
+                    },
+                },
             },
-            "required": ["path", "old_string", "new_string"],
+            "required": ["edits"],
+            "additionalProperties": False,
         },
         handler=_edit_file,
     ))

@@ -1,16 +1,23 @@
 """search: 基于 ripgrep 的快速文件查找工具"""
 
+import base64
+import json
 import subprocess
 import sys
+import tempfile
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
-from .base import ToolDef, ToolRegistry
+from .base import ToolDef, ToolRegistry, ToolResult
 from ..config import resolve_project_path
 
 # ripgrep 二进制路径（项目自带，无需用户安装）
 _VENDOR_DIR = Path(__file__).parent.parent / "vendor"
 _RG_PATH = _VENDOR_DIR / "rg.exe"
 _SUBPROCESS_CREATION_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_MAX_PAGE_CHARS = 20_000
+_MAX_LINE_CHARS = 4_000
+_MAX_PAGE_SIZE = 500
 
 # selp-agent 自身代码目录（禁止搜索）
 _APP_ROOT = None
@@ -45,69 +52,159 @@ def _rg_bin() -> str:
     return "rg"
 
 
-def _glob_files(pattern: str, path: str = ".", context=None) -> str:
-    """通过 ripgrep --files + --glob 快速查找文件。"""
+def _rg_text(value: dict) -> str:
+    if "text" in value:
+        return value["text"]
+    return base64.b64decode(value.get("bytes", "")).decode("utf-8", errors="replace")
+
+
+def _entries(output, root: Path, mode: str) -> Iterator[dict]:
+    for raw_line in output:
+        line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+        if not line:
+            continue
+        if mode == "content":
+            record = json.loads(line)
+            if record["type"] not in {"match", "context"}:
+                continue
+            data = record["data"]
+            text = _rg_text(data["lines"]).rstrip("\r\n")
+            yield {
+                "path": str((root / _rg_text(data["path"])).resolve()),
+                "line": data["line_number"],
+                "kind": record["type"],
+                "text": text[:_MAX_LINE_CHARS],
+                "text_truncated": len(text) > _MAX_LINE_CHARS,
+            }
+        elif mode == "count":
+            name, count = line.rsplit(":", 1)
+            yield {"path": str((root / name).resolve()), "count": int(count)}
+        else:
+            yield {"path": str((root / line).resolve())}
+
+
+def _result_page(entries: Iterable[dict], *, root: Path, pattern: str, mode: str,
+                 offset: int, head_limit: int, include_hidden: bool, respect_ignore: bool,
+                 search_path: Path | None = None) -> ToolResult:
+    shown: list[dict] = []
+    chars = 0
+    has_more = False
+    for index, entry in enumerate(entries):
+        if index < offset:
+            continue
+        size = len(json.dumps(entry, ensure_ascii=False))
+        if len(shown) >= head_limit or (shown and chars + size > _MAX_PAGE_CHARS):
+            has_more = True
+            break
+        shown.append(entry)
+        chars += size
+    metadata = {
+        "path": str(search_path or root), "cwd": str(root), "pattern": pattern, "output_mode": mode,
+        "offset": offset, "returned": len(shown), "has_more": has_more,
+        "next_offset": offset + len(shown) if has_more else None,
+        "include_hidden": include_hidden, "respect_ignore": respect_ignore,
+    }
+    while True:
+        metadata.update(returned=len(shown), has_more=has_more,
+                        next_offset=offset + len(shown) if has_more else None)
+        data = {**metadata, "results": shown}
+        if any(entry.get("text_truncated") for entry in shown):
+            data["note"] = "部分超长行仅显示前 4000 字符；请按 path 和 line 调用 read_file 查看原文。"
+        text = json.dumps(data, ensure_ascii=False, indent=2)
+        if len(text) <= _MAX_PAGE_CHARS:
+            return ToolResult(text, data=metadata)
+        if len(shown) <= 1:
+            return ToolResult.error("单条搜索结果超过输出预算，请缩小搜索模式或目标路径。", "OUTPUT_LIMIT")
+        shown.pop()
+        has_more = True
+
+
+def _run_search(args: list[str], root: Path, *, pattern: str, mode: str,
+                offset: int, head_limit: int, include_hidden: bool, respect_ignore: bool,
+                search_path: Path | None = None) -> ToolResult:
+    if offset < 0 or not 1 <= head_limit <= _MAX_PAGE_SIZE:
+        return ToolResult.error("offset 必须 >= 0，head_limit 必须在 1 到 500 之间。", "INVALID_ARGUMENT")
+    flags = ["--color", "never", "--sort", "path"]
+    if include_hidden:
+        flags.append("--hidden")
+    if not respect_ignore:
+        flags.append("--no-ignore")
+    # Even explicit hidden-file searches should not traverse Git's object store.
+    flags.extend(["--glob", "!**/.git/**", "--glob", "!**/.git"])
+    try:
+        # Spool rg output instead of accumulating an entire repository search in
+        # memory. Only the requested, bounded page is returned to the model.
+        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+            result = subprocess.run(
+                [_rg_bin(), *flags, *args], cwd=str(root), stdout=output, stderr=errors,
+                timeout=60, creationflags=_SUBPROCESS_CREATION_FLAGS,
+            )
+            if result.returncode not in (0, 1):
+                errors.seek(0)
+                detail = errors.read(8000).decode("utf-8", errors="replace").strip()
+                return ToolResult.error(f"搜索失败: {detail or f'退出码 {result.returncode}'}",
+                                        "SEARCH_ERROR", exit_code=result.returncode)
+            output.seek(0)
+            return _result_page(_entries(output, root, mode), root=root, pattern=pattern, mode=mode,
+                                offset=offset, head_limit=head_limit,
+                                include_hidden=include_hidden, respect_ignore=respect_ignore, search_path=search_path)
+    except FileNotFoundError:
+        return ToolResult.error("ripgrep (rg) 未找到，请确保 rg.exe 在 vendor/ 目录或系统 PATH 中。", "RG_NOT_FOUND")
+    except subprocess.TimeoutExpired:
+        return ToolResult.error("搜索超时（60秒）；本次没有取得完整结果，请缩小搜索范围。", "TIMEOUT")
+
+
+def _glob_files(pattern: str, path: str, offset: int = 0, head_limit: int = 200,
+                include_hidden: bool = False, respect_ignore: bool = True, context=None) -> ToolResult:
+    """所有相对 glob 均相对于指定的搜索根目录。"""
+    if not path.strip():
+        return ToolResult.error("path 不能为空；请明确指定搜索目录。", "INVALID_ARGUMENT")
     try:
         p = resolve_project_path(path, (context or {}).get("project"))
     except ValueError as exc:
-        return str(exc)
+        return ToolResult.error(str(exc))
     if _is_restricted_path(p):
-        return f"不允许搜索 selp-agent 项目目录: {p}"
+        return ToolResult.error(f"不允许搜索 selp-agent 项目目录: {p}")
     if not p.is_dir():
-        return f"不是目录: {p}"
+        return ToolResult.error(f"不是目录: {p}")
 
-    try:
-        result = subprocess.run(
-            [_rg_bin(), "--files", "--glob", pattern, "--sort", "modified", str(p)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=60,
-            creationflags=_SUBPROCESS_CREATION_FLAGS,
-        )
-    except FileNotFoundError:
-        return "ripgrep (rg) 未找到，请确保 rg.exe 在 vendor/ 目录或系统 PATH 中"
-    except subprocess.TimeoutExpired:
-        return "搜索超时（60秒）"
-
-    stdout = result.stdout or ""
-    stderr = result.stderr or ""
-
-    if result.returncode != 0 and stderr:
-        return f"搜索失败: {stderr.strip()}"
-
-    lines = [line.strip() for line in stdout.splitlines() if line.strip()]
-    if not lines:
-        return f"未找到匹配的文件: {pattern}"
-
-    shown = lines[:300]
-    remainder = f"\n仅显示前 300 个文件；请缩小路径或搜索模式。" if len(lines) > 300 else ""
-    return f"找到 {len(lines)} 个文件（模式: {pattern}）:\n" + "\n".join(shown) + remainder
+    return _run_search(["--files", "--glob", pattern, "--", "."], p,
+                       pattern=pattern, mode="files_with_matches", offset=offset, head_limit=head_limit,
+                       include_hidden=include_hidden, respect_ignore=respect_ignore)
 
 
 def _grep_files(
     pattern: str,
-    path: str = ".",
+    path: str,
     file_type: str | None = None,
     output_mode: str = "files_with_matches",
     ignore_case: bool = False,
     context_lines: int = 0,
     head_limit: int = 50,
+    offset: int = 0,
+    include_hidden: bool = False,
+    respect_ignore: bool = True,
     context=None,
-) -> str:
+) -> ToolResult:
     """通过 ripgrep 按文件内容搜索。"""
+    if not path.strip():
+        return ToolResult.error("path 不能为空；请明确指定搜索目录或文件。", "INVALID_ARGUMENT")
     try:
         p = resolve_project_path(path, (context or {}).get("project"))
     except ValueError as exc:
-        return str(exc)
+        return ToolResult.error(str(exc))
     if _is_restricted_path(p):
-        return f"不允许搜索 selp-agent 项目目录: {p}"
+        return ToolResult.error(f"不允许搜索 selp-agent 项目目录: {p}")
     if not p.exists():
-        return f"路径不存在: {p}"
+        return ToolResult.error(f"路径不存在: {p}")
 
-    args = [_rg_bin()]
+    root = p if p.is_dir() else p.parent
+    target = "." if p.is_dir() else f"./{p.name}"
+    args = ["--with-filename"]
 
     # 输出模式
     if output_mode == "content":
-        pass  # rg 默认输出匹配行内容
+        args.extend(["--json", "--line-number"])
     elif output_mode == "count":
         args.append("--count")
     else:
@@ -118,50 +215,32 @@ def _grep_files(
         args.append("-i")
 
     # 上下文行数
-    if context_lines > 0:
+    if output_mode == "content" and context_lines > 0:
         args.extend(["-C", str(context_lines)])
 
     # 按文件类型过滤
     if file_type:
         args.extend(["--type", file_type])
 
-    # 限制结果数量
-    if head_limit > 0:
-        args.extend(["-m", str(head_limit)])
-
-    args.extend([pattern, str(p)])
-
-    try:
-        result = subprocess.run(
-            args, capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=60,
-            creationflags=_SUBPROCESS_CREATION_FLAGS,
-        )
-    except FileNotFoundError:
-        return "ripgrep (rg) 未找到，请确保 rg.exe 在 vendor/ 目录或系统 PATH 中"
-    except subprocess.TimeoutExpired:
-        return "搜索超时（60秒）"
-
-    stdout = result.stdout or ""
-    stderr = result.stderr or ""
-
-    if result.returncode == 1:
-        # rg returncode 1 = 没有匹配
-        return f"未找到匹配内容: {pattern}"
-    if result.returncode != 0 and stderr:
-        return f"搜索失败: {stderr.strip()}"
-
-    if not stdout:
-        return f"未找到匹配内容: {pattern}"
-
-    return stdout
+    args.extend(["--", pattern, target])
+    return _run_search(args, root, pattern=pattern, mode=output_mode,
+                       offset=offset, head_limit=head_limit,
+                       include_hidden=include_hidden, respect_ignore=respect_ignore, search_path=p)
 
 
 def register_search_tools(registry: ToolRegistry) -> None:
+    page_properties = {
+        "offset": {"type": "integer", "minimum": 0, "default": 0,
+                   "description": "从第几条结果开始（从 0 开始）；续查传上次的 next_offset，其他搜索参数保持一致。"},
+        "head_limit": {"type": "integer", "minimum": 1, "maximum": _MAX_PAGE_SIZE,
+                       "description": "本页的全局条目上限（不是每个文件的上限）；还受 20000 字符预算限制，以 has_more/next_offset 判断是否需要续查。"},
+        "include_hidden": {"type": "boolean", "default": False, "description": "是否搜索隐藏文件和目录；始终排除 .git。"},
+        "respect_ignore": {"type": "boolean", "default": True, "description": "是否遵循 .gitignore 等忽略规则；调查被忽略的配置或文件时可设为 false。"},
+    }
     registry.register(ToolDef(
         name="glob_files",
         description="按文件名模式快速查找文件，支持 glob 通配符（**/*.py, src/**/*.ts, *.json 等）。"
-                    "基于 ripgrep 实现，比逐层 list_files 遍历快得多。",
+                    "pattern 相对于 path，不受安装目录影响。返回绝对路径、has_more 和 next_offset；默认每页 200 条。",
         parameters={
             "type": "object",
             "properties": {
@@ -171,11 +250,13 @@ def register_search_tools(registry: ToolRegistry) -> None:
                 },
                 "path": {
                     "type": "string",
-                    "description": "搜索的根目录，默认为当前目录",
-                    "default": ".",
+                    "minLength": 1,
+                    "description": "必传的搜索根目录；相对路径以当前项目主目录为基准，主目录传 .，辅助项目传其目录。",
                 },
+                **page_properties,
             },
-            "required": ["pattern"],
+            "required": ["pattern", "path"],
+            "additionalProperties": False,
         },
         handler=_glob_files,
     ))
@@ -183,7 +264,8 @@ def register_search_tools(registry: ToolRegistry) -> None:
     registry.register(ToolDef(
         name="grep_files",
         description="按文件内容搜索，支持正则表达式。"
-                    "基于 ripgrep 实现，可指定文件类型、大小写、上下文行等。",
+                    "content 返回绝对路径、真实行号和 match/context；默认每页 50 条。"
+                    "结果按路径排序，head_limit 是全局条目上限（包含上下文行）；has_more=true 时不能视为完整结果。",
         parameters={
             "type": "object",
             "properties": {
@@ -193,8 +275,8 @@ def register_search_tools(registry: ToolRegistry) -> None:
                 },
                 "path": {
                     "type": "string",
-                    "description": "搜索的根目录或文件，默认为当前目录",
-                    "default": ".",
+                    "minLength": 1,
+                    "description": "必传的搜索目录或文件；相对路径以当前项目主目录为基准，主目录传 .，辅助项目传其目录。",
                 },
                 "file_type": {
                     "type": "string",
@@ -213,16 +295,15 @@ def register_search_tools(registry: ToolRegistry) -> None:
                 },
                 "context_lines": {
                     "type": "integer",
+                    "minimum": 0,
+                    "maximum": 20,
                     "description": "匹配行上下文的行数（仅在 content 模式下有效）",
                     "default": 0,
                 },
-                "head_limit": {
-                    "type": "integer",
-                    "description": "限制匹配结果数量，默认 50，设为 0 不限制",
-                    "default": 50,
-                },
+                **page_properties,
             },
-            "required": ["pattern"],
+            "required": ["pattern", "path"],
+            "additionalProperties": False,
         },
         handler=_grep_files,
     ))

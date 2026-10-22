@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import inspect
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, ValidationError
 import json
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -17,6 +17,10 @@ class ToolResult:
     parts: list[dict] = field(default_factory=list)
     status: str = "ok"
     data: dict = field(default_factory=dict)
+
+    @classmethod
+    def error(cls, text: str, code: str = "TOOL_ERROR", **data: Any) -> ToolResult:
+        return cls(text, status="error", data={"code": code, **data})
 
     def model_content(self) -> str | list[dict]:
         from ..llm.vision import render_content
@@ -73,18 +77,22 @@ class ToolRegistry:
                 new_registry._tools[name] = tool
         return new_registry
 
-    def execute(self, name: str, /, context: dict[str, Any] | None = None, **kwargs: Any) -> str | ToolResult:
+    def execute(self, name: str, /, context: dict[str, Any] | None = None, **kwargs: Any) -> ToolResult:
         """工具名仅按位置传入，避免与工具自身的 name 参数冲突。"""
         tool = self._tools.get(name)
         if not tool:
             self.logger.warning("调用未知工具: %s", name)
-            return f"未知工具: {name}"
+            return ToolResult.error(f"未知工具: {name}", "UNKNOWN_TOOL")
         try:
             Draft202012Validator(tool.parameters).validate(kwargs)
             self.logger.info("执行工具: %s", name)
             if context is not None and "context" in inspect.signature(tool.handler).parameters:
-                return tool.handler(context=context, **kwargs)
-            return tool.handler(**kwargs)
+                result = tool.handler(context=context, **kwargs)
+            else:
+                result = tool.handler(**kwargs)
+            return result if isinstance(result, ToolResult) else ToolResult(str(result))
+        except ValidationError as e:
+            return ToolResult.error(f"工具参数错误: {e.message}", "INVALID_ARGUMENT")
         except Exception as e:
             self.logger.error("工具执行异常: %s type=%s", name, type(e).__name__)
-            return f"工具执行错误: {e}"
+            return ToolResult.error(f"工具执行错误: {e}", "EXECUTION_ERROR")

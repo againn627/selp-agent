@@ -14,7 +14,7 @@ router = APIRouter()
 
 
 class InstallRuntimeReq(BaseModel):
-    component: Literal["python", "node", "all"] = "all"
+    component: Literal["python", "node", "shell", "all"] = "all"
     force: bool = False
 
 

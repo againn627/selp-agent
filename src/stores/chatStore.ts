@@ -61,6 +61,24 @@ function stopBubble(bubble: ChatBubble): ChatBubble {
   }
 }
 
+function applyToolEvent(bubbles: ChatBubble[], toolIds: Map<string, number>, event: SSEEvent): ChatBubble[] {
+  const existingId = event.tool_call_id ? toolIds.get(event.tool_call_id) : undefined
+  const existing = bubbles.find((bubble) => bubble.id === existingId)
+  const tool: ChatBubble = existing || {
+    id: nextId(), role: 'tool', content: '', loading: true, tool_call_id: event.tool_call_id,
+  }
+  if (event.tool_call_id) toolIds.set(event.tool_call_id, tool.id)
+  const updated = {
+    ...tool,
+    tool_name: event.name ?? tool.tool_name,
+    tool_args: event.args_json ?? tool.tool_args,
+    tool_result: event.result ?? tool.tool_result,
+    payload: event.payload ?? tool.payload,
+    loading: event.type === 'tool_result' ? false : tool.loading,
+  }
+  return existing ? bubbles.map((bubble) => bubble.id === tool.id ? updated : bubble) : [...bubbles, updated]
+}
+
 function messagesToBubbles(messages: Message[]): ChatBubble[] {
   const bubbles: ChatBubble[] = []
   for (const message of messages) {
@@ -91,10 +109,10 @@ function messagesToBubbles(messages: Message[]): ChatBubble[] {
     if (kind === 'tool_result') {
       tool.tool_result = message.tool_result || message.content
       tool.payload = message.payload
-      if (message.tool_name === 'call_agent' && /^(探索失败|工具执行失败)/.test(tool.tool_result)) {
+      if (message.tool_name === 'call_agent' && message.payload?.status && message.payload.status !== 'ok') {
         const subAgent = bubbles.find((bubble) => bubble.role === 'sub_agent' && bubble.tool_call_id === message.tool_call_id)
         if (subAgent) {
-          subAgent.status = 'error'
+          subAgent.status = message.payload.status === 'cancelled' ? 'stopped' : 'error'
           subAgent.final_text = tool.tool_result
         }
       }
@@ -422,18 +440,13 @@ export const useChatStore = create<ChatState>((set, get) => {
           if (event.type === 'thinking_end') agent.thinkingId = null
           else agent.assistantId = null
         } else if (event.type === 'tool_payload') {
-          const id=event.tool_call_id ? agent.toolIds.get(event.tool_call_id) : undefined
-          updateSubChildren(chat,agent.bubbleId,children=>children.map(bubble=>bubble.id===id?{...bubble,payload:event.payload}:bubble))
+          updateSubChildren(chat, agent.bubbleId, (children) => applyToolEvent(children, agent.toolIds, event))
         } else if (event.type === 'tool_call_start') {
           const id = nextId()
           if (event.tool_call_id) agent.toolIds.set(event.tool_call_id, id)
           updateSubChildren(chat, agent.bubbleId, (children) => [...children, { id, role: 'tool', content: '', loading: true, tool_name: event.name, tool_call_id: event.tool_call_id }])
         } else if (event.type === 'tool_call' || event.type === 'tool_result') {
-          const id = event.tool_call_id ? agent.toolIds.get(event.tool_call_id) : undefined
-          updateSubChildren(chat, agent.bubbleId, (children) => children.map((bubble) => bubble.id === id ? {
-            ...bubble, tool_name: event.name || bubble.tool_name, tool_args: event.args_json || bubble.tool_args,
-            tool_result: event.result || bubble.tool_result, loading: event.type !== 'tool_result',
-          } : bubble))
+          updateSubChildren(chat, agent.bubbleId, (children) => applyToolEvent(children, agent.toolIds, event))
         }
         sync(sessionId)
         return
@@ -454,8 +467,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           }
           break
         case 'tool_payload': {
-          const id = event.tool_call_id ? chat.toolIds.get(event.tool_call_id) : undefined
-          chat.bubbles = chat.bubbles.map(bubble => bubble.id === id ? {...bubble, payload: event.payload} : bubble)
+          chat.bubbles = applyToolEvent(chat.bubbles, chat.toolIds, event)
           break
         }
         case 'interaction_updated':
@@ -491,11 +503,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         }
         case 'tool_call':
         case 'tool_result': {
-          const id = event.tool_call_id ? chat.toolIds.get(event.tool_call_id) : undefined
-          chat.bubbles = chat.bubbles.map((bubble) => bubble.id === id ? {
-            ...bubble, tool_name: event.name || bubble.tool_name, tool_args: event.args_json || bubble.tool_args,
-            tool_result: event.result || bubble.tool_result, loading: event.type !== 'tool_result',
-          } : bubble)
+          chat.bubbles = applyToolEvent(chat.bubbles, chat.toolIds, event)
           break
         }
         case 'compact_start': chat.statusText = '上下文压缩中'; break

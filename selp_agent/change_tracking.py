@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import difflib
 from dataclasses import dataclass
 from pathlib import Path
 
 from .tools.file import _is_restricted_path
+from .text_edit import compare_text
 
 
 MAX_FILE_BYTES = 256 * 1024
@@ -43,7 +43,8 @@ def _diff(path: Path, before: FileState | None, after: FileState | None) -> dict
     if before and after and (before.data is None or after.data is None):
         return None
     kind = "added" if before is None else "deleted" if after is None else "modified"
-    result = {"path": str(path), "status": kind, "added": 0, "deleted": 0, "note": "", "diff": ""}
+    result = {"path": str(path), "status": kind, "added": 0, "deleted": 0,
+              "added_chars": None, "deleted_chars": None, "note": "", "diff": ""}
     if (before and before.data is None) or (after and after.data is None):
         result["note"] = "文件过大或超出本轮采集上限，无法展示逐行差异"
         return result
@@ -52,24 +53,18 @@ def _diff(path: Path, before: FileState | None, after: FileState | None) -> dict
     try:
         if b"\0" in old_bytes or b"\0" in new_bytes:
             raise UnicodeError
-        old = old_bytes.decode("utf-8").splitlines(keepends=True)
-        new = new_bytes.decode("utf-8").splitlines(keepends=True)
+        old = old_bytes.decode("utf-8")
+        new = new_bytes.decode("utf-8")
     except UnicodeError:
         result["note"] = "二进制文件，无法展示逐行差异"
         return result
-    if len(old) > MAX_LINES or len(new) > MAX_LINES:
+    if len(old.splitlines()) > MAX_LINES or len(new.splitlines()) > MAX_LINES:
         result["note"] = "文件行数过多，无法展示逐行差异"
         return result
-    matcher = difflib.SequenceMatcher(None, old, new, autojunk=True)
-    for tag, a, b, c, d in matcher.get_opcodes():
-        if tag != "equal":
-            result["deleted"] += b - a
-            result["added"] += d - c
-    patch = "".join(difflib.unified_diff(old, new, fromfile=f"a/{path.name}", tofile=f"b/{path.name}", n=3))
-    if len(patch) > MAX_DIFF_CHARS:
-        result["note"] = "差异过长，仅展示前半部分"
-        patch = patch[:MAX_DIFF_CHARS]
-    result["diff"] = patch
+    result.update(compare_text(old, new, path.name))
+    if len(result["diff"]) > MAX_DIFF_CHARS:
+        result["note"] = "；".join(filter(None, [result["note"], "差异过长，仅展示前半部分"]))
+        result["diff"] = result["diff"][:MAX_DIFF_CHARS]
     return result
 
 
@@ -105,7 +100,7 @@ class ChangeRecorder:
                     break
                 if total_diff_chars + len(change["diff"]) > MAX_TOTAL_DIFF_CHARS:
                     change["diff"] = ""
-                    change["note"] = "本轮差异总量超出上限，无法展示逐行差异"
+                    change["note"] = "；".join(filter(None, [change["note"], "本轮差异总量超出上限，无法展示逐行差异"]))
                     partial = True
                 else:
                     total_diff_chars += len(change["diff"])

@@ -14,8 +14,9 @@ function filename(path: string): string {
 }
 
 function Counts({ file }: { file: ChangedFile }) {
-  if (file.note && !file.diff) return <span className="change-review__note">无法逐行比较</span>
-  return <span className="change-review__counts"><span>+{file.added}</span> <span>-{file.deleted}</span></span>
+  if (file.note && !file.diff && file.added_chars == null) return <span className="change-review__note">无法逐行比较</span>
+  const title = file.added_chars != null ? `新增 ${file.added_chars}、删除 ${file.deleted_chars} 字符` : '新增／删除行数'
+  return <span className="change-review__counts" title={title}><span>+{file.added}</span> <span>-{file.deleted}</span></span>
 }
 
 function DiffContent({ diff }: { diff: string }) {
@@ -73,7 +74,7 @@ export default function ChangeReview({ sessionId, summary }: { sessionId: string
     {open && <div className="change-review__overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false) }}>
       <section className="change-review__dialog" role="dialog" aria-modal="true" aria-label="本轮文件变更">
         <header className="change-review__header">
-          <div><strong>本轮文件变更</strong><span>{summary.files.length} 个文件 · +{added} −{deleted}</span></div>
+          <div><strong>本轮文件变更</strong><span>{summary.files.length} 个文件 · +{added} −{deleted} 行</span></div>
           <button onClick={() => setOpen(false)} aria-label="关闭变更查看"><X size={19} /></button>
         </header>
         {summary.partial && <p className="change-review__warning">采集达到范围或大小上限，部分文件可能未记录。</p>}
@@ -98,6 +99,7 @@ export default function ChangeReview({ sessionId, summary }: { sessionId: string
                 <span>{selectedFile.path}</span>
                 {canOpenFile && <PanelRightOpen size={15} aria-hidden="true" />}
               </button>
+              {selectedFile.added_chars != null && <p className="change-review__note">字符变更：新增 {selectedFile.added_chars}、删除 {selectedFile.deleted_chars}（空格和换行各按一个字符计算）</p>}
               {selectedFile.note && <p className="change-review__warning">{selectedFile.note}</p>}
               {selectedFile.diff ? <DiffContent diff={selectedFile.diff} /> : <p className="change-review__empty">{selectedFile.note || '没有可展示的逐行差异'}</p>}
             </div>}

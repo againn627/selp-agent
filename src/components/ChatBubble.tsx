@@ -219,6 +219,13 @@ function formatToolArgsPreview(toolName: string, rawArgs?: string): string {
 
   let preview = ''
   switch (toolName) {
+    case 'edit_file': {
+      const edits = Array.isArray(args.edits) ? args.edits : []
+      const files = [...new Set(edits.map((edit) => previewValue(edit?.path)).filter(Boolean))]
+      preview = files.length > 1 ? `${files[0]} 等 ${files.length} 个文件` : files[0] || ''
+      if (!preview) preview = previewValue(args.path)
+      break
+    }
     case 'run_shell':
       preview = previewValue(args.command)
       break
@@ -234,7 +241,6 @@ function formatToolArgsPreview(toolName: string, rawArgs?: string): string {
       break
     }
     case 'write_file':
-    case 'edit_file':
     case 'list_files':
     case 'read_image':
       preview = previewValue(args.path)
@@ -474,19 +480,21 @@ function PlanCard({ bubble }: { bubble: ChatBubbleType }) {
 
   const [expanded, setExpanded] = useState(false)
   const completedCount = steps.filter((step) => step.status === 'completed').length
-  const isError = result.startsWith('错误：') || result.startsWith('工具执行错误')
+  const isError = bubble.payload?.status === 'error'
   const state = isError
     ? 'error'
-    : action === 'finish'
-      ? 'completed'
-      : action === 'stop'
-        ? 'stopped'
-        : 'active'
+    : bubble.payload?.status === 'cancelled'
+      ? 'stopped'
+      : action === 'finish'
+        ? 'completed'
+        : action === 'stop'
+          ? 'stopped'
+          : 'active'
   const stateLabels = {
     active: bubble.loading ? '正在创建' : '执行中',
     completed: '已完成',
     stopped: '已停止',
-    error: '创建失败',
+    error: '执行失败',
   }
   const fallbackTitles: Record<string, string> = {
     create: '新执行计划',
@@ -563,7 +571,6 @@ function ToolCard({ bubble }: { bubble: ChatBubbleType }) {
         <div className="process-item__body process-item__body--tool">
           {bubble.tool_args && <><span className="process-item__label">参数</span><pre>{bubble.tool_args}</pre></>}
           {bubble.payload?.parts?.length ? <ContentImages parts={bubble.payload.parts}/> : null}
-          {bubble.payload?.status === 'error' && <span role="alert">操作失败</span>}
           {bubble.tool_result && <><span className="process-item__label">结果</span><pre>{bubble.tool_result.slice(0, 3000)}{bubble.tool_result.length > 3000 ? '\n...(已截断)' : ''}</pre></>}
           {memoryTool && <button className="process-item__memory-link" onClick={() => openMemoryActivity(memoryJobId)}>查看记忆 Agent 执行记录</button>}
         </div>
@@ -578,12 +585,21 @@ export function ToolActionLabel({ bubble }: { bubble: ChatBubbleType }) {
   const display = TOOL_DISPLAY[toolName] || { label: toolName || '工具调用', icon: Wrench }
   const ToolIcon = display.icon
   const argsPreview = formatToolArgsPreview(toolName, operation.args)
+  const status = bubble.payload?.status
+  const failed = status === 'error'
 
   return <>
-    <span className="process-item__tool-icon" aria-hidden="true"><ToolIcon size={14} strokeWidth={1.8} /></span>
-    <span className="process-item__name">{display.label}</span>
+    <span className={`process-item__tool-icon${failed ? ' process-item__tool-failure' : ''}`} aria-hidden="true"><ToolIcon size={14} strokeWidth={1.8} /></span>
+    <span className={`process-item__name${failed ? ' process-item__tool-failure' : ''}`}>{display.label}</span>
+    {status === 'cancelled' && <span className="process-item__tool-status process-item__tool-cancelled">已取消</span>}
     {argsPreview && <code className="process-item__preview" title={argsPreview}>{argsPreview}</code>}
   </>
+}
+
+export function countToolFailures(items: ChatBubbleType[]): number {
+  return items.reduce((count, item) => count
+    + (item.role === 'tool' && item.payload?.status === 'error' ? 1 : 0)
+    + countToolFailures(item.children || []), 0)
 }
 
 function SubAgentCard({ bubble }: { bubble: ChatBubbleType }) {
@@ -592,6 +608,7 @@ function SubAgentCard({ bubble }: { bubble: ChatBubbleType }) {
   const state = bubble.loading ? 'active' : bubble.status === 'success' ? 'completed' : bubble.status === 'stopped' ? 'stopped' : 'error'
   const stateLabel = { active: '运行中', completed: '已完成', stopped: '已停止', error: '执行失败' }[state]
   const hasDetails = Boolean(bubble.children?.length || bubble.final_text)
+  const failures = countToolFailures(bubble.children || [])
   return (
     <div className={`process-item process-item--agent process-item--agent-${state} ${expanded ? 'process-item--agent-expanded' : ''}`}>
       <button className="process-item__header process-item__header--agent" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
@@ -602,6 +619,7 @@ function SubAgentCard({ bubble }: { bubble: ChatBubbleType }) {
           <span className="process-item__agent-heading">
             <span className="process-item__name">{agentName}</span>
             <span className={`process-item__agent-status process-item__agent-status--${state}`}>{stateLabel}</span>
+            {failures > 0 && <span className="process-item__tool-status process-item__tool-failure">{failures} 个工具失败</span>}
           </span>
           {bubble.agent_task && <span className="process-item__agent-task" title={bubble.agent_task}>{bubble.agent_task}</span>}
         </span>

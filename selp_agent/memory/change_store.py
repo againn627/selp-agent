@@ -10,7 +10,7 @@ class ChangeStore:
         self.db = db
 
     def save(self, run_id: str, session_id: str, user_message_id: int, changes: list[dict], partial: bool) -> None:
-        summary = [{key: item[key] for key in ("path", "status", "added", "deleted", "note")} for item in changes]
+        summary = [{key: item[key] for key in ("path", "status", "added", "deleted", "added_chars", "deleted_chars", "note")} for item in changes]
         self.db.execute(
             "INSERT INTO run_changes (run_id, session_id, user_message_id, summary_json, details_json, partial) VALUES (?, ?, ?, ?, ?, ?)",
             (run_id, session_id, user_message_id, json.dumps(summary, ensure_ascii=False), json.dumps(changes, ensure_ascii=False), int(partial)),

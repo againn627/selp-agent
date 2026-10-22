@@ -5,39 +5,39 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .base import ToolDef, ToolRegistry
+from .base import ToolDef, ToolRegistry, ToolResult
 
 
 def register_plan_tools(registry: ToolRegistry) -> None:
     """注册 plan 工具。"""
 
-    def _plan(context: dict[str, Any], action: str, plan_name: str = "", steps: list | None = None) -> str:
+    def _plan(context: dict[str, Any], action: str, plan_name: str = "", steps: list | None = None) -> str | ToolResult:
         session_id = context.get("session_id", "")
         plan_store = context.get("plan_store")
         if not plan_store:
-            return "错误：计划服务不可用"
+            return ToolResult.error("错误：计划服务不可用")
 
         if action == "create":
             if not plan_name:
-                return "错误：plan_name 不能为空"
+                return ToolResult.error("错误：plan_name 不能为空")
             if not steps:
-                return "错误：steps 不能为空"
+                return ToolResult.error("错误：steps 不能为空")
             plan = plan_store.create_plan(session_id, plan_name, steps)
             return f"计划已创建: {plan['plan_id']}\n名称: {plan_name}\n步骤数: {len(plan['steps'])}"
 
         elif action == "update":
             current = plan_store.get_current_plan(session_id)
             if not current:
-                return "错误：当前无活跃计划，请先 create"
+                return ToolResult.error("错误：当前无活跃计划，请先 create")
             if not steps:
-                return "错误：steps 不能为空"
+                return ToolResult.error("错误：steps 不能为空")
             plan = plan_store.update_steps(current["plan_id"], steps)
             return f"计划已更新: {plan['plan_name']}\n当前步骤:\n" + _format_steps(plan["steps"])
 
         elif action == "finish":
             current = plan_store.get_current_plan(session_id)
             if not current:
-                return "错误：当前无活跃计划"
+                return ToolResult.error("错误：当前无活跃计划")
             plan = plan_store.finish_plan(current["plan_id"])
             plan_store.set_current_plan(session_id, None)
             return f"计划已完成: {plan['plan_name']}"
@@ -45,12 +45,12 @@ def register_plan_tools(registry: ToolRegistry) -> None:
         elif action == "stop":
             current = plan_store.get_current_plan(session_id)
             if not current:
-                return "错误：当前无活跃计划"
+                return ToolResult.error("错误：当前无活跃计划")
             plan = plan_store.stop_plan(current["plan_id"])
             plan_store.set_current_plan(session_id, None)
             return f"计划已停止: {plan['plan_name']}"
 
-        return f"错误：未知 action: {action}"
+        return ToolResult.error(f"错误：未知 action: {action}")
 
     registry.register(ToolDef(
         name="plan",

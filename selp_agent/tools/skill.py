@@ -4,28 +4,28 @@ from __future__ import annotations
 
 import json
 
-from .base import ToolDef, ToolRegistry
+from .base import ToolDef, ToolRegistry, ToolResult
 
 
 def register_skill_tools(registry: ToolRegistry, memory_manager) -> None:
-    def install_skill(source_dir: str) -> str:
+    def install_skill(source_dir: str) -> str | ToolResult:
         try:
             result = memory_manager.skill_store.install(source_dir)
         except Exception as exc:
-            return f"Skill 安装失败: {exc}"
+            return ToolResult.error(f"Skill 安装失败: {exc}")
         return f'Skill "{result["name"]}" 已安装，后续上下文将包含它。'
 
-    def save_as_skill(skill_md: str, files: dict[str, str] | None = None) -> str:
+    def save_as_skill(skill_md: str, files: dict[str, str] | None = None) -> str | ToolResult:
         try:
             result = memory_manager.skill_store.save(skill_md, files or {})
         except Exception as exc:
-            return f"Skill 保存失败: {exc}"
+            return ToolResult.error(f"Skill 保存失败: {exc}")
         return f'Skill "{result["name"]}" 已保存，后续上下文将包含它。'
 
-    def read_skill(skill_name: str) -> str:
+    def read_skill(skill_name: str) -> str | ToolResult:
         skill = memory_manager.skill_store.get_by_name(skill_name)
         if not skill:
-            return f"未找到 Skill: {skill_name}"
+            return ToolResult.error(f"未找到 Skill: {skill_name}")
         return json.dumps(skill, ensure_ascii=False, indent=2)
 
     registry.register(ToolDef(

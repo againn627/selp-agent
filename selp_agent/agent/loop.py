@@ -428,13 +428,13 @@ def _execute_turn(
                         ),
                     })
 
-                def execute_tool(call: dict[str, Any]) -> tuple[str | ToolResult, str | None]:
+                def execute_tool(call: dict[str, Any]) -> tuple[ToolResult, str | None]:
                     name, tool_call_id, args = call["name"], call["id"], call["args"]
                     sub_session_id: str | None = None
                     if call["error"]:
-                        return call["error"], None
+                        return ToolResult.error(call["error"], "INVALID_ARGUMENT"), None
                     if cancelled["value"]:
-                        return "任务已取消", None
+                        return ToolResult("任务已取消", status="cancelled"), None
                     try:
                         tool_context: dict[str, Any] = {
                             "session_id": session_id,
@@ -470,19 +470,19 @@ def _execute_turn(
                         return tools.execute(name, context=tool_context, **args), sub_session_id
                     except Exception as exc:
                         logger.exception("工具调用异常，转为 tool_result: name=%s tool_call_id=%s", name, tool_call_id)
-                        return f"工具执行失败（{type(exc).__name__}）: {exc}", sub_session_id
+                        return ToolResult.error(f"工具执行失败（{type(exc).__name__}）: {exc}", "EXECUTION_ERROR"), sub_session_id
 
-                def record_result(call: dict[str, Any], outcome: tuple[str | ToolResult, str | None]) -> None:
+                def record_result(call: dict[str, Any], outcome: tuple[ToolResult, str | None]) -> None:
                     result, sub_session_id = outcome
                     name, tool_call_id = call["name"], call["id"]
-                    raw_result = result.text if isinstance(result, ToolResult) else str(result)
+                    raw_result = result.text
                     try:
                         display_result = memory.format_large_tool_result(session_id, tool_call_id, raw_result)
                     except Exception:
                         logger.exception("工具结果格式化失败，使用原始结果: name=%s tool_call_id=%s", name, tool_call_id)
                         display_result = raw_result
                     logger.info("Agent 工具执行完成: name=%s tool_call_id=%s", name, tool_call_id)
-                    payload = result.payload() if isinstance(result, ToolResult) else {}
+                    payload = result.payload()
                     if payload and (raw_cb := cb.get("_raw")):
                         raw_cb({"type": "tool_payload", "tool_call_id": tool_call_id, "payload": payload})
                     _emit(cb.get("tool_result"), name, raw_result, tool_call_id)
@@ -495,7 +495,7 @@ def _execute_turn(
                         logger.exception("持久化 tool_result 失败")
                     messages.append({
                         "role": "tool", "tool_call_id": tool_call_id,
-                        "content": result.model_content() if isinstance(result, ToolResult) else display_result,
+                        "content": ToolResult(display_result, parts=result.parts).model_content(),
                     })
 
                 # 相邻的只读探索 Agent 并行；其他工具是顺序屏障。

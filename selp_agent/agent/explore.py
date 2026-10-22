@@ -6,6 +6,7 @@ from typing import Any, Callable
 
 from ..logging_utils import get_logger
 from ..memory.sub_manager import SubMemory
+from ..tools.base import ToolResult
 from .loop import run_agent_sync
 
 logger = get_logger("selp_agent.agent.explore")
@@ -31,8 +32,8 @@ def run_explore_agent(
     session_id: str,
     on_event: Callable[[dict], None] | None = None,
     cancelled: dict[str, bool] | None = None,
-) -> str:
-    """运行探索型子 Agent，返回最终文本。
+) -> ToolResult:
+    """运行探索型子 Agent，返回最终文本和执行状态。
 
     on_event: 主 Agent 的事件转发函数（接受 dict）。
     cancelled: 共享的取消标志。
@@ -112,4 +113,5 @@ def run_explore_agent(
         "final_text": final_text,
     })
 
-    return final_text or "探索未返回结果"
+    return ToolResult(final_text or "探索未返回结果",
+                      status="cancelled" if stopped else "error" if status == "error" else "ok")

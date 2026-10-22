@@ -5,16 +5,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
-from .base import ToolDef, ToolRegistry
+from .base import ToolDef, ToolRegistry, ToolResult
 
 
 @dataclass(frozen=True)
 class AgentType:
     execution: Literal["parallel", "serial"]
-    run: Callable[..., str]
+    run: Callable[..., ToolResult]
 
 
-def _run_explore(**kwargs: Any) -> str:
+def _run_explore(**kwargs: Any) -> ToolResult:
     from ..agent.explore import run_explore_agent
     return run_explore_agent(**kwargs)
 
@@ -30,14 +30,14 @@ def runs_in_parallel(agent_type: str) -> bool:
 def register_agent_tools(registry: ToolRegistry) -> None:
     """注册 call_agent 工具。"""
 
-    def _call_agent(context: dict[str, Any], agent_type: str, task: str) -> str:
+    def _call_agent(context: dict[str, Any], agent_type: str, task: str) -> ToolResult:
         if context.get("is_sub_agent"):
-            return "错误：子 Agent 不能继续调用子 Agent"
+            return ToolResult.error("错误：子 Agent 不能继续调用子 Agent")
         spec = AGENT_TYPES.get(agent_type)
         if spec is None:
-            return f"不支持的 agent 类型: {agent_type}，目前仅支持 explore"
+            return ToolResult.error(f"不支持的 agent 类型: {agent_type}，目前仅支持 explore", "INVALID_ARGUMENT")
         if not task:
-            return "错误：task 参数不能为空"
+            return ToolResult.error("错误：task 参数不能为空", "INVALID_ARGUMENT")
 
         on_event = context.get("on_event")
         cancelled = context.get("cancelled")
@@ -47,7 +47,7 @@ def register_agent_tools(registry: ToolRegistry) -> None:
         session_id = context.get("session_id", "")
 
         if not llm_factory:
-            return "错误：LLM 未初始化"
+            return ToolResult.error("错误：LLM 未初始化")
 
         llm = llm_factory()
         register_llm = context.get("register_sub_agent_llm")

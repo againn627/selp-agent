@@ -9,7 +9,7 @@ from typing import Any
 
 from ..agent.context import build_context
 from ..agent.loop import run_agent_sync
-from ..tools.base import ToolDef, ToolRegistry
+from ..tools.base import ToolDef, ToolRegistry, ToolResult
 from ..text_edit import TEXT_EDITS_SCHEMA
 from .conversation import ConversationHistory
 from .file_memory import MemoryFileStore
@@ -141,10 +141,10 @@ class MemoryAgent:
         readonly = kind == "recall"
         event_source_sessions: set[str] = set()
 
-        def read_scope(scope: str, target_project_id: str = "") -> str:
+        def read_scope(scope: str, target_project_id: str = "") -> str | ToolResult:
             pid = target_project_id or project_id
             if scope not in {"global", "project"} or (scope == "project" and not self.backend.store.projects.get(pid)):
-                return "无效记忆范围或项目"
+                return ToolResult.error("无效记忆范围或项目")
             document = MemoryFileStore(pid)
             content, revision = document.read_with_revision(scope)
             return json.dumps({"content": content, "revision": revision}, ensure_ascii=False)
@@ -159,17 +159,19 @@ class MemoryAgent:
             items = events.index()
             return json.dumps({"total": len(items), "items": items[max(0, offset):max(0, offset) + min(max(limit, 1), 100)]}, ensure_ascii=False)
 
-        def read_event(event_id: str) -> str:
+        def read_event(event_id: str) -> str | ToolResult:
             try:
                 event = events.get(event_id)
             except ValueError:
-                return "无效的事件记忆 ID；新建事件无需提供 ID，已有事件的 ID 请从搜索或索引读取"
+                return ToolResult.error("无效的事件记忆 ID；新建事件无需提供 ID，已有事件的 ID 请从搜索或索引读取")
+            if not event:
+                return ToolResult.error("事件不存在；新建事件无需提供 ID")
             if readonly and event:
                 event_source_sessions.update(
                     str(ref["session_id"]) for ref in event.get("sources") or []
                     if isinstance(ref, dict) and ref.get("session_id")
                 )
-            return json.dumps(event or {"error": "事件不存在；新建事件无需提供 ID"}, ensure_ascii=False)
+            return json.dumps(event, ensure_ascii=False)
 
         def check_history_access(session_id: str) -> int | None:
             if readonly and session_id not in event_source_sessions:
@@ -185,10 +187,10 @@ class MemoryAgent:
             until = check_history_access(session_id)
             return json.dumps(self.history.read_turns(session_id, anchor_message_id, count, mode, direction, until), ensure_ascii=False)
 
-        def read_tool_result(session_id: str, message_id: int, offset: int = 0, max_chars: int = 4000) -> str:
+        def read_tool_result(session_id: str, message_id: int, offset: int = 0, max_chars: int = 4000) -> str | ToolResult:
             until = check_history_access(session_id)
             if until is not None and message_id > until:
-                return "该消息晚于本次任务边界"
+                return ToolResult.error("该消息晚于本次任务边界")
             return json.dumps(self.history.read_tool_result(session_id, message_id, offset, max_chars), ensure_ascii=False)
 
         definitions = [
@@ -204,10 +206,10 @@ class MemoryAgent:
             definitions.append(("search_event_memories", "按字面关键词筛选事件索引；判断是否有相关事件仍应查看索引。", {"query": {"type": "string"}, "limit": {"type": "integer"}}, ["query"], search_events))
 
             def save_scope(scope: str, expected_revision: str, content: str | None = None,
-                           edits: list[dict[str, str]] | None = None, target_project_id: str = "") -> str:
+                           edits: list[dict[str, str]] | None = None, target_project_id: str = "") -> str | ToolResult:
                 pid = target_project_id or project_id
                 if scope == "project" and not self.backend.store.projects.get(pid):
-                    return "项目不存在"
+                    return ToolResult.error("项目不存在")
                 document = MemoryFileStore(pid)
                 path = document.write(scope, content, expected_revision=expected_revision, edits=edits)
                 return json.dumps({"status": "saved", "path": str(path), "revision": document.revision(scope)}, ensure_ascii=False)
@@ -216,7 +218,7 @@ class MemoryAgent:
                            body: str | None = None, keywords: list[str] | None = None,
                            edits: list[dict[str, str]] | None = None,
                            expected_updated_at: float | None = None,
-                           merge_event_ids: list[str] | None = None) -> str:
+                           merge_event_ids: list[str] | None = None) -> str | ToolResult:
                 data: dict[str, Any] = {key: value for key, value in {
                     "title": title, "summary": summary, "body": body, "keywords": keywords,
                 }.items() if value is not None}
@@ -225,26 +227,26 @@ class MemoryAgent:
                     try:
                         existing = events.get(event_id)
                     except ValueError:
-                        return "无效的事件记忆 ID；新建事件请不要填写 event_id"
+                        return ToolResult.error("无效的事件记忆 ID；新建事件请不要填写 event_id")
                     if existing is None:
-                        return "事件不存在；新建事件请不要填写 event_id"
+                        return ToolResult.error("事件不存在；新建事件请不要填写 event_id")
                     if expected_updated_at is None:
-                        return "更新事件前必须读取该事件并传入 expected_updated_at"
+                        return ToolResult.error("更新事件前必须读取该事件并传入 expected_updated_at")
                     if not data and edits is None and not merge_event_ids:
-                        return "至少提供一个要更新的字段、edits 或 merge_event_ids"
+                        return ToolResult.error("至少提供一个要更新的字段、edits 或 merge_event_ids")
                     data["id"] = event_id
                 else:
                     if kind == "maintenance":
-                        return "日常整理只能整合、修正或删除已有事件，不创建新事件"
+                        return ToolResult.error("日常整理只能整合、修正或删除已有事件，不创建新事件")
                     if any(value is None for value in (title, summary, body, keywords)):
-                        return "新建事件必须提供 title、summary、body、keywords"
+                        return ToolResult.error("新建事件必须提供 title、summary、body、keywords")
                     if not source:
-                        return "新建事件需要来源会话"
+                        return ToolResult.error("新建事件需要来源会话")
                     data["source_project_id"] = project_id
                 refs = list((existing or {}).get("sources") or [])
                 if source:
                     if not self.backend.store.sessions.get_session(source["session_id"]):
-                        return "来源会话已删除，不能保存事件记忆"
+                        return ToolResult.error("来源会话已删除，不能保存事件记忆")
                     bounds = self.backend.store.fetchone(
                         """SELECT MIN(id) AS first_id, MAX(id) AS last_id FROM messages
                            WHERE session_id = ? AND id >= ? AND id <= ? AND kind != 'thinking'""",
@@ -271,8 +273,8 @@ class MemoryAgent:
                                     edits=edits, merge_event_ids=merge_event_ids)
                 return json.dumps({"status": "saved", "id": saved["id"], "updated_at": saved["updated_at"]}, ensure_ascii=False)
 
-            def delete_event(event_id: str, expected_updated_at: float) -> str:
-                return "已删除" if events.delete(event_id, expected_updated_at) else "事件不存在"
+            def delete_event(event_id: str, expected_updated_at: float) -> str | ToolResult:
+                return "已删除" if events.delete(event_id, expected_updated_at) else ToolResult.error("事件不存在")
 
             definitions.extend([
                 ("save_memory", "保存全局或项目记忆：content 全文与 edits 片段替换二选一，局部修改优先 edits。先读取并传 revision。", {"scope": {"type": "string", "enum": ["global", "project"]}, "content": {"type": "string"}, "edits": TEXT_EDITS_SCHEMA, "expected_revision": {"type": "string"}, "target_project_id": {"type": "string"}}, ["scope", "expected_revision"], save_scope),

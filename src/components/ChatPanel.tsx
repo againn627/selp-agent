@@ -5,7 +5,7 @@ import { useSessionStore } from '@/stores/sessionStore'
 import { useUIStore } from '@/stores/uiStore'
 import { useNewSessionDraftStore } from '@/stores/newSessionDraftStore'
 import type { ChatBubble as ChatBubbleType } from '@/types'
-import ChatBubble, { ToolActionLabel, extensionOperation } from './ChatBubble'
+import ChatBubble, { ToolActionLabel, countToolFailures, extensionOperation } from './ChatBubble'
 import ChangeReview from './ChangeReview'
 import InteractionForms from './InteractionForms'
 import InputBar from './InputBar'
@@ -53,32 +53,52 @@ function groupIntoTurns(bubbles: ChatBubbleType[]): ChatTurn[] {
 }
 
 const TOOL_SUMMARIES: Record<string, string> = {
-  run_shell: '执行了命令',
-  manage_background_process: '管理了进程',
-  read_file: '读取了文件',
-  read_image: '读取了图片',
-  write_file: '写入了文件',
-  edit_file: '编辑了文件',
-  list_files: '浏览了目录',
-  glob_files: '查找了文件',
-  grep_files: '搜索了代码',
-  web_fetch: '获取了网页',
-  call_agent: '探索了项目',
-  install_skill: '安装了技能',
-  save_as_skill: '保存了技能',
-  read_skill: '读取了技能',
-  read_memory: '读取了记忆',
-  save_memory: '保存了记忆',
-  remember_memory: '提交了记忆提取',
-  ask_memory: '查询了事件记忆',
-  plan: '更新了计划',
+  run_shell: '执行命令',
+  manage_background_process: '执行命令',
+  read_file: '读取文件',
+  read_image: '读取文件',
+  write_file: '修改文件',
+  edit_file: '修改文件',
+  list_files: '检索文件',
+  glob_files: '检索文件',
+  grep_files: '检索文件',
+  web_fetch: '浏览网页',
+  call_agent: '探索项目',
+  install_skill: '管理技能',
+  save_as_skill: '管理技能',
+  read_skill: '读取技能',
+  read_memory: '读取记忆',
+  save_memory: '保存记忆',
+  remember_memory: '提交记忆',
+  ask_memory: '查询记忆',
+  plan: '管理计划',
+  extension_tools: '查询工具',
+  wait: '等待',
+  request_user_input: '请求用户填写',
+  credentials: '管理密码',
 }
 
-function completedAction(item: ChatBubbleType): string {
-  if (item.role === 'thinking') return '完成了分析'
-  if (item.role === 'sub_agent') return '探索了项目'
-  const name=extensionOperation(item).name
-  return TOOL_SUMMARIES[name] || `使用了 ${name || '工具'}`
+function summarizeProcessSteps(items: ChatBubbleType[]) {
+  const actions = new Map<string, number>()
+  let total = 0
+  for (const item of items) {
+    if (item.role !== 'tool' && item.role !== 'sub_agent') continue
+    const name = extensionOperation(item).name
+    const label = item.role === 'sub_agent' ? '探索项目'
+      : name.startsWith('browser.') ? '浏览网页'
+      : TOOL_SUMMARIES[name] || '使用扩展工具'
+    actions.set(label, (actions.get(label) || 0) + 1)
+    total += 1
+  }
+  if (!total) return { summary: '已完成分析', detail: '已完成分析' }
+
+  const labels = [...actions.keys()]
+  const mainActions = labels.filter((label) => label !== '查询工具' && label !== '等待')
+  const visible = mainActions.length ? mainActions : labels
+  return {
+    summary: `${visible.slice(0, 5).join('、')}${visible.length > 5 ? '等' : ''} · ${total} 次操作`,
+    detail: [...actions].map(([label, count]) => `${label} ${count} 次`).join('、'),
+  }
 }
 
 function formatElapsed(seconds: number): string {
@@ -91,18 +111,14 @@ function formatElapsed(seconds: number): string {
 function ProcessStepGroup({ items }: { items: ChatBubbleType[] }) {
   const [expanded, setExpanded] = useState(false)
   const current = [...items].reverse().find((item) => item.loading)
-  const actions = new Set<string>()
-  for (const item of items) {
-    if (item.role === 'thinking') continue
-    actions.add(completedAction(item))
-  }
-  const labels = [...actions]
+  const failures = countToolFailures(items)
+  const completed = summarizeProcessSteps(items)
   const activeItem = current?.role === 'sub_agent'
     ? [...(current.children || [])].reverse().find((item) => item.loading && (item.role === 'tool' || item.role === 'thinking')) || current
     : current
   const summary = activeItem
     ? activeItem.role === 'thinking' ? '正在分析' : '探索项目'
-    : labels.length ? labels.join('、') : '已完成分析'
+    : completed.summary
   const tool = [...items].reverse().find((item) => item.role === 'tool')?.tool_name
   const Icon = activeItem?.role === 'thinking' ? Atom : activeItem?.role === 'sub_agent' ? Wrench
     : tool === 'run_shell' || tool === 'manage_background_process'
@@ -113,7 +129,8 @@ function ProcessStepGroup({ items }: { items: ChatBubbleType[] }) {
       <button className="process-step-group__summary" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
         {activeItem?.role === 'tool'
           ? <ToolActionLabel bubble={activeItem} />
-          : <><Icon size={15} strokeWidth={1.8} aria-hidden="true" /><span title={summary}>{summary}</span></>}
+          : <><Icon size={15} strokeWidth={1.8} aria-hidden="true" /><span title={activeItem ? summary : completed.detail}>{summary}</span></>}
+        {failures > 0 && <span className="process-item__tool-status process-item__tool-failure">{failures} 个工具失败</span>}
         <ChevronDown className={`process-group__chevron ${expanded ? 'process-group__chevron--open' : ''}`} size={14} aria-hidden="true" />
       </button>
       {expanded && <div className="process-step-group__details">
@@ -146,6 +163,7 @@ function ProcessGroup({ items, active, startedAt, completedAt }: {
     item.tool_call_id && agentCallIds.has(item.tool_call_id)
   ))
   const steps = visibleItems.filter((item) => item.role !== 'assistant').length
+  const failures = countToolFailures(visibleItems)
   const elapsed = startedAt && (active || completedAt)
     ? formatElapsed((active ? now : completedAt!) - startedAt)
     : null
@@ -170,6 +188,7 @@ function ProcessGroup({ items, active, startedAt, completedAt }: {
         <span className="process-group__state">{active ? '处理中' : '已完成'}</span>
         {elapsed && <span className="process-group__meta">用时 {elapsed}</span>}
         <span className="process-group__meta">{steps} 个步骤</span>
+        {failures > 0 && <span className="process-item__tool-status process-item__tool-failure">{failures} 个工具失败</span>}
         <ChevronDown className={`process-group__chevron ${expanded ? 'process-group__chevron--open' : ''}`} size={14} aria-hidden="true" />
       </button>
       {expanded && <div className="process-group__timeline">

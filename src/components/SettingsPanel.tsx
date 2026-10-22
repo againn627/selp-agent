@@ -629,11 +629,12 @@ function RuntimeSettings({ status, error, action, onInstall }: {
   onInstall: (component: RuntimeComponentStatus) => void
 }) {
   const readyCount = status?.components.filter((component) => component.status === 'ready').length || 0
+  const totalCount = status?.components.length || 0
   return (
     <div className="settings-section runtime-settings">
       <div className="section-header">
         <SectionHeading title="运行环境" count={readyCount} />
-        <span className={`runtime-summary ${readyCount === 2 ? 'runtime-summary--ready' : ''}`}>{readyCount}/2 已就绪</span>
+        <span className={`runtime-summary ${totalCount > 0 && readyCount === totalCount ? 'runtime-summary--ready' : ''}`}>{readyCount}/{totalCount} 已就绪</span>
       </div>
       {error && <div className="runtime-global-error">{error}</div>}
       {!status ? <div className="runtime-loading">正在检测运行环境...</div> : (
@@ -659,7 +660,7 @@ function RuntimeSettings({ status, error, action, onInstall }: {
                     <span className="runtime-item__installing" aria-label="安装中" title="安装中">
                       <LoaderCircle size={15} className="runtime-icon--spinning" />
                     </span>
-                  ) : (
+                  ) : component.managed ? (
                     <IconButton
                       title={component.status === 'ready' ? `重新安装 ${component.name}` : `安装 ${component.name}`}
                       disabled={disabled}
@@ -667,7 +668,7 @@ function RuntimeSettings({ status, error, action, onInstall }: {
                     >
                       {component.status === 'ready' ? <RefreshIcon /> : <DownloadIcon />}
                     </IconButton>
-                  )}
+                  ) : <span>系统提供</span>}
                 </div>
               </div>
             )

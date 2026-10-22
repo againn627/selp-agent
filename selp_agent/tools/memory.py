@@ -4,28 +4,28 @@ from __future__ import annotations
 
 import json
 
-from .base import ToolDef, ToolRegistry
+from .base import ToolDef, ToolRegistry, ToolResult
 from ..text_edit import TEXT_EDITS_SCHEMA
 
 
 def register_memory_tools(registry: ToolRegistry, memory_manager) -> None:
-    def read_memory(scope: str) -> str:
+    def read_memory(scope: str) -> str | ToolResult:
         """读取记忆维护规范、全局记忆或当前项目记忆。"""
         if scope not in {"rules", "global", "project"}:
-            return f"未知的记忆范围: {scope}"
+            return ToolResult.error(f"未知的记忆范围: {scope}")
         store = memory_manager.file_store
         path = store.path_for(scope)
         content, revision = store.read_with_revision(scope)
         return json.dumps({"path": str(path), "content": content, "revision": revision}, ensure_ascii=False)
 
     def save_memory(scope: str, expected_revision: str, content: str | None = None,
-                    edits: list[dict[str, str]] | None = None) -> str:
+                    edits: list[dict[str, str]] | None = None) -> str | ToolResult:
         """原子保存完整内容或替换记忆片段。"""
         try:
             store = memory_manager.file_store
             path = store.write(scope, content, expected_revision=expected_revision, edits=edits)
         except ValueError as exc:
-            return f"保存记忆失败: {exc}"
+            return ToolResult.error(f"保存记忆失败: {exc}")
         return json.dumps({"status": "saved", "path": str(path), "revision": store.revision(scope)}, ensure_ascii=False)
 
     registry.register(

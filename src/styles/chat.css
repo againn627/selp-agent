@@ -500,6 +500,10 @@
 
 .process-item__tool-icon svg { display: block; }
 
+.process-item__tool-failure { color: var(--red); }
+.process-item__tool-status { flex-shrink: 0; font-size: var(--font-xs); }
+.process-item__tool-cancelled { color: var(--yellow); }
+
 .process-item__tool-icon--agent { color: var(--text-dim); }
 
 .process-item--agent {

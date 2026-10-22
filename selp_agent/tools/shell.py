@@ -18,7 +18,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from .base import ToolDef, ToolRegistry
+from .base import ToolDef, ToolRegistry, ToolResult
 from ..config import USER_DATA_DIR, get_work_dir
 from ..logging_utils import (
     BACKGROUND_LOG_BACKUPS,
@@ -29,15 +29,42 @@ from ..logging_utils import (
 from ..runtime_manager import shared_runtime
 
 
+# 两个工具的完整说明共用一份环境描述，注册时只填入当前运行时的路径和语法。
+RUN_SHELL_DESCRIPTION = """\
+执行会自行结束的前台命令，如构建、测试或查询。
+- command 必传；timeout 为超时秒数，默认 30。
+- 超时或用户停止任务时，终止完整进程树。
+- 服务器、代理、watch、开发服务器等常驻程序使用 manage_background_process。
+
+运行环境：
+{environment}
+
+返回 JSON：实际 shell、shell_path、cwd、exit_code、stdout、stderr 及截断标识。
+stdout/stderr 各最多返回 12000 字符；需要确认退出码的命令单独执行，避免后续命令掩盖失败。
+"""
+
+BACKGROUND_PROCESS_DESCRIPTION = """\
+启动、查询和停止常驻命令，适用于服务器、代理、watch 和开发服务器。
+- 启动：action=start，提供 command；立即返回 process_id，保存它供后续使用。
+- 查询：action=status，提供 process_id。
+- 停止：action=stop，提供 process_id。
+
+运行环境：
+{environment}
+
+返回实际 shell、shell_path、cwd、进程状态、exit_code 和日志路径。
+"""
+
+
 def _safe_decode(data: bytes) -> str:
     if not data:
         return ""
-    for encoding in ("gbk", "utf-8"):
+    for encoding in ("utf-8", "gbk"):
         try:
-            return data.decode(encoding).strip()
+            return data.decode(encoding)
         except (UnicodeDecodeError, LookupError):
             continue
-    return data.decode("utf-8", errors="replace").strip()
+    return data.decode("utf-8", errors="replace")
 
 
 def _resolve_python(command: str) -> str:
@@ -46,7 +73,7 @@ def _resolve_python(command: str) -> str:
     match = re.match(r"(?i)^python(?:3(?:\.\d+)?)?(?:\.exe)?(?=\s|$)", cmd)
     if match:
         python = str(shared_runtime.python_executable)
-        quoted = f'"{python}"' if os.name == "nt" else shlex.quote(python)
+        quoted = "& '" + python.replace("'", "''") + "'" if shared_runtime.shell.name == "pwsh" else shlex.quote(python)
         return quoted + cmd[match.end():]
     return cmd
 
@@ -70,8 +97,8 @@ def _prepare_command(command: str) -> tuple[str, str | None]:
         with os.fdopen(fd, "w", encoding="utf-8") as file:
             file.write(code)
         python = str(shared_runtime.python_executable)
-        if os.name == "nt":
-            command = subprocess.list2cmdline([python, tmp_path])
+        if shared_runtime.shell.name == "pwsh":
+            command = "& '" + python.replace("'", "''") + "' '" + tmp_path.replace("'", "''") + "'"
         else:
             command = f"{shlex.quote(python)} {shlex.quote(tmp_path)}"
     elif python_command:
@@ -82,7 +109,7 @@ def _prepare_command(command: str) -> tuple[str, str | None]:
 
 def _popen_group_options() -> dict[str, Any]:
     if os.name == "nt":
-        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
     return {"start_new_session": True}
 
 
@@ -132,12 +159,34 @@ def _communicate_after_stop(process: subprocess.Popen) -> tuple[bytes, bytes]:
         return b"", b""
 
 
+def _shell_result(environment: dict[str, str], exit_code: int | None, stdout: bytes = b"", stderr: bytes = b"",
+                  *, status: str = "ok", message: str = "", code: str = "") -> ToolResult:
+    stdout_text, stderr_text = _safe_decode(stdout), _safe_decode(stderr)
+    metadata = {
+        **environment, "exit_code": exit_code,
+        "stdout_truncated": len(stdout_text) > 12_000,
+        "stderr_truncated": len(stderr_text) > 12_000,
+    }
+    if code:
+        metadata["code"] = code
+    data = {**metadata, "status": status, "stdout": stdout_text[:12_000], "stderr": stderr_text[:12_000]}
+    if message:
+        data["message"] = message
+    return ToolResult(json.dumps(data, ensure_ascii=False, indent=2), status=status, data=metadata)
+
+
 def _run_shell(
     command: str,
     timeout: int = 30,
     context: dict[str, Any] | None = None,
-) -> str:
+) -> ToolResult:
     """Run a foreground command that is expected to exit."""
+    environment = shared_runtime.shell.environment(get_work_dir((context or {}).get("project")))
+    if not command.strip():
+        return _shell_result(environment, None, status="error", message="command 不能为空。", code="INVALID_ARGUMENT")
+    cancelled = (context or {}).get("cancelled") or {}
+    if cancelled.get("value"):
+        return _shell_result(environment, None, status="cancelled", message="命令已取消，未启动进程。")
     # Only guard high-confidence package-manager service scripts. Build/test/lint
     # scripts remain valid foreground commands and are intentionally untouched.
     long_running_script = re.search(
@@ -147,44 +196,44 @@ def _run_shell(
         command,
     )
     if long_running_script:
-        return (
-            "检测到常驻型包管理器启动命令，不能使用 run_shell。"
-            "请改用 manage_background_process(action=\"start\")，"
-            "启动后使用返回的 process_id 查询或停止。"
-        )
+        return _shell_result(environment, None, status="error", code="BACKGROUND_COMMAND",
+                             message="检测到常驻型启动命令，请用 manage_background_process(action=\"start\")，并保存 process_id。")
     tmp_path = None
     process: subprocess.Popen | None = None
     try:
         try:
             command, tmp_path = _prepare_command(command)
         except Exception as exc:
-            return f"运行环境准备失败: {exc}"
+            return _shell_result(environment, None, status="error", message=f"运行环境准备失败: {exc}", code="RUNTIME_ERROR")
 
+        if cancelled.get("value"):
+            return _shell_result(environment, None, status="cancelled", message="命令已取消，未启动进程。")
         timeout = max(1, int(timeout))
         process = subprocess.Popen(
-            command,
-            shell=True,
+            shared_runtime.shell.argv(command),
+            shell=False,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            cwd=str(get_work_dir((context or {}).get("project"))),
+            cwd=environment["cwd"],
             env=shared_runtime.build_env(),
             **_popen_group_options(),
         )
         deadline = time.monotonic() + timeout
-        cancelled = (context or {}).get("cancelled") or {}
 
         while True:
             if cancelled.get("value"):
                 _terminate_process_tree(process)
                 stdout, stderr = _communicate_after_stop(process)
-                output = _safe_decode(stdout or b"") or _safe_decode(stderr or b"")
-                return "命令已停止。" + (f"\n{output}" if output else "")
+                return _shell_result(environment, process.returncode, stdout, stderr,
+                                     status="cancelled", message="命令已停止。")
 
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 _terminate_process_tree(process)
-                _communicate_after_stop(process)
-                return f"命令超时 ({timeout}s)，已终止进程树: {command[:100]}"
+                stdout, stderr = _communicate_after_stop(process)
+                return _shell_result(environment, process.returncode, stdout, stderr,
+                                     status="error", message=f"命令超时 ({timeout}s)，已终止进程树。", code="TIMEOUT")
 
             try:
                 stdout, stderr = process.communicate(timeout=min(0.25, remaining))
@@ -192,17 +241,14 @@ def _run_shell(
             except subprocess.TimeoutExpired:
                 continue
 
-        stdout_text = _safe_decode(stdout or b"")
-        stderr_text = _safe_decode(stderr or b"")
-        if stdout_text:
-            return stdout_text
-        if stderr_text:
-            return stderr_text
-        return "命令执行完成，无输出。"
+        return _shell_result(environment, process.returncode, stdout, stderr,
+                             status="ok" if process.returncode == 0 else "error",
+                             code="" if process.returncode == 0 else "COMMAND_FAILED")
     except Exception as exc:
         if process is not None and process.poll() is None:
             _terminate_process_tree(process)
-        return f"执行失败: {exc}"
+        return _shell_result(environment, process.returncode if process is not None else None,
+                             status="error", message=f"执行失败: {exc}", code="EXECUTION_ERROR")
     finally:
         if tmp_path:
             try:
@@ -222,6 +268,7 @@ class _ManagedProcess:
     log_handler: RotatingFileHandler
     output_thread: threading.Thread
     started_at: float
+    environment: dict[str, str]
     tmp_path: str | None = None
     log_closed: bool = False
 
@@ -307,6 +354,7 @@ class BackgroundProcessManager:
 
     def start(self, command: str, session_id: str, project=None) -> dict[str, Any]:
         prepared_command, tmp_path = _prepare_command(command)
+        environment = shared_runtime.shell.environment(get_work_dir(project))
         self._log_dir.mkdir(parents=True, exist_ok=True)
         self._cleanup_logs()
         process_id = f"proc_{uuid.uuid4().hex[:12]}"
@@ -321,12 +369,12 @@ class BackgroundProcessManager:
         log_handler.setFormatter(logging.Formatter("%(message)s"))
         try:
             process = subprocess.Popen(
-                prepared_command,
-                shell=True,
+                shared_runtime.shell.argv(prepared_command),
+                shell=False,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
-                cwd=str(get_work_dir(project)),
+                cwd=environment["cwd"],
                 env=shared_runtime.build_env(),
                 **_popen_group_options(),
             )
@@ -357,6 +405,7 @@ class BackgroundProcessManager:
             log_handler=log_handler,
             output_thread=output_thread,
             started_at=time.time(),
+            environment=environment,
             tmp_path=tmp_path,
         )
         with self._lock:
@@ -373,6 +422,7 @@ class BackgroundProcessManager:
             self._close_resources(item)
             self._cleanup_logs()
         return {
+            **item.environment,
             "process_id": item.process_id,
             "pid": item.process.pid,
             "status": "running" if exit_code is None else "exited",
@@ -390,6 +440,7 @@ class BackgroundProcessManager:
         self._close_resources(item)
         self._cleanup_logs()
         return {
+            **item.environment,
             "process_id": item.process_id,
             "pid": item.process.pid,
             "status": "stopped",
@@ -429,55 +480,51 @@ def _manage_background_process(
     command: str = "",
     process_id: str = "",
     context: dict[str, Any] | None = None,
-) -> str:
+) -> ToolResult:
     session_id = str((context or {}).get("session_id") or "")
     project = (context or {}).get("project")
     try:
         if action == "start":
             if not command.strip():
-                return "启动后台进程时必须提供 command"
+                return ToolResult.error("启动后台进程时必须提供 command", "INVALID_ARGUMENT")
             result = shared_background_processes.start(command, session_id, project)
         elif action == "status":
             if not process_id:
-                return "查询后台进程时必须提供 process_id"
+                return ToolResult.error("查询后台进程时必须提供 process_id", "INVALID_ARGUMENT")
             result = shared_background_processes.status(process_id, session_id)
         elif action == "stop":
             if not process_id:
-                return "停止后台进程时必须提供 process_id"
+                return ToolResult.error("停止后台进程时必须提供 process_id", "INVALID_ARGUMENT")
             result = shared_background_processes.stop(process_id, session_id)
         else:
-            return f"不支持的 action: {action}"
-        return json.dumps(result, ensure_ascii=False, indent=2)
+            return ToolResult.error(f"不支持的 action: {action}", "INVALID_ARGUMENT")
+        text = json.dumps(result, ensure_ascii=False, indent=2)
+        if result.get("status") == "exited" and result.get("exit_code") != 0:
+            return ToolResult.error(text, "COMMAND_FAILED", **result)
+        return ToolResult(text, data=result)
     except Exception as exc:
-        return f"后台进程管理失败: {exc}"
+        return ToolResult.error(f"后台进程管理失败: {exc}", "EXECUTION_ERROR")
 
 
 def register_shell_tools(registry: ToolRegistry) -> None:
+    environment = shared_runtime.describe_command_environment()
     registry.register(ToolDef(
         name="run_shell",
-        description=(
-            "执行预期会自行结束的前台 shell 命令，timeout 为超时秒数(默认30)。"
-            "超时或用户停止任务时会终止完整进程树。服务器、代理、watch、"
-            "开发服务器、启动脚本和其他持续监听程序不要使用此工具，"
-            "必须使用 manage_background_process。"
-        ),
+        description=RUN_SHELL_DESCRIPTION.format(environment=environment).strip(),
         parameters={
             "type": "object",
             "properties": {
                 "command": {"type": "string", "description": "要执行的 shell 命令"},
-                "timeout": {"type": "integer", "description": "超时秒数"},
+                "timeout": {"type": "integer", "minimum": 1, "default": 30, "description": "超时秒数"},
             },
             "required": ["command"],
+            "additionalProperties": False,
         },
         handler=_run_shell,
     ))
     registry.register(ToolDef(
         name="manage_background_process",
-        description=(
-            "常驻命令和开发服务的唯一推荐入口。管理不会自行结束的常驻命令。"
-            "action=start 时提供 command，启动后立即返回 process_id；"
-            "action=status 或 stop 时提供 process_id。适用于服务器、代理、watch、开发服务器和持续监听程序。"
-        ),
+        description=BACKGROUND_PROCESS_DESCRIPTION.format(environment=environment).strip(),
         parameters={
             "type": "object",
             "properties": {
@@ -496,6 +543,7 @@ def register_shell_tools(registry: ToolRegistry) -> None:
                 },
             },
             "required": ["action"],
+            "additionalProperties": False,
         },
         handler=_manage_background_process,
     ))
