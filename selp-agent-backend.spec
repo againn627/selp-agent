@@ -1,14 +1,41 @@
 # PyInstaller onedir build for the local FastAPI backend.
 #
-# 构建时请使用后端开发环境自己的解释器（SELPA_PYTHON_PATH），并让该环境的
-# Library\bin 排在 PATH 前面（激活 conda 环境后构建即可）。否则 PyInstaller
-# 会把 base 环境的 libssl/libcrypto 收进包，_ssl 因版本不匹配无法加载。
+# Prefer DLLs from the selected interpreter, even when built without conda activate.
+import os
+import sys
+from pathlib import Path
+
+python_roots = list(dict.fromkeys([Path(sys.prefix), Path(sys.base_prefix)]))
+dll_dirs = [directory for root in python_roots
+            for directory in (root / "Library" / "bin", root / "DLLs", root)
+            if directory.is_dir()]
+os.environ["PATH"] = os.pathsep.join([*(str(directory) for directory in dll_dirs), os.environ.get("PATH", "")])
+
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 
 hiddenimports = collect_submodules("uvicorn") + collect_submodules("tiktoken_ext")
 datas = collect_data_files("tiktoken") + collect_data_files("jsonschema_specifications")
 binaries = [("selp_agent/vendor/rg.exe", "selp_agent/vendor")]
+pinned_openssl = {}
+if sys.platform == "win32":
+    # Pin the exact OpenSSL filenames imported by this Python's _ssl extension.
+    # Otherwise bindepend can pick a same-named but incompatible base-env DLL.
+    import importlib.util
+    import pefile
+
+    ssl_extension = importlib.util.find_spec("_ssl")
+    if ssl_extension is None or not ssl_extension.origin:
+        raise RuntimeError("构建 Python 缺少 _ssl 扩展，无法打包 HTTPS 支持")
+    with pefile.PE(ssl_extension.origin) as ssl_pe:
+        dependencies = [entry.dll.decode("ascii") for entry in ssl_pe.DIRECTORY_ENTRY_IMPORT
+                        if entry.dll.lower().startswith((b"libssl", b"libcrypto"))]
+    for name in dependencies:
+        source = next((directory / name for directory in dll_dirs if (directory / name).is_file()), None)
+        if source is None:
+            raise RuntimeError(f"构建 Python 所属环境缺少 {name}，拒绝从其它环境混入 DLL")
+        pinned_openssl[name.lower()] = source.resolve()
+        binaries.append((str(source), "."))
 
 # 后端本身不依赖科学计算/机器学习栈。这些包会被打包环境里的其它项目带上，
 # 再经 openai 的可选依赖代理（_extras/pandas_proxy、numpy_proxy）以及
@@ -36,6 +63,12 @@ a = Analysis(
     excludes=["pytest", "tests", "tkinter", *unused_packages],
     noarchive=False,
 )
+# Fail the build rather than shipping mismatched OpenSSL DLLs again.
+for destination, source, _kind in a.binaries:
+    expected = pinned_openssl.get(Path(destination).name.lower())
+    if expected is not None and Path(source).resolve() != expected:
+        raise RuntimeError(f"OpenSSL 来源不匹配：{source}，应为 {expected}")
+
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
