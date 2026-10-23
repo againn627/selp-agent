@@ -4,9 +4,12 @@ import type { Session } from '@/types'
 import * as api from '@/services/api'
 import { useNewSessionDraftStore } from './newSessionDraftStore'
 
+export type SessionOutcome = 'completed' | 'stopped' | 'error'
+
 interface SessionState {
   sessions: Session[]
   currentSessionId: string
+  sessionNotices: Record<string, SessionOutcome>
   memorySourceTarget: { sessionId: string; messageId: number } | null
   fetchSessions: () => Promise<void>
   createSession: (projectId: string) => Promise<string>
@@ -19,24 +22,45 @@ interface SessionState {
   restoreSession: (id: string) => Promise<void>
   moveSession: (id: string, projectId: string) => Promise<void>
   updateSessionTitle: (id: string, title: string) => void
-  setSessionRunning: (id: string, running: boolean) => void
+  setSessionRunning: (id: string, running: boolean, outcome?: SessionOutcome) => void
   setSessions: (sessions: Session[], currentId: string) => void
+}
+
+// Local stream events take priority over list responses while a run starts/ends.
+const runningOverrides = new Map<string, boolean>()
+let latestFetch = 0
+
+function withoutNotice(ids: Record<string, SessionOutcome>, id: string) {
+  const next = { ...ids }
+  delete next[id]
+  return next
 }
 
 export const useSessionStore = create<SessionState>((set, get) => ({
   sessions: [],
   currentSessionId: '',
+  sessionNotices: {},
   memorySourceTarget: null,
 
   fetchSessions: async () => {
+    const request = ++latestFetch
     const data = await api.listSessions()
+    if (request !== latestFetch) return
     const current = get().currentSessionId
-    set({
-      sessions: data.sessions,
-      currentSessionId: useNewSessionDraftStore.getState().active
-        ? ''
-        : data.sessions.some((session) => session.id === current) ? current : data.sessions[0]?.id || '',
+    const currentSessionId = useNewSessionDraftStore.getState().active
+      ? '' : data.sessions.some(session => session.id === current) ? current : data.sessions[0]?.id || ''
+    const sessions = data.sessions.map(session => {
+      const override = runningOverrides.get(session.id)
+      // Keep local "running" until a terminal event; release "stopped" once
+      // the backend agrees, so an older snapshot cannot restart the spinner.
+      if (override === false && !session.running) runningOverrides.delete(session.id)
+      return override === undefined ? session : { ...session, running: override }
     })
+    const existingIds = new Set(sessions.map(session => session.id))
+    for (const id of runningOverrides.keys()) if (!existingIds.has(id)) runningOverrides.delete(id)
+    const sessionNotices = Object.fromEntries(Object.entries(get().sessionNotices)
+      .filter(([id]) => existingIds.has(id) && id !== currentSessionId))
+    set({ sessions, currentSessionId, sessionNotices })
   },
 
   createSession: async (projectId) => {
@@ -44,6 +68,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     useNewSessionDraftStore.getState().finish()
     set((state) => ({
       currentSessionId: id,
+      sessionNotices: withoutNotice(state.sessionNotices, id),
       sessions: [{ id, project_id: projectId, title: '新会话', created_at: Date.now() / 1000 }, ...state.sessions],
     }))
     void get().fetchSessions().catch(() => undefined)
@@ -56,11 +81,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
   switchSession: (id: string) => {
     useNewSessionDraftStore.getState().close()
-    set({ currentSessionId: id, memorySourceTarget: null })
+    set(state => ({ currentSessionId: id, memorySourceTarget: null, sessionNotices: withoutNotice(state.sessionNotices, id) }))
   },
   navigateToMemorySource: (sessionId, messageId) => {
     useNewSessionDraftStore.getState().close()
-    set({ currentSessionId: sessionId, memorySourceTarget: { sessionId, messageId } })
+    set(state => ({ currentSessionId: sessionId, memorySourceTarget: { sessionId, messageId }, sessionNotices: withoutNotice(state.sessionNotices, sessionId) }))
   },
   clearMemorySourceTarget: () => set({ memorySourceTarget: null }),
 
@@ -89,12 +114,26 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     sessions: get().sessions.map((session) => session.id === id ? { ...session, title } : session),
   }),
 
-  setSessionRunning: (id, running) => set({
-    sessions: get().sessions.map((session) => session.id === id ? { ...session, running } : session),
-  }),
+  setSessionRunning: (id, running, outcome) => {
+    runningOverrides.set(id, running)
+    set(state => {
+      const sessionNotices = running || state.currentSessionId === id
+        ? withoutNotice(state.sessionNotices, id)
+        : outcome ? { ...state.sessionNotices, [id]: outcome } : state.sessionNotices
+      return {
+        sessions: state.sessions.map(session => session.id === id ? { ...session, running } : session),
+        sessionNotices,
+      }
+    })
+  },
 
-  setSessions: (sessions, currentId) => set({
-    sessions,
-    currentSessionId: useNewSessionDraftStore.getState().active ? '' : currentId,
-  }),
+  setSessions: (sessions, currentId) => {
+    const currentSessionId = useNewSessionDraftStore.getState().active ? '' : currentId
+    set(state => ({
+      sessions: sessions.map(session => runningOverrides.has(session.id)
+        ? { ...session, running: runningOverrides.get(session.id) } : session),
+      currentSessionId,
+      sessionNotices: withoutNotice(state.sessionNotices, currentSessionId),
+    }))
+  },
 }))

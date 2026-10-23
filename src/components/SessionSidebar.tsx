@@ -25,7 +25,7 @@ function formatTime(timestamp?: number): string {
 type SidebarMenu = { kind: 'project' | 'session'; id: string; top: number; left: number }
 
 export default function SessionSidebar() {
-  const { sessions, currentSessionId, startNewSession, switchSession, deleteSession, archiveSession, moveSession, updateSessionTitle } = useSessionStore()
+  const { sessions, currentSessionId, sessionNotices, startNewSession, switchSession, deleteSession, archiveSession, moveSession, updateSessionTitle } = useSessionStore()
   const { projects, currentProjectHashId, selectProject, reorderProjects, fetchProjects, setProjectEnabled } = useAppStore()
   const { loadMessages, clearBubbles } = useChatStore()
   const { showConfirm, openProjectDialog, openSettings, showNotice } = useUIStore()
@@ -426,7 +426,15 @@ export default function SessionSidebar() {
                       onDragStart={(event) => handleSessionDragStart(event, session.id)}
                       onDragEnd={handleSessionDragEnd}
                     >
-                      {session.running && <span className="sidebar__running" title="正在运行" />}
+                      {session.running
+                        ? <LoaderCircle className="sidebar__running" size={13} aria-label="正在运行" />
+                        : session.id !== currentSessionId && sessionNotices[session.id]
+                          ? <span
+                              className={`sidebar__notice sidebar__notice--${sessionNotices[session.id]}`}
+                              title={{ completed: '已完成，未查看', stopped: '已停止，未查看', error: '运行出错，未查看' }[sessionNotices[session.id]]}
+                              aria-label={{ completed: '已完成，未查看', stopped: '已停止，未查看', error: '运行出错，未查看' }[sessionNotices[session.id]]}
+                            />
+                          : null}
                       <div className="sidebar__item-info">
                         <div className="sidebar__item-title">{session.title}</div>
                       </div>

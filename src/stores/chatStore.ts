@@ -232,7 +232,7 @@ export const useChatStore = create<ChatState>((set, get) => {
             cached.loading=running
             cached.statusText=running?'任务运行中':'就绪'
             sync(sessionId)
-            if(!running){clearInterval(timer);recoveryTimers.delete(sessionId);useSessionStore.getState().setSessionRunning(sessionId,false);void get().refreshContextTokens(sessionId)}
+            if(!running){clearInterval(timer);recoveryTimers.delete(sessionId);useSessionStore.getState().setSessionRunning(sessionId,false,'completed');void get().refreshContextTokens(sessionId)}
           } catch { /* Reconnect without replaying a task. */ }
           finally {fetching=false}
         },1500)
@@ -367,7 +367,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         chat.changesVersion += 1
         chat.bubbles = chat.bubbles.map(stopBubble)
         chat.subAgents.clear()
-        useSessionStore.getState().setSessionRunning(sessionId, false)
+        useSessionStore.getState().setSessionRunning(sessionId, false, 'stopped')
         sync(sessionId)
       }
       if (cancelStatus === 'nothing') {
@@ -532,7 +532,7 @@ export const useChatStore = create<ChatState>((set, get) => {
             const last = chat.bubbles.length - 1
             chat.bubbles[last] = { ...chat.bubbles[last], created_at: Date.now() / 1000 }
           }
-          useSessionStore.getState().setSessionRunning(sessionId, false)
+          useSessionStore.getState().setSessionRunning(sessionId, false, wasRunning ? 'completed' : undefined)
           void get().refreshContextTokens(sessionId)
           if (wasRunning) {
             const sessionState = useSessionStore.getState()
@@ -551,7 +551,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           chat.statusText = '已停止'
           chat.bubbles = chat.bubbles.map(stopBubble)
           chat.subAgents.clear()
-          useSessionStore.getState().setSessionRunning(sessionId, false)
+          useSessionStore.getState().setSessionRunning(sessionId, false, 'stopped')
           void get().refreshContextTokens(sessionId)
           break
         case 'error':
@@ -560,7 +560,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           chat.bubbles = chat.bubbles.map(stopBubble)
           chat.subAgents.clear()
           if (event.error) chat.bubbles.push({ id: nextId(), role: 'assistant', content: `错误：${event.error}` })
-          useSessionStore.getState().setSessionRunning(sessionId, false)
+          useSessionStore.getState().setSessionRunning(sessionId, false, 'error')
           void get().refreshContextTokens(sessionId)
           break
       }
