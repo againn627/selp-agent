@@ -51,7 +51,8 @@ function showCodeCopyFeedback(button: HTMLButtonElement, message: '已复制' | 
 }
 
 function localImagePath(href: string): string | null {
-  return /^[a-z]:[\\/]/i.test(href) ? href.replace(/\//g, '\\') : null
+  const target = workspaceTarget(href)
+  return target?.kind === 'file' ? target.target : null
 }
 
 function normalizeWindowsImageLinks(content: string): string {
@@ -74,7 +75,7 @@ function decodeHtml(value: string): string {
     ({ '&amp;': '&', '&quot;': '"', '&lt;': '<', '&gt;': '>', '&#39;': "'" })[entity] ?? entity)
 }
 
-export function MarkdownContent({ content, className = '' }: { content: string; className?: string }) {
+export function MarkdownContent({ content, className = '', basePath }: { content: string; className?: string; basePath?: string }) {
   const [previews, setPreviews] = useState<Record<string, string | null>>({})
   const [selectedImage, setSelectedImage] = useState<{ path: string; name: string; preview: string; remote: boolean } | null>(null)
   const pending = useRef(new Set<string>())
@@ -85,6 +86,16 @@ export function MarkdownContent({ content, className = '' }: { content: string; 
   const defaultLinkRenderer = imageRenderer.link.bind(imageRenderer)
   const defaultCodeRenderer = imageRenderer.code.bind(imageRenderer)
   const defaultCodespanRenderer = imageRenderer.codespan.bind(imageRenderer)
+  // File previews resolve relative references from the document's directory.
+  const resolveHref = (href: string) => {
+    if (!basePath || href.startsWith('#') || /^[a-z][a-z\d+.-]*:/i.test(href)) return href
+    try {
+      const fileUrl = 'file:///' + encodeURI(basePath.replace(/\\/g, '/')).replace(/#/g, '%23').replace(/\?/g, '%3F')
+      return new URL(href.replace(/\\/g, '/'), fileUrl).href
+    } catch { return href }
+  }
+  // Local Markdown files are documents, not executable HTML.
+  if (basePath) imageRenderer.html = token => escapeHtml(token.text)
   let renderingLink = false
   imageRenderer.codespan = (token) => {
     const html = defaultCodespanRenderer(token)
@@ -98,6 +109,8 @@ export function MarkdownContent({ content, className = '' }: { content: string; 
     return `<div class="markdown-code-block"><button class="markdown-code-copy" type="button" data-code-index="${index}" title="复制代码" aria-label="复制代码">${copyCodeIcon}${copiedCodeIcon}</button>${defaultCodeRenderer(token)}</div>`
   }
   imageRenderer.link = (token) => {
+    token = { ...token, href: resolveHref(token.href) }
+    if (basePath && !/^(?:https?:|file:|mailto:|#|[a-z]:[\\/])/i.test(token.href)) return escapeHtml(token.text)
     const previousRenderingLink = renderingLink
     renderingLink = true
     let html: string
@@ -106,6 +119,8 @@ export function MarkdownContent({ content, className = '' }: { content: string; 
     return html.replace(/^<a /, '<a class="markdown-file-link" ').replace(/(<a\b[^>]*>)/, `$1${fileLinkIcon}`)
   }
   imageRenderer.image = (token) => {
+    token = { ...token, href: resolveHref(token.href) }
+    if (basePath && !/^(?:https?:|file:|[a-z]:[\\/]|data:image\/)/i.test(token.href)) return escapeHtml(token.text)
     const filePath = localImagePath(token.href)
     if (!filePath) return defaultImageRenderer(token)
     localPaths.add(filePath)
@@ -127,7 +142,7 @@ export function MarkdownContent({ content, className = '' }: { content: string; 
           setPreviews((current) => ({ ...current, [filePath]: dataUrl }))
         })
     }
-  }, [content, previews])
+  }, [content, previews, basePath])
 
   return <>
     <div

@@ -5,6 +5,7 @@ import { execFileSync, spawn, ChildProcess } from 'child_process'
 import { randomUUID } from 'crypto'
 
 import { BrowserService, registerBrowserIPC } from './browser'
+import { registerWorkspaceFiles } from './files'
 import { resolveRuntime } from './runtime'
 
 const runtime = resolveRuntime(app.isPackaged, app.getAppPath(), app.getPath('home'))
@@ -253,6 +254,7 @@ function createWindow(): void {
 
 function setupIPC(): void {
   registerBrowserIPC(() => browserService, () => mainWindow)
+  registerWorkspaceFiles(() => mainWindow)
   ipcMain.handle('clipboard:copy-context', (event, id: string, kind: 'text' | 'image') => {
     const window = mainWindow
     const context = copyContext
@@ -305,26 +307,6 @@ function setupIPC(): void {
   ipcMain.handle('workspace:reveal-file', (event, filePath: string) => {
     if (event.sender !== mainWindow?.webContents || !path.isAbsolute(filePath) || !existsSync(filePath)) throw new Error('文件不存在')
     shell.showItemInFolder(filePath)
-  })
-  ipcMain.handle('workspace:read-file', (event, filePath: string) => {
-    if (event.sender !== mainWindow?.webContents || typeof filePath !== 'string' || !path.isAbsolute(filePath)) throw new Error('无法读取此路径')
-    try {
-      const extension = path.extname(filePath).toLowerCase()
-      const info = statSync(filePath)
-      if (info.isDirectory()) return { kind: 'unsupported', content: '' }
-      const size = info.size
-      const imageMime: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' }
-      if (imageMime[extension] && size <= 8 * 1024 * 1024) return { kind: 'image', content: `data:${imageMime[extension]};base64,${readFileSync(filePath).toString('base64')}` }
-      if (extension === '.pdf' && size <= 20 * 1024 * 1024) return { kind: 'pdf', content: `data:application/pdf;base64,${readFileSync(filePath).toString('base64')}` }
-      const textExtensions = new Set(['.txt', '.md', '.json', '.jsonl', '.csv', '.tsv', '.log', '.py', '.js', '.jsx', '.ts', '.tsx', '.css', '.html', '.xml', '.yml', '.yaml', '.toml', '.sh', '.ps1', '.java', '.go', '.rs', '.c', '.cpp', '.h', '.sql'])
-      if (textExtensions.has(extension) && size <= 2 * 1024 * 1024) return { kind: 'text', content: readFileSync(filePath, 'utf8') }
-      return { kind: 'unsupported', content: '' }
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      if (code === 'ENOENT' || code === 'ENOTDIR') return { kind: 'missing', content: '文件不存在，可能已被移动或清理。请确认文件路径，或关闭此预览。' }
-      if (code === 'EACCES' || code === 'EPERM') return { kind: 'error', content: '没有权限读取此文件，请检查文件权限。' }
-      return { kind: 'error', content: '暂时无法读取此文件，请稍后重试。' }
-    }
   })
   ipcMain.on('log:error', (_event, message: unknown) => {
     const text = typeof message === 'string' ? message.slice(0, 16 * 1024) : String(message)

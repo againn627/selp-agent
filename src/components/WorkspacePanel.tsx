@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, Globe, Hand, Maximize, Minimize, Copy, ExternalLink, FileText, FolderOpen, Play, Plus, RotateCw, Square, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Globe, Hand, Maximize, Minimize, Copy, Code2, Eye, ExternalLink, FileText, FolderOpen, Play, Plus, RotateCw, Square, X } from 'lucide-react'
 import { useBrowserStore } from '@/stores/browserStore'
 import { useUIStore } from '@/stores/uiStore'
 import { useSessionStore } from '@/stores/sessionStore'
@@ -7,6 +7,7 @@ import { useAppStore } from '@/stores/appStore'
 import { useChatStore } from '@/stores/chatStore'
 import { useWorkspaceStore, type WorkspaceTab } from '@/stores/workspaceStore'
 import type { WorkspaceFilePreview } from '@/types'
+import { MarkdownContent } from './ChatBubble'
 
 function WebPreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
   const host = useRef<HTMLDivElement>(null)
@@ -29,10 +30,14 @@ function WebPreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
     let frame=0
     const layout=()=>{
       cancelAnimationFrame(frame)
+      // Native WebContentsView sits above renderer content regardless of z-index.
+      // Include local-state dialogs (such as ChangeReview), not just UI-store modals.
+      const overlay = Array.from(document.querySelectorAll(
+        '[aria-modal="true"], .dialog-overlay, .settings-overlay, .image-preview__overlay, .copy-context-menu, .sidebar-menu-backdrop',
+      )).some(element => element.getClientRects().length > 0)
+      const blocked=ui.settingsOpen||ui.projectDialogOpen||ui.providerDialogOpen||!!ui.confirmDialog||overlay
+      if(blocked){void window.electronAPI?.browserLayout(null);return}
       frame=requestAnimationFrame(()=>{
-        const overlay=document.querySelector('.image-preview__overlay, .app-modal-overlay, .copy-context-menu')
-        const blocked=ui.settingsOpen||ui.projectDialogOpen||ui.providerDialogOpen||!!ui.confirmDialog||!!overlay
-        if(!active||blocked){void window.electronAPI?.browserLayout(null);return}
         const r=target.getBoundingClientRect()
         void window.electronAPI?.browserLayout({x:r.x,y:r.y,width:r.width,height:r.height},tab.id)
       })
@@ -40,7 +45,7 @@ function WebPreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
     const resize=new ResizeObserver(layout)
     resize.observe(target)
     const mutations=new MutationObserver(layout)
-    mutations.observe(document.body,{childList:true,subtree:true})
+    mutations.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['class','style','hidden','aria-modal']})
     window.addEventListener('resize',layout)
     layout()
     return()=>{cancelAnimationFrame(frame);resize.disconnect();mutations.disconnect();window.removeEventListener('resize',layout);if(active)void window.electronAPI?.browserLayout(null)}
@@ -95,6 +100,10 @@ function FilePreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
   const [reloadVersion, setReloadVersion] = useState(0)
   const scrollArea = useRef<HTMLDivElement>(null)
   const targetLine = useRef<HTMLSpanElement>(null)
+  const isMarkdown = /\.(md|markdown)$/i.test(tab.target)
+  const [sourceMode, setSourceMode] = useState(!!tab.line)
+  const renderMarkdown = isMarkdown && !sourceMode
+  useEffect(() => { setSourceMode(!!tab.line) }, [tab.target, tab.line, tab.jumpVersion])
   const lineParts = file?.kind === 'text' && tab.line ? textAtLine(file.content, tab.line) : null
   useEffect(() => {
     if (!active) return
@@ -114,7 +123,7 @@ function FilePreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
       .catch(() => useUIStore.getState().showNotice('文件可能已被移动或清理，无法在资源管理器中显示。'))
   }
   useEffect(() => {
-    if (!active || !lineParts) return
+    if (!active || !lineParts || renderMarkdown) return
     const frame = requestAnimationFrame(() => {
       const area = scrollArea.current
       const target = targetLine.current
@@ -122,11 +131,17 @@ function FilePreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
       area.scrollTop += target.getBoundingClientRect().top - area.getBoundingClientRect().top - area.clientHeight / 2 + target.clientHeight / 2
     })
     return () => cancelAnimationFrame(frame)
-  }, [active, file, tab.line, tab.jumpVersion])
+  }, [active, file, tab.line, tab.jumpVersion, renderMarkdown])
   return <div className="workspace-preview">
     <div className="workspace-preview__toolbar">
       <span className="workspace-preview__address" title={tab.target}>{tab.target}</span>
       {tab.line && <span className="workspace-preview__line-label">第 {tab.line} 行{file?.kind === 'text' && !lineParts ? '（超出范围）' : ''}</span>}
+      {isMarkdown && file?.kind === 'text' && <button
+        title={sourceMode ? '切换到 Markdown 预览' : '查看 Markdown 源码'}
+        aria-label={sourceMode ? '切换到 Markdown 预览' : '查看 Markdown 源码'}
+        aria-pressed={sourceMode}
+        onClick={() => setSourceMode(value => !value)}
+      >{sourceMode ? <Eye size={16} /> : <Code2 size={16} />}</button>}
       <button title="复制路径" onClick={() => void navigator.clipboard.writeText(tab.target)}><Copy size={16} /></button>
       <button title="在资源管理器中显示" disabled={file?.kind === 'missing'} onClick={revealFile}><FolderOpen size={16} /></button>
     </div>
@@ -137,12 +152,14 @@ function FilePreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
             <button type="button" onClick={() => setReloadVersion(value => value + 1)}>重新读取</button>
             <button type="button" onClick={() => useWorkspaceStore.getState().close(tab.id)}>关闭预览</button>
           </div>
-          : file.kind === 'image' ? <img src={file.content} alt={tab.title} />
-            : file.kind === 'pdf' ? <iframe src={file.content} title={tab.title} />
-              : file.kind === 'text' ? <pre>{lineParts
+          : file.kind === 'image' ? <img src={file.url || file.content} alt={tab.title} />
+            : file.kind === 'pdf' ? <iframe src={file.url || file.content} title={tab.title} />
+              : file.kind === 'text' ? renderMarkdown
+                ? <MarkdownContent content={file.content} basePath={tab.target} className="workspace-preview__markdown" />
+                : <pre>{lineParts
                 ? <>{lineParts.before}<span className="workspace-preview__target-line" ref={targetLine}>{lineParts.current || '\u200b'}</span>{lineParts.after}</>
                 : file.content}</pre>
-                : <div className="workspace-preview__empty">暂不支持预览此文件。<button onClick={revealFile}>在资源管理器中显示</button></div>}
+                : <div className="workspace-preview__empty">{file.content || '暂不支持预览此文件。'}<button onClick={revealFile}>在资源管理器中显示</button></div>}
     </div>
   </div>
 }

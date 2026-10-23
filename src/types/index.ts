@@ -1,6 +1,6 @@
 export interface CopyContextMenuData { id: string; x: number; y: number; text: boolean; image: boolean }
 export interface ContentPart { type: 'image' | 'file' | 'directory'; path: string; name?: string }
-export interface WorkspaceFilePreview { kind: 'image' | 'pdf' | 'text' | 'unsupported' | 'missing' | 'error'; content: string }
+export interface WorkspaceFilePreview { kind: 'image' | 'pdf' | 'text' | 'unsupported' | 'missing' | 'error'; content: string; url?: string }
 export interface ContentPayload { parts?: ContentPart[]; status?: 'ok' | 'error' | 'cancelled'; data?: Record<string, unknown> }
 export interface BrowserTab { id: string; projectId: string; sessionId: string; url: string; title: string; back: boolean; forward: boolean }
 export interface BrowserState { tabs: BrowserTab[]; activeId: string; paused: boolean; owner: string; status: string }

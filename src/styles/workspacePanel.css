@@ -44,9 +44,17 @@
 .workspace-preview__web-host webview, .workspace-preview__web-host iframe, .workspace-preview__file iframe { display: block; width: 100%; height: 100%; border: 0; }
 .workspace-preview__file { overflow: auto; }
 .workspace-preview__file img { display: block; max-width: 100%; max-height: 100%; margin: auto; object-fit: contain; }
-.workspace-preview__file pre { padding: 15px; color: var(--text); font-family: var(--font-mono); font-size: var(--font-xs); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.workspace-preview__file > pre { padding: 15px; color: var(--text); font-family: var(--font-mono); font-size: var(--font-xs); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .workspace-preview__target-line { border-radius: 3px; background: var(--bg-active); box-shadow: 0 0 0 3px var(--bg-active); }
 .workspace-preview__error, .workspace-preview__empty { padding: 16px; color: var(--text-sub); font-size: var(--font-sm); }
 .workspace-preview__error button, .workspace-preview__empty button { color: var(--blue); }
-@media (max-width: 1139px) { .workspace--preview-open .sidebar { width: 0; border-right: 0; } }
-@media (max-width: 959px) { .workspace--preview-open .chat-panel { display: none; } .workspace-panel { width: 100% !important; } .workspace-panel__resize { display: none; } }
+/* 侧栏仅由 sidebar--collapsed 控制，预览区不能覆盖用户的展开状态。 */
+@media (max-width: 959px) {
+  .workspace--preview-open > .chat-area { display: none; }
+  .workspace--preview-open > .workspace-panel { flex: 1; width: 0 !important; }
+  .workspace--preview-open .workspace-panel__resize { display: none; }
+}
+
+.workspace-preview__markdown { padding: 16px 18px; color: var(--text); font-size: var(--font-base); line-height: 1.75; overflow-wrap: anywhere; }
+.workspace-preview__markdown pre { white-space: pre; overflow-x: auto; }
+.workspace-preview__markdown table { display: block; max-width: 100%; overflow-x: auto; }
