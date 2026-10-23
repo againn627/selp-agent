@@ -39,9 +39,9 @@ console.log(`Prepared isolated Electron app: ${appDir}`)
 //   2. addWinAsarIntegrity's readFile/writeFile of the packed .exe
 // ---------------------------------------------------------------------------
 
-const retries = 8
+const retries = 30
 const minTimeout = 300
-const maxTimeout = 2000
+const maxTimeout = 5000
 const retryOpts = JSON.stringify({ retries, minTimeout, maxTimeout })
 
 const patchFile = async (relPath, replacements) => {
