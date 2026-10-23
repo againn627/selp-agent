@@ -75,12 +75,14 @@ class BackendApp:
         self.model_name = selected[1] if selected else "无模型"
 
     @staticmethod
-    def _llm_from_config(provider: dict[str, Any], model_id: str) -> ModelProvider:
+    def _llm_from_config(provider: dict[str, Any], model_id: str, reasoning_effort: str = "high") -> ModelProvider:
         if provider["type"] == "codebuddy":
             return CodeBuddyClient(
                 model=model_id,
+                reasoning_effort=reasoning_effort,
             )
         return LLMClient(
+            reasoning_effort=reasoning_effort,
             api_key=provider["api_key"],
             base_url=provider["base_url"],
             model=model_id,
@@ -93,7 +95,8 @@ class BackendApp:
         if not selected:
             raise ValueError("尚未选择模型，请先添加提供商")
         provider, model_id = selected
-        return lambda: self._llm_from_config(provider, model_id), f"{provider['id']}:{model_id}"
+        effort = (load_config_dict().get("llm", {}).get("active") or {}).get("reasoning_effort", "high")
+        return lambda: self._llm_from_config(provider, model_id, effort), f"{provider['id']}:{model_id}"
 
     def create_llm(self) -> tuple[ModelProvider, str]:
         factory, model_id = self.create_llm_factory()

@@ -9,7 +9,7 @@ from typing import Any, Iterator
 import httpx
 
 from ...logging_utils import get_logger
-from ..provider import DEFAULT_MAX_TOKENS
+from ..provider import DEFAULT_MAX_TOKENS, cached_prompt_tokens
 from .session import CodeBuddyError, IDE_USER_AGENT, SITES, session
 
 
@@ -63,8 +63,10 @@ class CodeBuddyClient:
         model: str,
         temperature: float = 0.7,
         max_tokens: int = DEFAULT_MAX_TOKENS,
+        reasoning_effort: str = "high",
     ) -> None:
         self.model = model
+        self.reasoning_effort = reasoning_effort
         self.temperature = temperature
         self.max_tokens = max_tokens
         self._stream_lock = threading.Lock()
@@ -96,13 +98,14 @@ class CodeBuddyClient:
         })
         payload: dict[str, Any] = {
             "model": self.model,
-            "messages": [{key: value for key, value in message.items() if key != "reasoning_content"}
-                         for message in messages],
+            "messages": messages,
             "stream": True,
             "stream_options": {"include_usage": True},
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
+        if self.reasoning_effort != "default":
+            payload["reasoning_effort"] = self.reasoning_effort
         if tools:
             payload["tools"] = tools
         with self._stream_lock:
@@ -110,6 +113,7 @@ class CodeBuddyClient:
         tool_calls: dict[int, dict[str, Any]] = {}
         finish: str | None = None
         usage: int | None = None
+        cached: int | None = None
         try:
             with httpx.Client(timeout=httpx.Timeout(300, connect=20)) as client:
                 with client.stream(
@@ -136,13 +140,14 @@ class CodeBuddyClient:
                         raw_usage = chunk.get("usage")
                         if isinstance(raw_usage, dict) and isinstance(raw_usage.get("prompt_tokens"), int):
                             usage = raw_usage["prompt_tokens"]
+                            cached = cached_prompt_tokens(raw_usage)
                         for choice in chunk.get("choices") or []:
                             if not isinstance(choice, dict):
                                 continue
                             delta = choice.get("delta") or {}
                             if not isinstance(delta, dict):
                                 continue
-                            reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+                            reasoning = delta.get("reasoning_content") or delta.get("reasoning") or delta.get("thinking")
                             if isinstance(reasoning, str) and reasoning:
                                 yield {"type": "thinking_delta", "text": reasoning, "reasoning_content": True}
                             content = delta.get("content")
@@ -171,7 +176,7 @@ class CodeBuddyClient:
                             if isinstance(choice.get("finish_reason"), str):
                                 finish = choice["finish_reason"]
             if usage is not None:
-                yield {"type": "usage", "prompt_tokens": usage}
+                yield {"type": "usage", "prompt_tokens": usage, "cached_tokens": cached}
             if finish is None:
                 raise CodeBuddyError("CodeBuddy 未返回结束原因")
             if finish not in {"stop", "tool_calls", "length"}:

@@ -82,7 +82,7 @@ export function deleteSession(id: string): Promise<{ status: string }> {
 export function moveSession(id: string, projectId: string): Promise<{ status: string; project_id: string }> {
   return post(`/api/sessions/${id}/move`, { project_id: projectId })
 }
-export function getContextTokens(sessionId: string): Promise<{ tokens: number; context_limit: number; estimated: boolean }> {
+export function getContextTokens(sessionId: string): Promise<{ tokens: number; context_limit: number; estimated: boolean; cache_hit_rate: number | null }> {
   return get(`/api/sessions/${sessionId}/context-tokens`)
 }
 
@@ -154,8 +154,8 @@ export function listProviders(): Promise<{ providers: ProviderConfig[]; active: 
 export function saveProviders(providers: ProviderConfig[], active: ActiveModel | null): Promise<{ status: string }> {
   return put('/api/providers', { providers, active })
 }
-export function switchModel(providerId: string, modelId: string): Promise<{ status: string }> {
-  return put('/api/providers/active', { provider_id: providerId, model_id: modelId })
+export function switchModel(providerId: string, modelId: string, reasoningEffort = 'high'): Promise<{ status: string }> {
+  return put('/api/providers/active', { provider_id: providerId, model_id: modelId, reasoning_effort: reasoningEffort })
 }
 export function discoverModels(baseUrl: string, apiKey: string): Promise<{ models: ProviderModel[] }> {
   return post('/api/providers/catalog', { base_url: baseUrl, api_key: apiKey })

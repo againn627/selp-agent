@@ -105,6 +105,7 @@ def get_context_tokens(session_id: str) -> dict[str, Any]:
                 "tokens": stored_tokens,
                 "context_limit": memory.compact_threshold,
                 "estimated": bool(session.get("context_tokens_estimated", True)),
+                "cache_hit_rate": backend.store.sessions.get_cache_hit_rate(session_id),
             }
         system_prompt = backend.build_system_prompt_for_project(project, memory)
         plan = backend.store.plans.get_current_plan(session_id)
@@ -119,7 +120,8 @@ def get_context_tokens(session_id: str) -> dict[str, Any]:
         tokens,
     )
     backend.store.sessions.update_context_tokens(session_id, tokens, estimated=True)
-    return {"tokens": tokens, "context_limit": memory.compact_threshold, "estimated": True}
+    return {"tokens": tokens, "context_limit": memory.compact_threshold, "estimated": True,
+            "cache_hit_rate": backend.store.sessions.get_cache_hit_rate(session_id)}
 
 
 @router.post("/api/sessions")

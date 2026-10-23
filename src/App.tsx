@@ -11,6 +11,7 @@ import ProviderDialog from '@/components/ProviderDialog'
 import ProjectDialog from '@/components/ProjectDialog'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import Toast from '@/components/Toast'
+import CopyContextMenu from '@/components/CopyContextMenu'
 import { useBrowserStore } from '@/stores/browserStore'
 import WorkspacePanel from '@/components/WorkspacePanel'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
@@ -77,6 +78,7 @@ export default function App() {
       <ProjectDialog />
       <ConfirmDialog />
       <Toast />
+      <CopyContextMenu />
     </div>
   )
 }

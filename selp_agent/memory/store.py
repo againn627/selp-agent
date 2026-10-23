@@ -73,6 +73,13 @@ class MemoryStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_sessions_project_id ON sessions(project_id);
 
+                CREATE TABLE IF NOT EXISTS session_usage (
+                    session_id TEXT PRIMARY KEY,
+                    prompt_tokens INTEGER NOT NULL,
+                    cached_tokens INTEGER,
+                    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+                );
+
                 CREATE TABLE IF NOT EXISTS messages (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     session_id TEXT NOT NULL,

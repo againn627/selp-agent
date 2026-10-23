@@ -1,3 +1,4 @@
+import { useComposerDraftStore } from './composerDraftStore'
 import { create } from 'zustand'
 import type { ChatBubble, Message, SSEEvent, ContentPart, ContentPayload } from '@/types'
 import * as api from '@/services/api'
@@ -18,6 +19,7 @@ interface SessionChat {
   contextTokens: number | null
   contextLimit: number
   contextEstimated: boolean
+  cacheHitRate: number | null
   loading: boolean
   loadingOlderMessages: boolean
   hasMoreMessages: boolean
@@ -37,7 +39,7 @@ const nextId = () => ++bubbleId
 
 function emptyChat(): SessionChat {
   return {
-    bubbles: [], changesVersion: 0, turnSummaries: [], contextTokens: null, contextLimit: 150000, contextEstimated: true, loading: false, loadingOlderMessages: false,
+    bubbles: [], changesVersion: 0, turnSummaries: [], contextTokens: null, contextLimit: 150000, contextEstimated: true, cacheHitRate: null, loading: false, loadingOlderMessages: false,
     hasMoreMessages: false, oldestMessageId: null, statusText: '就绪',
     thinkingId: null, assistantId: null, toolIds: new Map(),
     subAgents: new Map(),
@@ -143,6 +145,7 @@ interface ChatState {
   contextTokens: number | null
   contextLimit: number
   contextEstimated: boolean
+  cacheHitRate: number | null
   loading: boolean
   loadingOlderMessages: boolean
   hasMoreMessages: boolean
@@ -172,6 +175,7 @@ function view(chat: SessionChat, sessionId: string) {
     contextTokens: chat.contextTokens,
     contextLimit: chat.contextLimit,
     contextEstimated: chat.contextEstimated,
+    cacheHitRate: chat.cacheHitRate,
     loading: chat.loading,
     loadingOlderMessages: chat.loadingOlderMessages,
     hasMoreMessages: chat.hasMoreMessages,
@@ -238,11 +242,12 @@ export const useChatStore = create<ChatState>((set, get) => {
 
     refreshContextTokens: async (sessionId) => {
       try {
-        const { tokens, context_limit, estimated } = await api.getContextTokens(sessionId)
+        const { tokens, context_limit, estimated, cache_hit_rate } = await api.getContextTokens(sessionId)
         const chat = chatFor(sessionId)
         chat.contextTokens = Number.isFinite(tokens) ? tokens : null
         chat.contextLimit = Number.isFinite(context_limit) && context_limit > 0 ? context_limit : 150000
         chat.contextEstimated = estimated !== false
+        chat.cacheHitRate = typeof cache_hit_rate === 'number' && Number.isFinite(cache_hit_rate) ? cache_hit_rate : null
         sync(sessionId)
       } catch {
         // Context estimation is supplementary; a missing model or a transient error
@@ -453,10 +458,21 @@ export const useChatStore = create<ChatState>((set, get) => {
       }
 
       switch (event.type) {
+        case 'usage': {
+          const tokens = event.prompt_tokens
+          if (typeof tokens === 'number' && Number.isFinite(tokens) && tokens > 0) {
+            chat.contextTokens = tokens
+            chat.contextEstimated = false
+            chat.cacheHitRate = typeof event.cached_tokens === 'number' && Number.isFinite(event.cached_tokens)
+              ? Math.min(1, Math.max(0, event.cached_tokens / tokens)) : null
+          }
+          break
+        }
         case 'changes_updated':
           chat.changesVersion += 1
           break
         case 'user_message':
+          useComposerDraftStore.getState().clear(sessionId)
           chat.bubbles.push({ id: nextId(), role: 'user', content: event.text || '', payload: event.payload, message_id: event.message_id, created_at: Date.now() / 1000 })
           if (event.message_id) {
             chat.turnSummaries = [...chat.turnSummaries, {

@@ -44,6 +44,23 @@ class SessionStore:
             (session_id,),
         )
 
+    def record_usage(self, session_id: str, prompt_tokens: int, cached_tokens: int | None) -> None:
+        """Persist the latest main-agent request, including an unknown cache count."""
+        self.db.execute(
+            """INSERT INTO session_usage (session_id, prompt_tokens, cached_tokens) VALUES (?, ?, ?)
+               ON CONFLICT(session_id) DO UPDATE SET
+                   prompt_tokens = excluded.prompt_tokens, cached_tokens = excluded.cached_tokens""",
+            (session_id, prompt_tokens, cached_tokens),
+        )
+
+    def get_cache_hit_rate(self, session_id: str) -> float | None:
+        row = self.db.fetchone(
+            "SELECT prompt_tokens, cached_tokens FROM session_usage WHERE session_id = ?", (session_id,),
+        )
+        if not row or row["cached_tokens"] is None or row["prompt_tokens"] <= 0:
+            return None
+        return min(1.0, max(0.0, row["cached_tokens"] / row["prompt_tokens"]))
+
     def move_session(self, session_id: str, project_id: str) -> bool:
         """将会话归属切换到另一个项目，不改动会话消息。"""
         cursor = self.db.execute(

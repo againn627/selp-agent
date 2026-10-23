@@ -1,3 +1,4 @@
+import { useComposerDraftStore } from './composerDraftStore'
 import { create } from 'zustand'
 import type { Session } from '@/types'
 import * as api from '@/services/api'
@@ -65,6 +66,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   deleteSession: async (id: string) => {
     await api.deleteSession(id)
+    useComposerDraftStore.getState().clear(id)
     await get().fetchSessions()
   },
 

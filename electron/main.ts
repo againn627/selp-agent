@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, shell, Notification, nativeImage } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, shell, Notification, nativeImage, clipboard } from 'electron'
 import path from 'path'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs'
 import { execFileSync, spawn, ChildProcess } from 'child_process'
@@ -20,6 +20,7 @@ if (isDev) {
 
 let browserService: BrowserService | null = null
 let mainWindow: BrowserWindow | null = null
+let copyContext: { id: string; x: number; y: number; text: string; image: boolean } | null = null
 const browserTokenPath = path.join(runtime.dataDir, 'browser-token')
 mkdirSync(path.dirname(browserTokenPath), { recursive: true })
 const browserToken = existsSync(browserTokenPath) ? readFileSync(browserTokenPath, 'utf8').trim() : randomUUID()
@@ -218,6 +219,18 @@ function createWindow(): void {
     },
   })
   mainWindow.on('page-title-updated', event => event.preventDefault())
+  mainWindow.webContents.on('context-menu', (_event, params) => {
+    const window = mainWindow
+    if (!window || window.isDestroyed()) return
+    copyContext = {
+      id: randomUUID(), x: params.x, y: params.y, text: params.selectionText,
+      image: params.mediaType === 'image' && params.hasImageContents,
+    }
+    window.webContents.send('clipboard:context-menu', {
+      id: copyContext.id, x: params.x, y: params.y,
+      text: !!params.selectionText, image: copyContext.image,
+    })
+  })
   mainWindow.webContents.on('will-navigate', (event, url) => {
     event.preventDefault()
     if (/^https?:\/\//i.test(url)) mainWindow?.webContents.send('workspace:open-link', url)
@@ -240,6 +253,17 @@ function createWindow(): void {
 
 function setupIPC(): void {
   registerBrowserIPC(() => browserService, () => mainWindow)
+  ipcMain.handle('clipboard:copy-context', (event, id: string, kind: 'text' | 'image') => {
+    const window = mainWindow
+    const context = copyContext
+    if (!window || window.isDestroyed() || event.sender !== window.webContents || context?.id !== id) {
+      throw new Error('复制菜单已失效，请重新右键选择')
+    }
+    copyContext = null
+    if (kind === 'text' && context.text) clipboard.writeText(context.text)
+    else if (kind === 'image' && context.image) window.webContents.copyImageAt(context.x, context.y)
+    else throw new Error('没有可复制的内容')
+  })
   ipcMain.handle('get:backendToken', () => browserToken)
   ipcMain.handle('get:appInfo', () => ({ isDevelopment: isDev }))
   const backendRequest = async (endpoint: string, init?: RequestInit) => {

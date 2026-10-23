@@ -102,6 +102,9 @@ def load_config_dict() -> dict[str, Any]:
             raw = raw.replace(f"${{{key}}}", val)
         loaded = yaml.safe_load(raw) or {}
         _deep_merge(cfg, loaded)
+    active = cfg.get("llm", {}).get("active")
+    if isinstance(active, dict) and active.get("reasoning_effort") in (None, "", "default", "none", "off"):
+        active["reasoning_effort"] = "high"
     return cfg
 
 
@@ -145,11 +148,11 @@ def get_active_model() -> tuple[dict[str, Any], str] | None:
     return None
 
 
-def set_active_model(provider_id: str, model_id: str) -> None:
+def set_active_model(provider_id: str, model_id: str, reasoning_effort: str = "high") -> None:
     cfg = load_config_dict()
     cfg["llm"] = {
         "providers": cfg["llm"].get("providers", []),
-        "active": {"provider_id": provider_id, "model_id": model_id},
+        "active": {"provider_id": provider_id, "model_id": model_id, "reasoning_effort": reasoning_effort},
     }
     save_config_dict(cfg)
 

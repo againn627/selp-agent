@@ -12,6 +12,7 @@
   tool_result(name: str, result: str, tool_call_id: str)
   compact_start()
   compact_end()
+  usage(prompt_tokens: int, cached_tokens: int | None)
   finished(final_text: str)
   error(err: str)
 """
@@ -282,6 +283,7 @@ def _execute_turn(
                 recorder = getattr(memory, "record_prompt_tokens", None)
                 if callable(recorder):
                     recorder(prompt_tokens)
+                _emit(cb.get("usage"), prompt_tokens, event.get("cached_tokens"))
 
         elif etype == "thinking_delta":
             if not thinking_started:

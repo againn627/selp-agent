@@ -21,6 +21,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openExternal: (url: string) => ipcRenderer.invoke('browser:open-external', url),
   openWorkspaceExternal: (url: string) => ipcRenderer.invoke('workspace:open-external', url),
   revealWorkspaceFile: (path: string) => ipcRenderer.invoke('workspace:reveal-file', path),
+  onCopyContextMenu: (callback: (menu: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, menu: unknown) => callback(menu)
+    ipcRenderer.on('clipboard:context-menu', listener)
+    return () => ipcRenderer.removeListener('clipboard:context-menu', listener)
+  },
+  copyContext: (id: string, kind: 'text' | 'image') => ipcRenderer.invoke('clipboard:copy-context', id, kind),
   readWorkspaceFile: (path: string) => ipcRenderer.invoke('workspace:read-file', path),
   onWorkspaceLink: (callback: (url: string) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, url: string) => callback(url)

@@ -8,7 +8,7 @@ import openai
 from openai import OpenAI
 
 from ..logging_utils import get_logger
-from .provider import DEFAULT_MAX_TOKENS
+from .provider import DEFAULT_MAX_TOKENS, cached_prompt_tokens
 
 
 class LLMClient:
@@ -22,8 +22,10 @@ class LLMClient:
         model: str,
         temperature: float = 0.7,
         max_tokens: int = DEFAULT_MAX_TOKENS,
+        reasoning_effort: str = "high",
     ):
         self.model = model
+        self.reasoning_effort = reasoning_effort
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.client = OpenAI(api_key=api_key.strip() or "not-needed", base_url=base_url)
@@ -91,6 +93,8 @@ class LLMClient:
             stream=True,
             stream_options={"include_usage": True},
         )
+        if self.reasoning_effort != "default":
+            kwargs["extra_body"] = self._reasoning_body()
         if tools:
             kwargs["tools"] = tools
 
@@ -129,8 +133,7 @@ class LLMClient:
                             self.model,
                             prompt_tokens,
                         )
-                        details = usage.get("prompt_tokens_details", {}) if isinstance(usage, dict) else getattr(usage, "prompt_tokens_details", None)
-                        cached = details.get("cached_tokens", 0) if isinstance(details, dict) else getattr(details, "cached_tokens", 0)
+                        cached = cached_prompt_tokens(usage)
                         self.logger.info("模型缓存: prompt_tokens=%s cached_tokens=%s", prompt_tokens, cached)
                         yield {"type": "usage", "prompt_tokens": int(prompt_tokens), "cached_tokens": cached}
 
@@ -145,7 +148,7 @@ class LLMClient:
 
                     # 思考增量
                     reasoning_content = getattr(delta, "reasoning_content", None)
-                    think = reasoning_content or getattr(delta, "thinking", None)
+                    think = reasoning_content or getattr(delta, "thinking", None) or getattr(delta, "reasoning", None)
                     if think:
                         emitted_event = True
                         yield {
@@ -232,6 +235,13 @@ class LLMClient:
                         if self._current_stream is stream:
                             self._current_stream = None
 
+    def _reasoning_body(self) -> dict:
+        if "deepseek" in self.model.lower() or "deepseek" in str(self.client.base_url).lower():
+            if self.reasoning_effort in ("none", "off"):
+                return {"thinking": {"type": "disabled"}}
+            return {"thinking": {"type": "enabled"}, "reasoning_effort": self.reasoning_effort}
+        return {"reasoning_effort": self.reasoning_effort}
+
     def complete_text(
         self,
         messages: list[dict],
@@ -252,6 +262,8 @@ class LLMClient:
             "temperature": temperature,
             "stream": False,
         }
+        if self.reasoning_effort != "default":
+            kwargs["extra_body"] = self._reasoning_body()
         if max_tokens is not None:
             kwargs["max_tokens"] = max_tokens
         if response_format:

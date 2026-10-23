@@ -1,3 +1,4 @@
+export interface CopyContextMenuData { id: string; x: number; y: number; text: boolean; image: boolean }
 export interface ContentPart { type: 'image' | 'file' | 'directory'; path: string; name?: string }
 export interface WorkspaceFilePreview { kind: 'image' | 'pdf' | 'text' | 'unsupported' | 'missing' | 'error'; content: string }
 export interface ContentPayload { parts?: ContentPart[]; status?: 'ok' | 'error' | 'cancelled'; data?: Record<string, unknown> }
@@ -26,6 +27,8 @@ interface ElectronAPI {
   openExternal: (url: string) => Promise<void>
   openWorkspaceExternal: (url: string) => Promise<void>
   revealWorkspaceFile: (path: string) => Promise<void>
+  onCopyContextMenu: (callback: (menu: CopyContextMenuData) => void) => () => void
+  copyContext: (id: string, kind: 'text' | 'image') => Promise<void>
   readWorkspaceFile: (path: string) => Promise<WorkspaceFilePreview>
   onWorkspaceLink: (callback: (url: string) => void) => () => void
   logError: (message: string) => void
@@ -84,12 +87,15 @@ export type SSEEventType =
   | 'text_start' | 'text_delta' | 'text_end'
   | 'tool_call_start' | 'tool_call' | 'tool_result'
   | 'compact_start' | 'compact_end'
+  | 'usage'
   | 'finished' | 'error'
   | 'cancelled'
   | 'changes_updated' | 'tool_payload' | 'interaction_updated'
   | 'sub_agent_start' | 'sub_agent_end'
 
 export interface SSEEvent {
+  prompt_tokens?: number
+  cached_tokens?: number | null
   payload?: ContentPayload
   request_id?: string
   type: SSEEventType
@@ -163,6 +169,7 @@ export type ProviderConfig = OpenAIProvider | CodeBuddyProvider
 export interface ActiveModel {
   provider_id: string
   model_id: string
+  reasoning_effort?: string
 }
 
 export interface CodeBuddyStatus {
@@ -175,6 +182,8 @@ export interface CodeBuddyStatus {
 export interface CodeBuddyCatalogModel {
   id: string
   name?: string
+  supportsReasoning?: boolean
+  reasoning?: { supportedEfforts?: string[]; canDisableThinking?: boolean; defaultEffort?: string; effort?: string }
 }
 
 export interface CodeBuddyUsageWindow {

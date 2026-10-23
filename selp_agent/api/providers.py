@@ -6,10 +6,10 @@ from typing import Any, Literal
 
 import httpx
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .._backend_ref import get_backend
-from ..config import get_active_model, get_providers, save_providers, set_active_model
+from ..config import get_active_model, load_config_dict, get_providers, save_providers, set_active_model
 from ..llm.provider import DEFAULT_MAX_TOKENS
 
 
@@ -41,6 +41,7 @@ class CodeBuddyProvider(BaseModel):
 class ActiveModel(BaseModel):
     provider_id: str
     model_id: str
+    reasoning_effort: str = Field(default="high", min_length=1, max_length=32, pattern=r"^[a-z][a-z0-9_-]*$")
 
 
 class SaveProvidersReq(BaseModel):
@@ -68,7 +69,8 @@ def list_providers() -> dict[str, Any]:
     active = get_active_model()
     return {
         "providers": get_providers(),
-        "active": {"provider_id": active[0]["id"], "model_id": active[1]} if active else None,
+        "active": {"provider_id": active[0]["id"], "model_id": active[1],
+                   "reasoning_effort": (load_config_dict().get("llm", {}).get("active") or {}).get("reasoning_effort", "high")} if active else None,
     }
 
 
@@ -99,7 +101,7 @@ def save_all(req: SaveProvidersReq) -> dict[str, str]:
 @router.put("/api/providers/active")
 def switch_active(req: ActiveModel) -> dict[str, str]:
     _check_active(get_providers(), req.model_dump())
-    set_active_model(req.provider_id, req.model_id)
+    set_active_model(req.provider_id, req.model_id, req.reasoning_effort)
     get_backend()._init_llm()
     return {"status": "ok"}
 

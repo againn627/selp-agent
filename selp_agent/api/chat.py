@@ -70,6 +70,14 @@ class _EventBridge:
     def cb_compact_start(self): self._put({"type": "compact_start"})
     def cb_compact_end(self): self._put({"type": "compact_end"})
 
+    def cb_usage(self, prompt_tokens: int, cached_tokens: int | None) -> None:
+        backend = get_backend()
+        try:
+            backend.store.sessions.record_usage(self.session_id, prompt_tokens, cached_tokens)
+        except Exception:
+            backend.logger.exception("保存模型缓存统计失败: session_id=%s", self.session_id)
+        self._put({"type": "usage", "prompt_tokens": prompt_tokens, "cached_tokens": cached_tokens})
+
     def cb_finished(self, text: str) -> None:
         self.finished = True
         self.terminal = True
@@ -97,6 +105,7 @@ def _callbacks(bridge: _EventBridge) -> dict[str, Any]:
         "tool_result": bridge.cb_tool_result,
         "compact_start": bridge.cb_compact_start,
         "compact_end": bridge.cb_compact_end,
+        "usage": bridge.cb_usage,
         "finished": bridge.cb_finished,
         "error": bridge.cb_error,
         "_raw": bridge.cb_raw,

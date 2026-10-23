@@ -23,7 +23,7 @@ interface AppDataState {
   fetchSkills: () => Promise<void>
   fetchStatus: () => Promise<void>
   fetchAll: () => Promise<void>
-  switchModel: (providerId: string, modelId: string) => Promise<void>
+  switchModel: (providerId: string, modelId: string, reasoningEffort?: string) => Promise<void>
   selectProject: (hashId: string) => void
   setProjectEnabled: (hashId: string, enabled: boolean) => Promise<void>
   reorderProjects: (projectIds: string[]) => Promise<void>
@@ -92,9 +92,9 @@ export const useAppStore = create<AppDataState>((set, get) => ({
     ])
   },
 
-  switchModel: async (providerId: string, modelId: string) => {
-    await api.switchModel(providerId, modelId)
-    set({ activeModel: { provider_id: providerId, model_id: modelId } })
+  switchModel: async (providerId: string, modelId: string, reasoningEffort = 'high') => {
+    await api.switchModel(providerId, modelId, reasoningEffort)
+    set({ activeModel: { provider_id: providerId, model_id: modelId, reasoning_effort: reasoningEffort } })
     await get().fetchStatus()
   },
 
