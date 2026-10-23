@@ -10,6 +10,8 @@ from pathlib import Path
 
 POWERSHELL_SYNTAX = """\
 使用 PowerShell 7 语法；命令用分号或 && 连接，路径使用引号，调用带引号的程序路径用 & '路径'。
+不要使用 CMD 的 cd /d、set VAR=value 或 Bash 的 export；环境变量使用 $env:NAME。
+搜索文件内容优先使用 grep_files；Select-String 没有 -Recurse 参数，递归时先用 Get-ChildItem -Recurse -File 再通过管道传给 Select-String。
 PowerShell 错误及原生命令非零退出会停止本次脚本并返回失败。
 """
 
@@ -54,6 +56,7 @@ class ShellSpec:
                 "try {\n& {\n" + command + "\n}\n"
                 "if (-not $?) { exit 1 }\n"
                 "} catch {\n[Console]::Error.WriteLine($_.ToString())\n"
+                "if ($_.InvocationInfo.Line) { [Console]::Error.WriteLine('出错语句: ' + $_.InvocationInfo.Line.Trim()) }\n"
                 "if ($_.Exception -is [System.Management.Automation.NativeCommandExitException]) "
                 "{ exit $_.Exception.ExitCode }\nexit 1\n}\n"
             )

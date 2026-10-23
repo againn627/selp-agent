@@ -34,13 +34,17 @@ RUN_SHELL_DESCRIPTION = """\
 执行会自行结束的前台命令，如构建、测试或查询。
 - command 必传；timeout 为超时秒数，默认 30。
 - 超时或用户停止任务时，终止完整进程树。
-- 服务器、代理、watch、开发服务器等常驻程序使用 manage_background_process。
+- 服务器、代理、watch、开发服务器等常驻程序使用 manage_background_process；直接运行 npx vite 等也属于常驻程序，不能放在前台等待退出。
+- 多步骤操作先确认前一步成功且必要输出非空，再进行 JSON、正则或文件解析；输出为空时先查上游，不要直接解析。
+- 排查失败时保留 stderr，不要使用 2>$null 隐藏诊断。GUI 程序需要等待退出时使用 Start-Process -Wait -PassThru（Windows 加 -WindowStyle Hidden），并显式检查 ExitCode 和输出文件。
+- Python 项目使用该项目自己的解释器与依赖；共享 Python 不保证安装目标项目的依赖。复杂脚本优先通过 write_file 写入临时脚本后执行，避免多层引号与转义。
 
 运行环境：
 {environment}
 
-返回 JSON：实际 shell、shell_path、cwd、exit_code、stdout、stderr 及截断标识。
-stdout/stderr 各最多返回 12000 字符；需要确认退出码的命令单独执行，避免后续命令掩盖失败。
+返回简洁文本：执行状态、退出码，以及非空的标准输出和标准错误；失败时附错误码和必要说明。
+移除终端颜色控制码；stdout/stderr 各最多返回 12000 字符，发生截断时明确提示。
+需要确认退出码的命令单独执行，避免后续命令掩盖失败。
 """
 
 BACKGROUND_PROCESS_DESCRIPTION = """\
@@ -159,20 +163,37 @@ def _communicate_after_stop(process: subprocess.Popen) -> tuple[bytes, bytes]:
         return b"", b""
 
 
+# Strip CSI (including color) and OSC (including terminal hyperlinks) escapes.
+_ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
+
+
 def _shell_result(environment: dict[str, str], exit_code: int | None, stdout: bytes = b"", stderr: bytes = b"",
                   *, status: str = "ok", message: str = "", code: str = "") -> ToolResult:
-    stdout_text, stderr_text = _safe_decode(stdout), _safe_decode(stderr)
+    stdout_text = _ANSI_ESCAPE_RE.sub("", _safe_decode(stdout))
+    stderr_text = _ANSI_ESCAPE_RE.sub("", _safe_decode(stderr))
     metadata = {
         **environment, "exit_code": exit_code,
         "stdout_truncated": len(stdout_text) > 12_000,
         "stderr_truncated": len(stderr_text) > 12_000,
+        "stdout": stdout_text[:12_000], "stderr": stderr_text[:12_000],
     }
     if code:
         metadata["code"] = code
-    data = {**metadata, "status": status, "stdout": stdout_text[:12_000], "stderr": stderr_text[:12_000]}
     if message:
-        data["message"] = message
-    return ToolResult(json.dumps(data, ensure_ascii=False, indent=2), status=status, data=metadata)
+        metadata["message"] = message
+    state = {"ok": "执行成功", "error": "执行失败", "cancelled": "已取消"}.get(status, status)
+    details = ([f"退出码: {exit_code}"] if exit_code is not None else []) + ([code] if code else [])
+    sections = [state + (f"（{'；'.join(details)}）" if details else "")]
+    if message:
+        sections.append(message)
+    for label, field in (("标准输出", "stdout"), ("标准错误", "stderr")):
+        if metadata[field]:
+            sections.append(f"{label}:\n{metadata[field]}")
+        if metadata[f"{field}_truncated"]:
+            sections.append(f"[{label}已截断，仅显示前 12000 字符]")
+    if not stdout_text and not stderr_text and not message and status == "ok":
+        sections.append("无输出。")
+    return ToolResult("\n".join(sections), status=status, data=metadata)
 
 
 def _run_shell(
