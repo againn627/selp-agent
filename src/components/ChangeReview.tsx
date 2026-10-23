@@ -155,7 +155,6 @@ export default function ChangeReview({ sessionId, summary }: { sessionId: string
                   <FileSearch size={15} aria-hidden="true" />
                 </button>
               </div>
-              {selectedFile.added_chars != null && <p className="change-review__note">字符变更：新增 {selectedFile.added_chars}、删除 {selectedFile.deleted_chars}（空格和换行各按一个字符计算）</p>}
               {selectedFile.note && <p className="change-review__warning">{selectedFile.note}</p>}
               {selectedFile.diff ? <DiffContent diff={selectedFile.diff} /> : <p className="change-review__empty">{selectedFile.note || '没有可展示的逐行差异'}</p>}
             </div>}
