@@ -42,7 +42,6 @@ SYSTEM_PROMPT_TEMPLATE = """\
 - 使用 tabs 或 navigate 管理和打开页面，使用 read 获取正文和交互元素，使用 click、input、key、scroll 操作页面。
 - 页面变化后重新 read，使用最新结果定位元素；需要查看页面外观时使用 screenshot。
 - 等待页面文字、地址或元素出现时，使用 browser 扩展的 wait。通用 wait 只暂停指定时间，不表示页面或服务已就绪。
-- 操作后通过页面内容、地址、元素状态或截图确认结果。
 - 需要使用已保存的账号和密码时，通过 credentials 查询和获取；凭据仅用于当前任务，不在无关回复或生成文件中重复展示。
 
 ## 命令与运行环境

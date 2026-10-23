@@ -43,6 +43,8 @@ export default function SessionSidebar() {
   const [savingTitleId, setSavingTitleId] = useState<string | null>(null)
   const projectPreviewTimer = useRef<number | null>(null)
   const projectActionPointerDown = useRef(false)
+  // 点击项目标题时由 toggleProject 决定展开状态，避免选中后又被自动展开覆盖。
+  const clickedProject = useRef<string | null>(null)
 
   useEffect(() => {
     setExpanded((current) => {
@@ -53,6 +55,10 @@ export default function SessionSidebar() {
 
   useEffect(() => {
     if (!currentProjectHashId) return
+    if (clickedProject.current === currentProjectHashId) {
+      clickedProject.current = null
+      return
+    }
     setExpanded((current) => current.has(currentProjectHashId) ? current : new Set(current).add(currentProjectHashId))
   }, [currentProjectHashId])
 
@@ -144,6 +150,7 @@ export default function SessionSidebar() {
   }
 
   const selectSidebarProject = (projectId: string) => {
+    if (projectId !== currentProjectHashId) clickedProject.current = projectId
     selectProject(projectId)
     const draft = useNewSessionDraftStore.getState()
     if (draft.active) draft.setProject(projectId)
