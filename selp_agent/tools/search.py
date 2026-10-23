@@ -297,7 +297,7 @@ def register_search_tools(registry: ToolRegistry) -> None:
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 20,
-                    "description": "匹配行上下文的行数（仅在 content 模式下有效）",
+                    "description": "每处匹配前后各显示的上下文行数，取值 0–20（默认 0），仅在 content 模式下有效；需要更多上下文时，根据搜索返回的文件和行号使用 read_file 读取。",
                     "default": 0,
                 },
                 **page_properties,

@@ -370,6 +370,8 @@ def register_file_tools(registry: ToolRegistry) -> None:
     registry.register(ToolDef(
         name="edit_file",
         description=(
+            '参数格式：{"edits":[{"path":"src/example.ts","old_string":"原文","new_string":"新文"}]}。'
+            "path 必须写在 edits 的每一项内，不能放在顶层；即使多项修改同一个文件，每项也必须重复填写 path，不会继承前一项路径。"
             "通过 edits 数组一次编辑一个或多个文件；同一文件可出现多次，每组 old_string/new_string 按数组顺序在内存中替换，"
             "后续编辑匹配前面编辑完成后的内容。每个 old_string 默认必须唯一匹配；replace_all=true 可替换该段文本的全部匹配。"
             "old_string 为空只能创建新文件或初始化空文件，new_string 为空表示删除匹配文本。"
@@ -383,11 +385,11 @@ def register_file_tools(registry: ToolRegistry) -> None:
                 "edits": {
                     "type": "array",
                     "minItems": 1,
-                    "description": "按顺序执行的编辑列表，可以包含同一文件的多处修改或多个文件。",
+                    "description": "按顺序执行的编辑列表。每项都必须包含 path、old_string、new_string；同一文件多处修改也必须逐项填写 path。",
                     "items": {
                         "type": "object",
                         "properties": {
-                            "path": {"type": "string", "minLength": 1, "description": "本处编辑的文件路径，必传"},
+                            "path": {"type": "string", "minLength": 1, "description": "本项编辑的文件路径，必传。必须位于当前 edits 项内，不能放在顶层，也不能从其它项继承"},
                             "old_string": {"type": "string", "description": "要替换的原文，提供足够上下文使其唯一匹配"},
                             "new_string": {"type": "string", "description": "替换后的新文本，空字符串表示删除匹配文本"},
                             "replace_all": {"type": "boolean", "default": False, "description": "是否替换该段原文的全部匹配"},

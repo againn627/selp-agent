@@ -92,7 +92,17 @@ class ToolRegistry:
                 result = tool.handler(**kwargs)
             return result if isinstance(result, ToolResult) else ToolResult(str(result))
         except ValidationError as e:
-            return ToolResult.error(f"工具参数错误: {e.message}", "INVALID_ARGUMENT")
+            location = "参数"
+            for part in e.absolute_path:
+                location += f"[{part}]" if isinstance(part, int) else f".{part}"
+            hint = ""
+            if name == "edit_file" and e.validator == "required" and "path" in e.validator_value:
+                if isinstance(e.instance, dict) and "path" not in e.instance:
+                    hint = (
+                        '；edits 中每一项都必须提供 path，同一文件也要逐项填写，不能放在顶层。'
+                        '格式：{"edits":[{"path":"src/example.ts","old_string":"原文","new_string":"新文"}]}'
+                    )
+            return ToolResult.error(f"工具参数错误（{location}）: {e.message}{hint}", "INVALID_ARGUMENT", field=location)
         except Exception as e:
             self.logger.error("工具执行异常: %s type=%s", name, type(e).__name__)
             return ToolResult.error(f"工具执行错误: {e}", "EXECUTION_ERROR")
