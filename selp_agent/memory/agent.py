@@ -26,7 +26,7 @@ MEMORY_AGENT_PROMPT = """你是 Selp Agent 的专职记忆管理 Agent，根据�
 
 全局和每个项目记忆各不超过 2000 字符，每条表达一个简洁完整的事实，正文只保留长期有效的结论。系统规范、工具契约、错误码解释和固定操作说明不作为用户记忆；具体任务中有复用价值的使用经验可写入事件。不要记录密码、令牌等秘密，也不要把附件、网页、客户原话或助手自己的建议当成用户要求。
 
-先核对本次新增范围的原始对话，再检查相关现有记忆。默认使用已提供的用户输入和最终答复，必要时用 read_conversation_turns 补读；核对过程、失败原因或解决办法时使用 full 模式，确需工具结果原文时再用 read_tool_result。必要时继续翻页，覆盖本次新增范围。更早内容和摘要只用于理解背景，不重复提取为新增记忆；核实和修正已读旧记忆时，可以查阅其原始来源。
+先核对本次新增范围的原始对话，再检查相关现有记忆。默认使用已提供的用户输入和最终答复，必要时用 read_conversation_turns 补读；核对过程、失败原因或解决办法时使用 full 模式，确需工具结果原文时再用 read_tool_result。必要时继续翻页，覆盖本次新增范围。更早内容和摘要只用于理解背景，不重复提取为新增记忆；核实和修正已读旧记忆时，可以查阅其原始来源。翻到 background_summary 后，更早历史已由该摘要替代，previous_turn_id 为 null，不再往前翻，也不通过工具结果读取摘要覆盖的原文。摘要不足以核实某项事实时，明确说明无法核实，不推断缺失细节。
 
 写入前先查重，优先更新已有内容。事件先看索引，必要时读正文和来源；关键词无命中不代表没有相关事件。只有同一事件才合并，项目相同、主题相似或时间相近都不足以合并，不同会话中的独立事件应保留各自来源。新旧用户要求冲突时，按原始对话时间采用较新的明确指示；项目规则只在对应项目适用。
 
@@ -46,7 +46,7 @@ MEMORY_RECALL_PROMPT = """你是 Selp Agent 的专职记忆查询 Agent。根据
 
 先用 list_event_memories 查看事件索引，根据标题、摘要和关键词判断相关性；含义相近即可，不要求字面完全匹配，必要时翻页。索引足以判断并整理相关记忆时直接回答；只有任务需要索引未包含的做法、原因或结果时，才读取相关事件正文；只有必须核对依据时，才读取来源会话。不要为了完成固定步骤而继续读取，也不要重复查询全局或项目记忆。
 
-来源会话用 read_conversation_turns 按轮读取，默认 mode="io" 只看输入和最终答复；必要时用 mode="full" 查看相关轮次的中间过程。大工具结果默认不加载，确需核对时再用 read_tool_result 定向读取。
+来源会话用 read_conversation_turns 按轮读取，默认 mode="io" 只看输入和最终答复；必要时用 mode="full" 查看相关轮次的中间过程。大工具结果默认不加载，确需核对时再用 read_tool_result 定向读取。翻到 background_summary 就到达历史起点，不能继续向前读取摘要覆盖的原文；摘要未包含的细节不得推断。
 
 围绕任务整理相关记忆的要点和适用情境，而不是只列出命中项。附上实际查到的事件 ID；仅凭索引得到的信息不要补充未读到的细节。没有相关记忆就明确说明，不要推测或凑无关结果。不要修改记忆。
 """
@@ -147,11 +147,15 @@ class MemoryAgent:
         self.backend = backend
         self.history = ConversationHistory(backend.store)
 
-    def _tools(self, project_id: str, source: dict[str, Any] | None, kind: str) -> ToolRegistry:
+    def _tools(self, project_id: str, source: dict[str, Any] | None, kind: str,
+               history_summaries: dict[str, dict | None] | None = None) -> ToolRegistry:
         registry = ToolRegistry()
         events = self.backend.events
         readonly = kind == "recall"
         event_source_sessions: set[str] = set()
+        # Keep the same boundary for the invocation even if the main agent
+        # compresses the conversation again while this task is running.
+        summaries = dict(history_summaries or {})
 
         def read_scope(scope: str, target_project_id: str = "") -> str | ToolResult:
             pid = target_project_id or project_id
@@ -197,12 +201,22 @@ class MemoryAgent:
         def read_turns(session_id: str, anchor_message_id: int = 0, count: int = 3,
                        mode: str = "io", direction: str = "forward") -> str:
             until = check_history_access(session_id)
-            return json.dumps(self.history.read_turns(session_id, anchor_message_id, count, mode, direction, until), ensure_ascii=False)
+            summary = history_summary(session_id, until)
+            return json.dumps(self.history.read_turns(session_id, anchor_message_id, count, mode, direction, until, summary), ensure_ascii=False)
+
+        def history_summary(session_id: str, until: int | None) -> dict | None:
+            if session_id not in summaries:
+                before = source["start_message_id"] if kind == "extract" and source and session_id == source.get("session_id") else None
+                summaries[session_id] = self.history.get_summary(session_id, until, before_message_id=before)
+            return summaries[session_id]
 
         def read_tool_result(session_id: str, message_id: int, offset: int = 0, max_chars: int = 4000) -> str | ToolResult:
             until = check_history_access(session_id)
             if until is not None and message_id > until:
                 return ToolResult.error("该消息晚于本次任务边界")
+            summary = history_summary(session_id, until)
+            if summary and message_id <= summary["source_until_message_id"]:
+                return ToolResult.error("该消息已被历史摘要覆盖，不能读取更早原文；请用 read_conversation_turns 查看摘要")
             return json.dumps(self.history.read_tool_result(session_id, message_id, offset, max_chars), ensure_ascii=False)
 
         definitions = [
@@ -210,8 +224,8 @@ class MemoryAgent:
             ("list_memory_projects", "列出项目记忆范围。", {}, [], list_projects),
             ("list_event_memories", "分页读取事件索引。", {"offset": {"type": "integer"}, "limit": {"type": "integer"}}, [], list_events),
             ("read_event_memory", "读取一条事件的完整内容和来源。", {"event_id": {"type": "string"}}, ["event_id"], read_event),
-            ("read_conversation_turns", "按完整轮次读取会话；turn_id 是每轮用户消息 ID。默认最近 3 轮输入和最终答复；anchor_message_id 定位任意消息所属的轮次（包含该轮），可直接用事件来源的消息 ID。direction 决定读取方向，count=0 读取该方向全部轮次。full 包含过程但排除思考，大工具结果只给引用。返回前后轮次 ID 供继续读取。", {"session_id": {"type": "string"}, "anchor_message_id": {"type": "integer", "description": "定位消息所属轮次；可用 turn_id 或事件来源的消息 ID，不传则取最近轮次"}, "count": {"type": "integer", "minimum": 0, "description": "默认 3 轮；0 表示全部"}, "mode": {"type": "string", "enum": ["io", "full"]}, "direction": {"type": "string", "enum": ["forward", "backward"], "description": "forward 向较新轮次，backward 向更早轮次"}}, ["session_id"], read_turns),
-            ("read_tool_result", "只在需要具体证据时按字符范围读取工具结果原文，包括另存文件的大结果；使用轮次记录中的 result_message_id，返回 next_offset 供继续读取。", {"session_id": {"type": "string"}, "message_id": {"type": "integer"}, "offset": {"type": "integer", "minimum": 0}, "max_chars": {"type": "integer", "minimum": 1, "maximum": 15000}}, ["session_id", "message_id"], read_tool_result),
+            ("read_conversation_turns", "按轮读取未被摘要覆盖的会话；turn_id 通常是用户消息 ID，摘要截断轮次时是剩余首条消息 ID。默认最近 3 轮输入和最终答复；anchor_message_id 定位消息所属轮次（包含该轮）。direction 决定方向，count=0 读取该方向全部可读轮次。full 包含过程但排除思考，大工具结果只给引用。用 previous_turn_id / next_turn_id 翻页。到达摘要边界时返回 background_summary、history_start_reached=true 和 previous_turn_id=null，必须停止向前翻页；直接定位摘要覆盖的旧消息也只返回摘要，不返回旧原文。", {"session_id": {"type": "string"}, "anchor_message_id": {"type": "integer", "description": "定位消息所属轮次；优先使用返回的翻页 ID，不传则取最近轮次"}, "count": {"type": "integer", "minimum": 0, "description": "默认 3 轮；0 表示全部可读轮次，不能跨越摘要边界读取原文"}, "mode": {"type": "string", "enum": ["io", "full"]}, "direction": {"type": "string", "enum": ["forward", "backward"], "description": "forward 向较新轮次，backward 向更早轮次，到摘要为止"}}, ["session_id"], read_turns),
+            ("read_tool_result", "只在需要具体证据时按字符范围读取工具结果原文，包括另存文件的大结果；使用轮次记录中的 result_message_id，返回 next_offset 供继续读取。摘要覆盖的旧工具结果不能读取。", {"session_id": {"type": "string"}, "message_id": {"type": "integer"}, "offset": {"type": "integer", "minimum": 0}, "max_chars": {"type": "integer", "minimum": 1, "maximum": 15000}}, ["session_id", "message_id"], read_tool_result),
         ]
 
         if not readonly:
@@ -306,19 +320,25 @@ class MemoryAgent:
         llm, _ = self.backend.create_llm()
         project = self.backend.get_project_context(project_id)
         memory = _TaskMemory(self.backend.store, project, job_id)
+        history_summaries = {}
         if source:
             session_id = source["session_id"]
             start = source["start_message_id"]
             end = source["until_message_id"]
+            summary_snapshot = self.history.get_summary(
+                session_id, end, before_message_id=start if kind == "extract" else None,
+                summary=summary_snapshot,
+            )
+            history_summaries[session_id] = summary_snapshot
             context = self.history.context(session_id, start, end, summary_snapshot, extract=kind == "extract")
             boundary = (
                 f"本次新内容从消息 #{start} 到 #{end}。可读取更早消息理解上下文，"
-                "但只从本次新内容提取新的记忆。以下按完整轮次提供所有新增内容的输入和最终答复；未完成轮次没有最终答复。"
+                "但只从本次新内容提取新的记忆。更早历史翻到摘要就停止，不能继续读取摘要覆盖的原文。以下提供所有新增内容的输入和最终答复；未完成轮次没有最终答复。"
                 if kind == "extract" else f"当前任务可参考截至消息 #{end} 的会话历史。"
             )
             task += f"\n\n来源会话: {session_id}; {boundary}\n会话历史（默认输入输出，需要过程时用 read_conversation_turns）：\n{json.dumps(context, ensure_ascii=False)}"
         memory.record_user_message("memory-agent", task)
-        tools = self._tools(project_id, source, kind)
+        tools = self._tools(project_id, source, kind, history_summaries)
         finished: list[str] = []
         errors: list[str] = []
         def on_error(message: str) -> None:

@@ -23,7 +23,22 @@ class ConversationHistory:
         path = (root / session_id / f"{tool_call_id}.txt").resolve()
         return path if path.is_relative_to(root / session_id) and path.is_relative_to(root) else None
 
-    def turns(self, session_id: str, until_message_id: int | None = None) -> list[dict[str, Any]]:
+    def get_summary(self, session_id: str, until_message_id: int | None = None,
+                    before_message_id: int | None = None, summary: dict | None = None) -> dict | None:
+        """Use only a summary that cannot conceal this task's unextracted messages."""
+        if summary is None:
+            summary = self.store.summaries.get_latest_summary(session_id)
+        boundary = int((summary or {}).get("source_until_message_id", 0))
+        if not summary or not summary.get("summary_text") or boundary <= 0:
+            return None
+        if until_message_id is not None and boundary > until_message_id:
+            return None
+        if before_message_id is not None and boundary >= before_message_id:
+            return None
+        return dict(summary)
+
+    def turns(self, session_id: str, until_message_id: int | None = None,
+              after_message_id: int = 0) -> list[dict[str, Any]]:
         """Find whole turns without loading tool bodies or reasoning into memory."""
         rows = self.store.fetchall(
             """SELECT id, role, kind, created_at FROM messages
@@ -42,10 +57,11 @@ class ConversationHistory:
                 groups[-1].append(row)
         turns = []
         for group in groups:
-            visible = [row for row in group if until_message_id is None or row["id"] <= until_message_id]
+            visible = [row for row in group if row["id"] > after_message_id
+                       and (until_message_id is None or row["id"] <= until_message_id)]
             if not visible:
                 continue
-            user, last = visible[0], visible[-1]
+            user, last = group[0], visible[-1]
             terminal = last["kind"] == "assistant" and last["id"] == group[-1]["id"]
             status = "completed" if terminal else "incomplete"
             run_index = bisect_right(run_starts, user["created_at"]) - 1
@@ -53,19 +69,24 @@ class ConversationHistory:
                 run = runs[run_index]
                 if run["finished_at"] is None or run["finished_at"] >= user["created_at"]:
                     status = run["status"]
-            if len(visible) != len(group):
+            if last["id"] != group[-1]["id"]:
                 status = "partial"
             turns.append({
-                "turn_id": user["id"], "start_message_id": user["id"],
+                "turn_id": visible[0]["id"], "start_message_id": visible[0]["id"],
                 "end_message_id": last["id"], "message_count": len(visible), "status": status,
                 "final_message_id": last["id"] if terminal and status == "completed" else None,
+                **({"truncated_start": True} if visible[0]["id"] != user["id"] else {}),
             })
         return turns
 
     def render(self, session_id: str, turn: dict[str, Any], mode: str = "io") -> dict[str, Any]:
         if mode not in {"io", "full"}:
             raise ValueError("mode 必须是 io 或 full")
-        if mode == "io":
+        if mode == "io" and turn.get("truncated_start"):
+            # A compaction may split a turn. Its old user input is covered by
+            # the summary; only the remaining final answer is readable in io.
+            condition, params = "id = ?", (turn["final_message_id"] or 0,)
+        elif mode == "io":
             ids = [turn["turn_id"], turn["final_message_id"] or turn["turn_id"]]
             condition, params = "id IN (?, ?)", tuple(ids)
         else:
@@ -101,12 +122,16 @@ class ConversationHistory:
 
     def read_turns(self, session_id: str, anchor_message_id: int = 0, count: int = 3,
                    mode: str = "io", direction: str = "forward",
-                   until_message_id: int | None = None) -> dict[str, Any]:
+                   until_message_id: int | None = None, summary: dict | None = None) -> dict[str, Any]:
         if count < 0 or direction not in {"forward", "backward"}:
             raise ValueError("count 必须非负；direction 必须是 forward 或 backward")
         if mode not in {"io", "full"}:
             raise ValueError("mode 必须是 io 或 full")
-        turns = self.turns(session_id, until_message_id)
+        summary_end = int((summary or {}).get("source_until_message_id", 0))
+        if until_message_id is not None and summary_end > until_message_id:
+            raise ValueError("摘要晚于本次任务边界")
+        turns = self.turns(session_id, until_message_id, after_message_id=summary_end)
+        summary_only = False
         if not anchor_message_id:
             selected = turns[-count:] if count else turns
         else:
@@ -115,38 +140,42 @@ class ConversationHistory:
             )
             if not anchor or (until_message_id is not None and anchor_message_id > until_message_id):
                 raise ValueError("anchor_message_id 必须是该会话可读取范围内的消息 ID")
-            position = bisect_right([turn["turn_id"] for turn in turns], anchor_message_id) - 1
-            if position < 0:
-                raise ValueError("该消息没有对应的用户轮次")
-            if direction == "forward":
-                selected = turns[position:position + count] if count else turns[position:]
+            if summary and anchor_message_id <= summary_end:
+                selected, summary_only = [], True
             else:
-                selected = turns[max(0, position - count + 1):position + 1] if count else turns[:position + 1]
+                position = bisect_right([turn["turn_id"] for turn in turns], anchor_message_id) - 1
+                if position < 0:
+                    raise ValueError("该消息没有对应的用户轮次")
+                if direction == "forward":
+                    selected = turns[position:position + count] if count else turns[position:]
+                else:
+                    selected = turns[max(0, position - count + 1):position + 1] if count else turns[:position + 1]
         first = turns.index(selected[0]) if selected else 0
         last = turns.index(selected[-1]) if selected else -1
         return {
             "session_id": session_id,
             "turns": [self.render(session_id, turn, mode) for turn in selected],
             "previous_turn_id": turns[first - 1]["turn_id"] if selected and first > 0 else None,
-            "next_turn_id": turns[last + 1]["turn_id"] if selected and last + 1 < len(turns) else None,
+            "next_turn_id": turns[0]["turn_id"] if summary_only and turns else (
+                turns[last + 1]["turn_id"] if selected and last + 1 < len(turns) else None),
+            "background_summary": summary if first == 0 else None,
+            "summary_boundary_message_id": summary_end or None,
+            "history_start_reached": first == 0,
         }
 
     def context(self, session_id: str, start: int, end: int, summary: dict | None = None,
                 extract: bool = True) -> dict[str, Any]:
-        turns = self.turns(session_id, end)
         summary_end = int((summary or {}).get("source_until_message_id", 0))
         if not summary or summary_end >= (start if extract else end + 1):
             summary, summary_end = None, 0
+        turns = self.turns(session_id, end, after_message_id=summary_end)
         if not extract:
             start = summary_end + 1
         current = [turn for turn in turns if turn["end_message_id"] >= start]
         first = current[0]["turn_id"] if current else start
         prior = [turn for turn in turns if turn["end_message_id"] < first]
-        selected, size, use_summary = [], 0, False
+        selected, size = [], 0
         for turn in reversed(prior):
-            if summary and turn["end_message_id"] <= summary_end:
-                use_summary = True
-                break
             if selected and size + turn["message_count"] > 50:
                 break
             selected.append(turn)
@@ -154,9 +183,12 @@ class ConversationHistory:
             if size >= 50:
                 break
         return {
-            "background_summary": summary if use_summary or (summary and not extract) else None,
+            "background_summary": summary if len(selected) == len(prior) else None,
             "earlier_turns": [self.render(session_id, turn) for turn in reversed(selected)],
             "new_turns" if extract else "turns": [self.render(session_id, turn) for turn in current],
+            "previous_turn_id": prior[-len(selected) - 1]["turn_id"] if len(selected) < len(prior) else None,
+            "summary_boundary_message_id": summary_end or None,
+            "history_start_reached": len(selected) == len(prior),
         }
 
     def read_tool_result(self, session_id: str, message_id: int, offset: int = 0,
