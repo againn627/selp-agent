@@ -60,8 +60,23 @@ function normalizeWindowsImageLinks(content: string): string {
   ))
 }
 
+function escapeHtml(value: string): string {
+  return value.replace(/[&"<>]/g, (char) => ({ '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;' })[char]!)
+}
+
+function fileNameOf(filePath: string): string {
+  const parts = filePath.split(/[\\/]/)
+  return parts[parts.length - 1] || filePath
+}
+
+function decodeHtml(value: string): string {
+  return value.replace(/&(amp|quot|lt|gt|#39);/g, (entity) =>
+    ({ '&amp;': '&', '&quot;': '"', '&lt;': '<', '&gt;': '>', '&#39;': "'" })[entity] ?? entity)
+}
+
 export function MarkdownContent({ content, className = '' }: { content: string; className?: string }) {
   const [previews, setPreviews] = useState<Record<string, string | null>>({})
+  const [selectedImage, setSelectedImage] = useState<{ path: string; name: string; preview: string; remote: boolean } | null>(null)
   const pending = useRef(new Set<string>())
   const localPaths = new Set<string>()
   const codeBlocks: string[] = []
@@ -94,10 +109,10 @@ export function MarkdownContent({ content, className = '' }: { content: string; 
     const filePath = localImagePath(token.href)
     if (!filePath) return defaultImageRenderer(token)
     localPaths.add(filePath)
-    const alt = token.text.replace(/[&"<>]/g, (char) => ({ '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;' })[char]!)
+    const alt = escapeHtml(token.text)
     const preview = previews[filePath]
-    if (preview) return `<img src="${preview}" alt="${alt}">`
-    return `<span class="markdown-image-placeholder">${preview === null ? '图片无法读取' : '正在加载图片'}：${alt || filePath}</span>`
+    if (preview) return `<img src="${preview}" alt="${alt}" data-local-path="${escapeHtml(filePath)}">`
+    return `<span class="markdown-image-placeholder">${preview === null ? '图片无法读取' : '正在加载图片'}：${alt || escapeHtml(filePath)}</span>`
   }
   const html = marked.parse(normalizeWindowsImageLinks(content), { async: false, renderer: imageRenderer }) as string
 
@@ -114,7 +129,7 @@ export function MarkdownContent({ content, className = '' }: { content: string; 
     }
   }, [content, previews])
 
-  return (
+  return <>
     <div
       className={`markdown-body ${className}`.trim()}
       dangerouslySetInnerHTML={{ __html: html }}
@@ -132,6 +147,20 @@ export function MarkdownContent({ content, className = '' }: { content: string; 
           )
           return
         }
+        // 正文中的图片点击后与粘贴图片一致：弹出大图预览。
+        if (target instanceof HTMLImageElement && event.currentTarget.contains(target)) {
+          const src = target.getAttribute('src')
+          if (!src) return
+          event.preventDefault()
+          const localPath = target.dataset.localPath
+          setSelectedImage({
+            path: localPath || src,
+            name: decodeHtml(target.getAttribute('alt') || '') || (localPath ? fileNameOf(localPath) : '图片'),
+            preview: src,
+            remote: !localPath,
+          })
+          return
+        }
         const link = target.closest('a')
         const href = link?.getAttribute('href')
         if (!href || !event.currentTarget.contains(link) || workspaceTarget(href)?.kind !== 'file') return
@@ -139,7 +168,14 @@ export function MarkdownContent({ content, className = '' }: { content: string; 
         useWorkspaceStore.getState().open(href)
       }}
     />
-  )
+    {selectedImage && <ImagePreview
+      path={selectedImage.path}
+      name={selectedImage.name}
+      preview={selectedImage.preview}
+      remote={selectedImage.remote}
+      onClose={() => setSelectedImage(null)}
+    />}
+  </>
 }
 
 const PLAN_TOOL_NAMES = ['plan']

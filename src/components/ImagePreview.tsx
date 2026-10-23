@@ -7,10 +7,12 @@ interface Props {
   path: string
   name: string
   preview?: string
+  /** 网络图片：preview 已是完整地址，直接展示，不读取本地文件。 */
+  remote?: boolean
   onClose: () => void
 }
 
-export default function ImagePreview({ path, name, preview, onClose }: Props) {
+export default function ImagePreview({ path, name, preview, remote, onClose }: Props) {
   const [image, setImage] = useState(preview || '')
   const [error, setError] = useState(false)
   const closeRef = useRef<HTMLButtonElement>(null)
@@ -21,6 +23,7 @@ export default function ImagePreview({ path, name, preview, onClose }: Props) {
     let disposed = false
     setImage(preview || '')
     setError(false)
+    if (remote) return () => { disposed = true }
     if (!window.electronAPI) {
       setError(true)
       return
@@ -33,7 +36,7 @@ export default function ImagePreview({ path, name, preview, onClose }: Props) {
       })
       .catch(() => { if (!disposed) setError(true) })
     return () => { disposed = true }
-  }, [path, preview])
+  }, [path, preview, remote])
 
   useEffect(() => {
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null

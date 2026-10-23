@@ -865,7 +865,7 @@ code.process-item__preview { font-family: var(--font-mono); }
 .markdown-code-copy--copied { color: var(--blue); }
 .markdown-code-copy__success, .markdown-code-copy--copied .markdown-code-copy__icon { display: none; }
 .markdown-code-copy--copied .markdown-code-copy__success { display: block; }
-.markdown-body img { display: block; max-width: 100%; height: auto; margin: 12px 0; border-radius: var(--radius-md); }
+.markdown-body img { display: block; max-width: 100%; height: auto; margin: 12px 0; border-radius: var(--radius-md); cursor: zoom-in; }
 .markdown-image-placeholder { color: var(--text-dim); font-size: var(--font-sm); }
 .markdown-body table {
   width: 100%;
