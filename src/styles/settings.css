@@ -523,6 +523,7 @@
 .event-memory__sources { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--text-dim); font-size: var(--font-xs); }
 .event-memory__sources button { padding: 4px 6px; border-radius: 4px; background: var(--bg-base); color: var(--blue); font-size: var(--font-xs); }
 .event-memory__sources button:hover { background: rgba(75, 117, 216, 0.08); }
+.event-memory__source-note { padding: 4px 6px; border-radius: 4px; background: var(--bg-base); color: var(--text-dim); font-size: var(--font-xs); }
 .event-memory__actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 11px; border-top: 1px solid var(--border); }
 
 .memory-project-select {

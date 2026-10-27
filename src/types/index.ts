@@ -254,9 +254,18 @@ export interface EventMemorySummary {
   updated_at: number
 }
 
+export interface EventMemorySource {
+  session_id?: string
+  start_message_id?: number
+  end_message_id?: number
+  kind?: 'memory'
+  scope?: 'global' | 'project'
+  project_id?: string
+}
+
 export interface EventMemory extends EventMemorySummary {
   body: string
-  sources: { session_id: string; start_message_id: number; end_message_id: number }[]
+  sources: EventMemorySource[]
 }
 
 export interface MemoryJobRecord {

@@ -122,14 +122,10 @@ class EventStore:
             raise ValueError("请输入 1–5 个关键词，用空格分隔")
         return terms
 
-    def page(self, query: str = "", offset: int = 0, limit: int | None = 100,
-             project_id: str | None = None) -> dict[str, Any]:
+    def page(self, query: str = "", offset: int = 0, limit: int | None = 100) -> dict[str, Any]:
         terms = self.keywords(query) if query.strip() else []
         params: list[Any] = []
         conditions = []
-        if project_id is not None:
-            conditions.append("source_project_id = ?")
-            params.append(project_id)
         weights, hits = [], []
         for term in terms:
             clauses = [f"instr(lower({field}), lower(?)) > 0" for field in ("title", "keywords_json", "summary", "body")]
@@ -165,9 +161,9 @@ class EventStore:
             items.append(item)
         return {"events": items, "total": total}
 
-    def search(self, query: str, limit: int = 5, project_id: str | None = None) -> list[dict[str, Any]]:
+    def search(self, query: str, limit: int = 5) -> list[dict[str, Any]]:
         self.keywords(query)
-        return self.page(query, limit=min(max(limit, 1), 10), project_id=project_id)["events"]
+        return self.page(query, limit=min(max(limit, 1), 10))["events"]
 
     def save(self, data: dict[str, Any], expected_updated_at: float | None = None,
              *, edits: list[dict[str, str]] | None = None,
@@ -260,20 +256,47 @@ class EventStore:
             conn.executemany("UPDATE event_memories SET use_count = use_count + 1, last_used_at = ? WHERE id = ?",
                              [(now, event_id) for event_id in set(event_ids)])
 
-    def prune(self, *, threshold: int = 100, unused_days: int = 90) -> int:
+    @staticmethod
+    def _is_knowledge(sources: list[Any]) -> bool:
+        """长期记忆迁移来的事件没有会话来源，按更长的老化窗口保留。"""
+        return any(isinstance(ref, dict) and ref.get("kind") == "memory" for ref in sources)
+
+    def prune(self, *, threshold: int = 100, unused_days: int = 90,
+              knowledge_unused_days: int = 365) -> int:
+        """Drop aged events; threshold only gates the check, never forces a quota.
+
+        Session events expire after `unused_days`, migrated knowledge after
+        `knowledge_unused_days`. Recent events are never removed to reach `threshold`.
+        """
         now = time.time()
         cutoff = now - unused_days * 86400
+        knowledge_cutoff = now - knowledge_unused_days * 86400
         with self.db.transaction() as conn:
-            conn.execute("DELETE FROM event_memory_deletions WHERE deleted_at < ?", (cutoff,))
-            count = conn.execute("SELECT COUNT(*) FROM event_memories").fetchone()[0]
-            if count <= threshold:
-                return 0
-            candidates = conn.execute(
-                """SELECT id, title FROM event_memories WHERE created_at < ?
-                   AND COALESCE(last_used_at, retention_anchor_at) < ?
-                   ORDER BY use_count ASC, COALESCE(last_used_at, created_at) ASC, created_at ASC, id ASC LIMIT ?""",
-                (cutoff, cutoff, count - threshold),
+            conn.execute("DELETE FROM event_memory_deletions WHERE deleted_at < ?", (knowledge_cutoff,))
+            rows = conn.execute(
+                """SELECT id, title, sources_json, use_count, created_at, last_used_at, retention_anchor_at
+                   FROM event_memories"""
             ).fetchall()
-            for event in candidates:
-                self._delete(conn, event, "unused_90_days", now)
-            return len(candidates)
+            if len(rows) <= threshold:
+                return 0
+            entries = []
+            for row in rows:
+                entries.append({
+                    "id": row["id"], "title": row["title"], "use_count": row["use_count"],
+                    "created_at": row["created_at"],
+                    "anchor": row["last_used_at"] or row["retention_anchor_at"] or row["created_at"],
+                    "knowledge": self._is_knowledge(json.loads(row["sources_json"])),
+                })
+            space = len(entries) - threshold
+            chosen: dict[str, tuple[str, str]] = {}
+            for entry in sorted(entries, key=lambda item: (item["use_count"], item["anchor"], item["id"])):
+                if len(chosen) >= space:
+                    break
+                limit = knowledge_cutoff if entry["knowledge"] else cutoff
+                if entry["anchor"] < limit and entry["created_at"] < limit:
+                    chosen[entry["id"]] = (
+                        "unused_knowledge" if entry["knowledge"] else "unused_90_days", entry["title"],
+                    )
+            for event_id, (reason, title) in chosen.items():
+                self._delete(conn, {"id": event_id, "title": title}, reason, now)
+            return len(chosen)

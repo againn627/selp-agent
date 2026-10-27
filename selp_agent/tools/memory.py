@@ -16,7 +16,9 @@ def register_memory_tools(registry: ToolRegistry, memory_manager) -> None:
         store = memory_manager.file_store
         path = store.path_for(scope)
         content, revision = store.read_with_revision(scope)
-        return json.dumps({"path": str(path), "content": content, "revision": revision}, ensure_ascii=False)
+        return json.dumps({"path": str(path), "content": content, "revision": revision,
+                           "chars": len(content), "max_chars": store.max_chars,
+                           "remaining": store.max_chars - len(content)}, ensure_ascii=False)
 
     def save_memory(scope: str, expected_revision: str, content: str | None = None,
                     edits: list[dict[str, str]] | None = None) -> str | ToolResult:

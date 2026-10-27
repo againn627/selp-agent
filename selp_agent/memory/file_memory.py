@@ -107,7 +107,10 @@ class MemoryFileStore:
             if edits is not None:
                 content = apply_text_edits(self.read_full(scope), edits)
             if len(content) > self.max_chars:
-                raise ValueError(f"记忆内容不能超过 {self.max_chars} 个字符")
+                raise ValueError(
+                    f"记忆未写入：内容 {len(content)} 字符，上限 {self.max_chars} 字符，"
+                    f"超出 {len(content) - self.max_chars} 字符"
+                )
             self._atomic_write(path, content)
         return path
 

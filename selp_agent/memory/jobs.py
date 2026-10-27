@@ -9,7 +9,6 @@ import time
 import uuid
 from typing import Any
 
-from ..config import USER_DATA_DIR
 from ..logging_utils import get_logger
 from .agent import MemoryAgent
 from .file_memory import MemoryFileStore
@@ -17,6 +16,9 @@ from .file_memory import MemoryFileStore
 
 IDLE_SECONDS = 60 * 60
 MAINTENANCE_SECONDS = 24 * 60 * 60
+# 记忆文件超过 70% 就安排整理，目标是压回 60%，留出后续写入的余量。
+CAPACITY_TRIGGER_RATIO = 0.7
+CAPACITY_TARGET_RATIO = 0.6
 
 
 class MemoryJobs:
@@ -213,16 +215,77 @@ class MemoryJobs:
             if self.enqueue_extract(row["id"], row["last_id"], "idle"):
                 selected += 1
 
-    def _fingerprint(self) -> str:
-        root = USER_DATA_DIR / "memory"
-        digest = hashlib.sha256()
-        paths = [root / "global.md", *(USER_DATA_DIR / "projects").glob("*/project.md")]
-        for path in sorted((p for p in paths if p.is_file()), key=lambda p: str(p)):
-            digest.update(str(path).encode("utf-8"))
-            digest.update(path.read_bytes())
+    def _event_fingerprint(self) -> str:
         rows = self.backend.store.fetchall("SELECT id, updated_at FROM event_memories ORDER BY id")
-        digest.update(json.dumps([tuple(row) for row in rows]).encode("utf-8"))
-        return digest.hexdigest()
+        return hashlib.sha256(json.dumps([tuple(row) for row in rows]).encode("utf-8")).hexdigest()
+
+    def _oversized_memory(self) -> list[tuple[str, str]]:
+        """Only memories close to the cap need work; smaller ones are left alone."""
+        targets: list[tuple[str, str]] = []
+        document = MemoryFileStore("default")
+        if len(document.read_full("global")) > self._trigger(document):
+            targets.append(("global", "default"))
+        for project in self.backend.store.projects.list_all():
+            document = MemoryFileStore(project["id"])
+            if len(document.read_full("project")) > self._trigger(document):
+                targets.append(("project", project["id"]))
+        return targets
+
+    @staticmethod
+    def _trigger(document: MemoryFileStore) -> int:
+        return int(document.max_chars * CAPACITY_TRIGGER_RATIO)
+
+    @staticmethod
+    def _target(document: MemoryFileStore) -> int:
+        return int(document.max_chars * CAPACITY_TARGET_RATIO)
+
+    def _maintenance_batches(self) -> list[dict[str, Any]]:
+        batches: list[dict[str, Any]] = [
+            {"kind": "memory", "scope": scope, "project_id": project_id}
+            for scope, project_id in self._oversized_memory()
+        ]
+        row = self.backend.store.fetchone(
+            "SELECT value FROM memory_job_state WHERE key = 'event_review_fingerprint'"
+        )
+        if row and row["value"] == self._event_fingerprint():
+            return batches
+        event_ids = [item["id"] for item in self.backend.events.catalog()]
+        return batches + [{"kind": "events", "ids": event_ids[i:i + 30]} for i in range(0, len(event_ids), 30)]
+
+    def _memory_task(self, batch: dict[str, Any]) -> str:
+        scope, project_id = batch["scope"], batch["project_id"]
+        document = MemoryFileStore(project_id)
+        content = document.read_full(scope)
+        target = self._target(document)
+        if len(content) <= self._trigger(document):
+            return ""
+        project = self.backend.store.projects.get(project_id)
+        label = "全局记忆" if scope == "global" else f"项目记忆（{project['name'] if project else project_id}）"
+        reference = "" if scope == "global" else MemoryFileStore("default").read_full("global")
+        return (
+            f"容量整理：{label} 当前 {len(content)} 字符，上限 {document.max_chars} 字符，需要压到 {target} 字符以内。\n"
+            "目标文件的内容、字符数和 revision 在下方 JSON 中，可直接用于 save_memory。\n"
+            "只修改目标文件，参考材料不得修改。\n"
+            "保留标准：下次动手必须遵守的约束、入口和判断依据；一次性数字（体积、耗时、版本号、端口）、"
+            "已完成任务的实现细节、排查过程和命令输出属于低价值密度内容。\n"
+            "处理顺序：删除已经不需要的条目，合并重复条目，把跨项目可复用的技术经验转成事件记忆"
+            "（用 origin_scope 和 origin_project_id 标注来源，保存成功后删除原条目），最后压缩表述。\n"
+            "不要通过缩写技术流程凑字数；结束时目标文件必须不超过目标字符数。\n"
+            + json.dumps({"target": {"scope": scope, "project_id": project_id, "chars": len(content),
+                                      "target_chars": target, "revision": document.revision(scope)},
+                          "content": content, "reference_global": reference}, ensure_ascii=False)
+        )
+
+    def _maintenance_task(self, batch: dict[str, Any]) -> str:
+        if batch["kind"] == "memory":
+            return self._memory_task(batch)
+        index = {item["id"]: item for item in self.backend.events.catalog()}
+        catalog = [index[event_id] for event_id in batch["ids"] if event_id in index]
+        return (
+            "整理检查：逐条审视以下事件索引摘要，搜索整个索引中可能属于同一事件或互相冲突的记忆。"
+            "有疑点时读取事件正文和来源，再整合；时间相近本身不是合并依据。"
+            "没有疑点则不修改。\n" + json.dumps(catalog, ensure_ascii=False)
+        )
 
     def _schedule_maintenance(self) -> None:
         row = self.backend.store.fetchone("SELECT value FROM memory_job_state WHERE key = 'maintenance_at'")
@@ -275,53 +338,25 @@ class MemoryJobs:
         if kind == "maintenance":
             removed = self.backend.events.prune()
             if removed:
-                self.logger.info("按 100 条阈值和 90 天未使用规则清理事件记忆: %s 条", removed)
-            fingerprint = self._fingerprint()
-            last = self.backend.store.fetchone("SELECT value FROM memory_job_state WHERE key = 'maintenance_fingerprint'")
+                self.logger.info("按老化规则清理事件记忆: %s 条", removed)
             state = json.loads(job["task"]) if job["task"] else None
-            if state is not None or not last or last["value"] != fingerprint:
-                if state is None:
-                    projects = [item["id"] for item in self.backend.store.projects.list_all()]
-                    event_ids = [item["id"] for item in self.backend.events.catalog()]
-                    project_batches = [{"kind": "projects", "ids": projects[i:i + 8]} for i in range(0, len(projects), 8)]
-                    event_batches = [{"kind": "events", "ids": event_ids[i:i + 30]} for i in range(0, len(event_ids), 30)]
-                    batches = (project_batches or [{"kind": "projects", "ids": []}]) + event_batches
-                    state = {"batches": batches, "position": 0}
-                for position in range(state["position"], len(state["batches"])):
-                    batch = state["batches"][position]
-                    if batch["kind"] == "projects":
-                        global_content = MemoryFileStore("default").read_full("global")
-                        documents = [
-                            {"project_id": pid, "content": MemoryFileStore(pid).read_full("project")}
-                            for pid in batch["ids"] if self.backend.store.projects.get(pid)
-                        ]
-                        task = "" if not global_content.strip() and not any(item["content"].strip() for item in documents) else (
-                            "每日检查：核对全局和以下全部项目记忆的重复、冲突及过时指示。项目规则可以是全局规则的明确例外。"
-                            "只在确有问题时整合，不写流水账。\n"
-                            + json.dumps({"global": global_content,
-                                          "projects": documents}, ensure_ascii=False)
-                        )
-                    else:
-                        index = {item["id"]: item for item in self.backend.events.catalog()}
-                        catalog = [index[event_id] for event_id in batch["ids"] if event_id in index]
-                        task = (
-                            "每日检查：逐条审视以下事件索引摘要，搜索整个索引中可能属于同一事件或互相冲突的记忆。"
-                            "有疑点时读取事件正文和来源，再整合；时间相近本身不是合并依据。"
-                            "没有疑点则不修改。\n" + json.dumps(catalog, ensure_ascii=False)
-                        )
-                    if task.strip():
-                        self.agent.run("maintenance", task, "default", job_id=job["id"])
-                    state["position"] = position + 1
-                    self.backend.store.execute("UPDATE memory_jobs SET task = ?, updated_at = ? WHERE id = ?",
-                                               (json.dumps(state, ensure_ascii=False), time.time(), job["id"]))
-                    urgent = self.backend.store.fetchone(
-                        "SELECT id FROM memory_jobs WHERE status = 'queued' AND kind != 'maintenance' LIMIT 1"
-                    )
-                    if urgent:
-                        return False
+            if state is None:
+                state = {"batches": self._maintenance_batches(), "position": 0}
+            for position in range(state["position"], len(state["batches"])):
+                task = self._maintenance_task(state["batches"][position])
+                if task.strip():
+                    self.agent.run("maintenance", task, "default", job_id=job["id"])
+                state["position"] = position + 1
+                self.backend.store.execute("UPDATE memory_jobs SET task = ?, updated_at = ? WHERE id = ?",
+                                           (json.dumps(state, ensure_ascii=False), time.time(), job["id"]))
+                urgent = self.backend.store.fetchone(
+                    "SELECT id FROM memory_jobs WHERE status = 'queued' AND kind != 'maintenance' LIMIT 1"
+                )
+                if urgent:
+                    return False
             now = time.time()
             self.backend.store.execute("INSERT INTO memory_job_state(key, value) VALUES('maintenance_at', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (str(now),))
-            self.backend.store.execute("INSERT INTO memory_job_state(key, value) VALUES('maintenance_fingerprint', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (self._fingerprint(),))
+            self.backend.store.execute("INSERT INTO memory_job_state(key, value) VALUES('event_review_fingerprint', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (self._event_fingerprint(),))
             return True
 
         session_id = job["session_id"]

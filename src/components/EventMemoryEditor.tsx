@@ -133,9 +133,13 @@ export default function EventMemoryEditor() {
         <label>事件时间<input value={draft.occurred_at} onChange={(event) => setDraft({ ...draft, occurred_at: event.target.value })} placeholder="YYYY-MM-DD" /></label>
         <label>未来行动指引<textarea rows={9} value={draft.body} onChange={(event) => setDraft({ ...draft, body: event.target.value })} /></label>
         <div className="event-memory__sources">
-          来源：{draft.sources.length ? draft.sources.map((source) => <button key={`${source.session_id}:${source.start_message_id}`} onClick={() => openSource(source.session_id, source.start_message_id)} title="定位来源会话桥段">
-            {source.session_id.slice(0, 8)} #{source.start_message_id}–#{source.end_message_id}
-          </button>) : '手动记忆'}
+          来源：{draft.sources.length ? draft.sources.map((source) => source.kind === 'memory'
+            ? <span key={`memory:${source.scope}:${source.project_id}`} className="event-memory__source-note">
+                由{source.scope === 'global' ? '全局记忆' : '项目记忆'}整理
+              </span>
+            : <button key={`${source.session_id}:${source.start_message_id}`} onClick={() => openSource(source.session_id!, source.start_message_id!)} title="定位来源会话桥段">
+                {(source.session_id || '').slice(0, 8)} #{source.start_message_id}–#{source.end_message_id}
+              </button>) : '手动记忆'}
         </div>
         <div className="event-memory__actions">
           <button className="btn" onClick={remove} disabled={busy}>删除</button>
