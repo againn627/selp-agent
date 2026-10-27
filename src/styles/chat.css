@@ -160,6 +160,25 @@
   text-align: center;
 }
 
+.chat-history-error {
+  display: flex;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--red);
+  font-size: var(--font-xs);
+}
+
+.chat-history-error button {
+  color: var(--blue);
+  font-size: var(--font-xs);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.chat-history-error button:hover { color: var(--blue-hover); }
+
 .chat-empty {
   display: flex;
   height: 100%;
@@ -512,6 +531,7 @@
 .process-item__tool-failure { color: var(--red); }
 .process-item__tool-status { flex-shrink: 0; font-size: var(--font-xs); }
 .process-item__tool-cancelled { color: var(--yellow); }
+.process-item__tool-exit { color: var(--text-dim); }
 
 .process-item__tool-icon--agent { color: var(--text-dim); }
 

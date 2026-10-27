@@ -4,6 +4,7 @@ import type { ChatBubble, Message, SSEEvent, ContentPart, ContentPayload } from 
 import * as api from '@/services/api'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useUIStore } from '@/stores/uiStore'
+import { mergeHistory, reconcileHistory } from '@/utils/historyMerge'
 
 interface SubAgentLive {
   bubbleId: number
@@ -22,6 +23,7 @@ interface SessionChat {
   cacheHitRate: number | null
   loading: boolean
   loadingOlderMessages: boolean
+  olderMessagesError: string | null
   hasMoreMessages: boolean
   oldestMessageId: number | null
   statusText: string
@@ -40,7 +42,7 @@ const nextId = () => ++bubbleId
 function emptyChat(): SessionChat {
   return {
     bubbles: [], changesVersion: 0, turnSummaries: [], contextTokens: null, contextLimit: 150000, contextEstimated: true, cacheHitRate: null, loading: false, loadingOlderMessages: false,
-    hasMoreMessages: false, oldestMessageId: null, statusText: '就绪',
+    olderMessagesError: null, hasMoreMessages: false, oldestMessageId: null, statusText: '就绪',
     thinkingId: null, assistantId: null, toolIds: new Map(),
     subAgents: new Map(),
   }
@@ -133,11 +135,6 @@ function messagesToBubbles(messages: Message[]): ChatBubble[] {
   return bubbles
 }
 
-function mergeHistory(older: ChatBubble[], current: ChatBubble[]): ChatBubble[] {
-  const ids = new Set(current.map((bubble) => bubble.message_id).filter(Boolean))
-  return [...older.filter((bubble) => !bubble.message_id || !ids.has(bubble.message_id)), ...current]
-}
-
 interface ChatState {
   bubbles: ChatBubble[]
   changesVersion: number
@@ -148,6 +145,7 @@ interface ChatState {
   cacheHitRate: number | null
   loading: boolean
   loadingOlderMessages: boolean
+  olderMessagesError: string | null
   hasMoreMessages: boolean
   oldestMessageId: number | null
   messageSessionId: string
@@ -178,6 +176,7 @@ function view(chat: SessionChat, sessionId: string) {
     cacheHitRate: chat.cacheHitRate,
     loading: chat.loading,
     loadingOlderMessages: chat.loadingOlderMessages,
+    olderMessagesError: chat.olderMessagesError,
     hasMoreMessages: chat.hasMoreMessages,
     oldestMessageId: chat.oldestMessageId,
     messageSessionId: sessionId,
@@ -215,6 +214,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       cached.hasMoreMessages = has_more
       cached.oldestMessageId = messages[0]?.id ?? null
       cached.loadingOlderMessages = false
+      cached.olderMessagesError = null
       set(view(cached, sessionId))
       void get().refreshContextTokens(sessionId)
       if (useSessionStore.getState().sessions.some(session=>session.id===sessionId&&session.running) && !controllers.has(sessionId) && !recoveryTimers.has(sessionId)) {
@@ -227,7 +227,8 @@ export const useChatStore = create<ChatState>((set, get) => {
           fetching=true
           try {
             const [history, sessions]=await Promise.all([api.loadMessages(sessionId),api.listSessions()])
-            cached.bubbles=messagesToBubbles(history.messages)
+            // 只刷新最新一页，已经翻出来的更早历史必须保留，否则轮询会把用户上滑加载的记录冲掉。
+            cached.bubbles=reconcileHistory(messagesToBubbles(history.messages), cached.bubbles)
             const running=sessions.sessions.some(session=>session.id===sessionId&&session.running)
             cached.loading=running
             cached.statusText=running?'任务运行中':'就绪'
@@ -257,8 +258,10 @@ export const useChatStore = create<ChatState>((set, get) => {
 
     loadOlderMessages: async (sessionId) => {
       const chat = chatFor(sessionId)
-      if (chat.loading || chat.loadingOlderMessages || !chat.hasMoreMessages || chat.oldestMessageId === null) return false
+      // 任务运行中也要允许翻历史：loading 只限制发送，不限制读取更早消息。
+      if (chat.loadingOlderMessages || !chat.hasMoreMessages || chat.oldestMessageId === null) return false
       chat.loadingOlderMessages = true
+      chat.olderMessagesError = null
       sync(sessionId)
       try {
         const { messages, has_more } = await api.loadMessages(sessionId, chat.oldestMessageId)
@@ -266,6 +269,9 @@ export const useChatStore = create<ChatState>((set, get) => {
         chat.hasMoreMessages = has_more
         chat.oldestMessageId = messages[0]?.id ?? chat.oldestMessageId
         return messages.length > 0
+      } catch (error) {
+        chat.olderMessagesError = error instanceof Error && error.message ? error.message : '更早消息加载失败'
+        return false
       } finally {
         chat.loadingOlderMessages = false
         sync(sessionId)

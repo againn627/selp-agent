@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, Atom, ChevronDown, FileText, LoaderCircle, MessagesSquare, Terminal, Wrench } from 'lucide-react'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
@@ -209,6 +209,7 @@ export default function ChatPanel() {
   const loading = useChatStore((state) => state.loading)
   const statusText = useChatStore((state) => state.statusText)
   const loadingOlderMessages = useChatStore((state) => state.loadingOlderMessages)
+  const olderMessagesError = useChatStore((state) => state.olderMessagesError)
   const hasMoreMessages = useChatStore((state) => state.hasMoreMessages)
   const loadOlderMessages = useChatStore((state) => state.loadOlderMessages)
   const loadUntilMessage = useChatStore((state) => state.loadUntilMessage)
@@ -223,7 +224,7 @@ export default function ChatPanel() {
   const sessions = useSessionStore((state) => state.sessions)
   const scrollRef = useRef<HTMLDivElement>(null)
   const atBottomRef = useRef(true)
-  const prependScrollRef = useRef<{ height: number; top: number } | null>(null)
+  const prependScrollRef = useRef<{ height: number; top: number; anchorId: number | null; anchorMessageId: number | null; anchorTop: number } | null>(null)
   const turnRefs = useRef(new Map<number, HTMLElement>())
   const [showScrollToBottom, setShowScrollToBottom] = useState(false)
   const [activeTurnId, setActiveTurnId] = useState<number | null>(null)
@@ -299,14 +300,6 @@ export default function ChatPanel() {
     setActiveTurnId((current) => current === visibleId ? current : visibleId)
   }
 
-  useLayoutEffect(() => {
-    const pending = prependScrollRef.current
-    const element = scrollRef.current
-    if (!pending || !element) return
-    element.scrollTop = pending.top + element.scrollHeight - pending.height
-    prependScrollRef.current = null
-  }, [bubbles])
-
   useEffect(() => {
     if (atBottomRef.current && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight
@@ -349,6 +342,62 @@ export default function ChatPanel() {
     return () => { disposed = true }
   }, [memorySourceTarget, currentSessionId, messageSessionId, loadUntilMessage, clearMemorySourceTarget])
 
+  const requestOlderMessages = () => {
+    if (!currentSessionId) return
+    const element = scrollRef.current
+    // pending 存在即表示上一页还没落定，避免重复发起把补偿基准覆盖掉。
+    if (!element || prependScrollRef.current) return
+    const panelTop = element.getBoundingClientRect().top
+    let anchorId: number | null = null
+    let anchorMessageId: number | null = null
+    let anchorTop = 0
+    for (const turn of turns) {
+      const node = turnRefs.current.get(turn.id)
+      if (!node) continue
+      const rect = node.getBoundingClientRect()
+      if (rect.bottom > panelTop) {
+        anchorId = turn.id
+        anchorMessageId = turn.user?.message_id ?? null
+        anchorTop = rect.top
+        break
+      }
+    }
+    const pending = { height: element.scrollHeight, top: element.scrollTop, anchorId, anchorMessageId, anchorTop }
+    prependScrollRef.current = pending
+    const restore = () => {
+      if (prependScrollRef.current !== pending) return
+      prependScrollRef.current = null
+      const panel = scrollRef.current
+      if (!panel) return
+      let anchor = pending.anchorId === null ? undefined : turnRefs.current.get(pending.anchorId)
+      if (!anchor && pending.anchorMessageId !== null) {
+        // 运行中的恢复轮询会重建气泡，id 可能变，按 message_id 重新找锚点。
+        const match = groupIntoTurns(useChatStore.getState().bubbles)
+          .find((turn) => turn.user?.message_id === pending.anchorMessageId)
+        if (match) anchor = turnRefs.current.get(match.id)
+      }
+      if (anchor) {
+        // 按锚点元素在视口里的位移补偿，插入多少就往下推多少。
+        panel.scrollTop += anchor.getBoundingClientRect().top - pending.anchorTop
+      } else {
+        panel.scrollTop = pending.top + (panel.scrollHeight - pending.height)
+      }
+    }
+    void loadOlderMessages(currentSessionId)
+      .then((loaded) => {
+        if (!loaded) {
+          if (prependScrollRef.current === pending) prependScrollRef.current = null
+          return
+        }
+        // 连续两帧等 React 把新历史提交到 DOM，再补偿位置；后台窗口 rAF 会暂停，用定时器兜底。
+        requestAnimationFrame(() => requestAnimationFrame(restore))
+        window.setTimeout(restore, 300)
+      })
+      .catch(() => {
+        if (prependScrollRef.current === pending) prependScrollRef.current = null
+      })
+  }
+
   const handleScroll = () => {
     if (!scrollRef.current) return
     const element = scrollRef.current
@@ -359,16 +408,10 @@ export default function ChatPanel() {
       element.scrollTop < 80
       && hasMoreMessages
       && !loadingOlderMessages
+      && !olderMessagesError
       && currentSessionId
     ) {
-      prependScrollRef.current = { height: element.scrollHeight, top: element.scrollTop }
-      void loadOlderMessages(currentSessionId)
-        .then((loaded) => {
-          if (!loaded) prependScrollRef.current = null
-        })
-        .catch(() => {
-          prependScrollRef.current = null
-        })
+      requestOlderMessages()
     }
   }
 
@@ -443,6 +486,12 @@ export default function ChatPanel() {
             <p>{draftActive ? '选择项目并发送第一条消息后，才会创建会话。' : '在下方输入问题，或添加文件与图片。'}</p>
           </div>}
           {loadingOlderMessages && <div className="chat-history-loading">正在加载更早消息...</div>}
+          {!loadingOlderMessages && olderMessagesError && hasMoreMessages && (
+            <div className="chat-history-error" role="status">
+              <span>更早消息加载失败</span>
+              <button type="button" onClick={requestOlderMessages}>重试</button>
+            </div>
+          )}
           <div className="chat-thread">
             {turns.map((turn, index) => {
               const active = loading && index === turns.length - 1
