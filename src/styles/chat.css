@@ -324,6 +324,16 @@
   user-select: none;
 }
 
+.message-meta__memory {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 4px;
+  color: inherit;
+  font-size: var(--font-xs);
+}
+
 .bubble--user .message-meta {
   justify-content: flex-end;
   margin-top: 4px;

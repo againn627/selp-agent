@@ -56,7 +56,7 @@ class BackendApp:
         self.memory_config = config.get("memory") or {}
         self.memory_config["db_path"] = str(DATABASE_PATH)
         self.store = MemoryStore(db_path=str(DATABASE_PATH))
-        self.events = EventStore()
+        self.events = EventStore(self.store)
         self.memory_jobs = MemoryJobs(self)
         self.store.execute(
             "UPDATE runs SET status = 'interrupted', finished_at = ? WHERE status = 'running'",

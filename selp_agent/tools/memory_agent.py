@@ -37,7 +37,7 @@ def register_memory_agent_tools(registry: ToolRegistry, backend, memory) -> None
     ))
     registry.register(ToolDef(
         name="ask_memory",
-        description="按需询问专职记忆 Agent，语义查找全局、项目或事件记忆及必要的来源证据。已有结果足够时不重复查询。",
+        description="按需询问专职记忆 Agent，通过关键词查找相关事件及必要的来源证据。",
         parameters={"type": "object", "properties": {"query": {"type": "string", "description": "补全当前对话指代后的明确记忆查询主题；记忆 Agent 不读取当前会话"}}, "required": ["query"]},
         handler=ask_memory,
     ))

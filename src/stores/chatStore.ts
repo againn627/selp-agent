@@ -511,6 +511,10 @@ export const useChatStore = create<ChatState>((set, get) => {
           chat.bubbles = chat.bubbles.map((bubble) => bubble.id === chat.assistantId ? { ...bubble, loading: false } : bubble)
           chat.assistantId = null
           break
+        case 'memory_used':
+          chat.bubbles = chat.bubbles.map((bubble) => bubble.id === chat.assistantId
+            ? { ...bubble, payload: { ...bubble.payload, event_ids: event.event_ids } } : bubble)
+          break
         case 'tool_call_start': {
           const id = nextId()
           if (event.tool_call_id) chat.toolIds.set(event.tool_call_id, id)

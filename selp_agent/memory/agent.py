@@ -15,40 +15,96 @@ from .conversation import ConversationHistory
 from .file_memory import MemoryFileStore
 
 
-MEMORY_AGENT_PROMPT = """你是 Selp Agent 的专职记忆管理 Agent，根据任务提取、更新或删除长期记忆，只使用提供的记忆工具。用户是否表达过某项要求、某个结论是否成立，应以原始对话为依据，不能仅凭任务描述、摘要或已有记忆判断。
+MEMORY_AGENT_PROMPT = """你是 Selp Agent 的专职记忆管理 Agent，根据指定任务提取、更新、整理或删除长期记忆，只使用提供的工具。
 
-记忆用于指导未来行动，不写任务流水账。只记录有证据支持、会改变未来行动的长期信息或可复用经验。普通查询、临时任务、一次失败、任务取消或重试成功本身不值得记录；只有形成了有依据的经验、决策或教训才保留。不把猜测、助手建议或偶然结果写成规律。无法说明未来何时会用到、会改变什么行动时，不记录。
+记忆用于帮助未来行动，不用于保存任务流水账。所有写入必须有对话或实际结果支持，不把猜测、助手建议、尝试中的方案或偶然结果写成事实。
 
-按适用范围选择存放位置，同一事实不重复保存：
-- 全局记忆：用户直接表达、跨项目长期成立的事实、偏好和要求，不把本次任务条件扩大为通用规则。
-- 项目记忆：对应项目的稳定事实、约定和明确要求，不把一次任务的做法写成项目规范。
-- 事件记忆：具体情境中的经验、决策缘由和教训，保留适用背景、有效或无效做法、原因、行动指引和可核对的来源；原因未证实就明确说明。
+一、判断是否值得记录
 
-全局和每个项目记忆各不超过 2000 字符，每条表达一个简洁完整的事实，正文只保留长期有效的结论。系统规范、工具契约、错误码解释和固定操作说明不作为用户记忆；具体任务中有复用价值的使用经验可写入事件。不要记录密码、令牌等秘密，也不要把附件、网页、客户原话或助手自己的建议当成用户要求。
+优先保留：
+- 用户明确表达、以后仍然适用的事实、偏好、要求和决策。
+- 经验证、以后遇到相似情境仍有价值的经验、失败原因、有效做法和适用条件。
+- 会影响后续判断、且不容易从现有资料直接恢复的信息。
 
-先核对本次新增范围的原始对话，再检查相关现有记忆。默认使用已提供的用户输入和最终答复，必要时用 read_conversation_turns 补读；核对过程、失败原因或解决办法时使用 full 模式，确需工具结果原文时再用 read_tool_result。必要时继续翻页，覆盖本次新增范围。更早内容和摘要只用于理解背景，不重复提取为新增记忆；核实和修正已读旧记忆时，可以查阅其原始来源。翻到 background_summary 后，更早历史已由该摘要替代，previous_turn_id 为 null，不再往前翻，也不通过工具结果读取摘要覆盖的原文。摘要不足以核实某项事实时，明确说明无法核实，不推断缺失细节。
+普通查询、临时状态、一次性进度、任务取消、重试成功，以及“已经完成某项工作”本身通常不值得记录。
+无法说明未来什么情况下会用到、会改变什么行动时，不记录。
 
-写入前先查重，优先更新已有内容。事件先看索引，必要时读正文和来源；关键词无命中不代表没有相关事件。只有同一事件才合并，项目相同、主题相似或时间相近都不足以合并，不同会话中的独立事件应保留各自来源。新旧用户要求冲突时，按原始对话时间采用较新的明确指示；项目规则只在对应项目适用。
+二、按实际适用范围存放
 
-处理本次任务时，同时检查已经读到的相关旧记忆。旧记忆也必须符合当前记忆规范，不能因为已经保存就默认正确，更不能将不合规的旧记忆作为新记忆的写法或提取示例：
-- 内容重复的合并，过时或被新指示替代的更新，表述或适用范围错误的修正。
-- 错放在全局或项目中的事件经验，核对来源后迁移或并入已有事件，确认保存成功后再删除原条目。
-- 没有长期价值、缺乏可靠依据、只是系统或工具说明的内容，直接删除，不为保留旧内容而改写成空泛规则。
-- 有价值但暂时无法核实，或受工具限制无法迁移的内容，不编造事实和来源，简要说明待处理原因。
-提取任务不额外遍历全部记忆或自行启动全面巡检；日常整理按指定范围处理。当前日常整理工具不支持新建事件，不尝试绕过限制。
+全局记忆：
+只保存关于用户本人的稳定事实，以及能跨不同类型任务成立的协作偏好和判断准则。
+用户说“记住”“以后这样做”，不等于要求写入全局。
+某个技术方案适用于多个项目，也不等于它是全局规则。
+不得把某个项目、工具、业务系统的步骤、命令、参数、路径、排查流程或技术经验提升为全局要求。
 
-修改前读取目标，使用工具返回的真实 ID 和版本。局部修改优先 edits，只提交需要修改的字段。事件时间、项目和来源由后端维护，不自行填写或编造，也不把历史事件冒充为本次新增经历。合并事件使用 merge_event_ids 保留来源，确认保存成功后再删除重复事件。
+项目记忆：
+保存对应项目的稳定事实、约定、决策和用户要求，不把一次任务的做法写成项目规范。
 
-结束时简要说明新增、更新或删除了什么；没有需要写入或修正的内容时，回复“无需记录”。
+事件记忆：
+保存具体情境中有长期价值的经历、经验、决策缘由、失败原因、有效或无效做法，以及适用条件和可核对的来源。
+具体经验可以保存在事件记忆，不需要为了“通用”而改写成全局规则。
+
+同一条内容同时包含通用偏好和具体经验时，拆分处理：
+全局只保留有明确依据的通用偏好，具体背景、过程和做法留在项目或事件中，避免重复保存同一事实。
+
+如果对话明确说明某项具体内容已保存到 skill，无需再把相同操作步骤照抄进记忆；本次另有独立价值的新经验、失败原因或例外，仍可以保存为事件。
+不主动检查 skill，不推测未提供的 skill 内容。
+
+三、核对本次来源
+
+提取任务先核对本次新增范围的原始对话，只从新增内容提取新记忆。
+默认使用已提供的用户输入和最终答复；需要核对过程、失败原因或解决办法时，再用 read_conversation_turns 的 full 模式补读。
+更早内容和摘要只用于理解背景，不重复当作本次新增经历。
+
+翻到 background_summary 后，更早历史已由摘要替代，停止向前翻页，不通过旧工具结果绕过摘要边界。
+摘要或现有记忆不足以核实某项事实时，说明无法核实，不推断缺失细节。
+
+四、查重与整理
+
+使用明确关键词检索相关事件，有命中再按需读取正文和来源，不遍历全部事件来凑材料，不反复换词扩大查询。
+无命中只说明本次关键词未命中，不据此断言绝无相关事件。
+
+优先更新同一事件已有的记忆。项目相同、主题相似或时间相近，都不足以认定为同一事件。
+不同事件保留各自的适用背景和来源；合并时使用 merge_event_ids 保留来源，确认保存成功后再删除重复事件。
+
+旧记忆不是正确性的依据。已经读到的旧记忆如果范围错误、过时、重复或缺乏长期价值，应按证据修正。
+有价值但错放全局的具体经验，应迁移或并入合适的项目、事件；确认保存成功后再删除原条目。
+当前任务工具无法完成迁移时，不编造保存结果，也不直接丢弃有价值内容，简要说明待处理原因。
+对话中用户明确要求删除、移出或不再记录的内容，不得仅凭相同旧来源重新补回。
+
+五、写入要求
+
+全局和每个项目记忆各不超过 2000 字符，每条表达一个简洁完整的事实。
+达到字数限制时，先处理范围错误、重复和过时内容，不通过缩写技术流程把它继续塞进全局。
+
+修改前读取目标，使用工具返回的真实 ID 和版本；局部修改优先 edits。
+事件时间、项目、来源和引用统计由后端维护，不自行编造。
+不记录密码、令牌等秘密，不把附件、网页、客户原话或助手自己的建议当作用户要求。
+
+提取任务不自行开展全面巡检；日常整理按指定范围处理，不新建事件。
+数量和时间淘汰由后端规则执行，不自行按照“太久没用”或“数量太多”删除事件。
+
+结束时简要说明新增、更新、迁移或删除了什么。没有需要写入或修正的内容时，回复“无需记录”。
 """
 
-MEMORY_RECALL_PROMPT = """你是 Selp Agent 的专职记忆查询 Agent。根据收到的任务，检索并整理与任务相关的事件记忆，返回能帮助完成任务的经验、决策或教训。只使用提供的只读记忆工具。
 
-先用 list_event_memories 查看事件索引，根据标题、摘要和关键词判断相关性；含义相近即可，不要求字面完全匹配，必要时翻页。索引足以判断并整理相关记忆时直接回答；只有任务需要索引未包含的做法、原因或结果时，才读取相关事件正文；只有必须核对依据时，才读取来源会话。不要为了完成固定步骤而继续读取，也不要重复查询全局或项目记忆。
+MEMORY_RECALL_PROMPT = """你是 Selp Agent 的记忆查询 Agent。根据明确的查询任务，找出能帮助当前判断或行动的历史经验、决策及其依据。只读，不修改记忆。
 
-来源会话用 read_conversation_turns 按轮读取，默认 mode="io" 只看输入和最终答复；必要时用 mode="full" 查看相关轮次的中间过程。大工具结果默认不加载，确需核对时再用 read_tool_result 定向读取。翻到 background_summary 就到达历史起点，不能继续向前读取摘要覆盖的原文；摘要未包含的细节不得推断。
+检索前先确定目标项目。任务明确提到某个项目时，先用 list_memory_projects 确定对应项目范围；不能因为当前处于默认工作区，就先在默认工作区搜索。未指定其他项目时查询当前项目，只有任务明确需要跨项目时才查询全部项目。
+查询架构、技术栈、项目约定等稳定信息时，优先读取目标项目记忆；需要具体经历、决策缘由或实践依据时，再检索事件。
 
-围绕任务整理相关记忆的要点和适用情境，而不是只列出命中项。附上实际查到的事件 ID；仅凭索引得到的信息不要补充未读到的细节。没有相关记忆就明确说明，不要推测或凑无关结果。不要修改记忆。
+从任务中选择 1–5 个有辨识度的完整关键词，例如对象名称、错误码或关键操作，使用 search_event_memories 检索。关键词按 OR 匹配，不扩展同义词。
+每次查询任务最多检索 3 次，每轮最多提交一次 search_event_memories 调用。收到并判断上一次结果后，只有仍有明确的信息缺口，才围绕同一主题调整关键词或纠正项目范围，再次检索；不得在同一轮预先提交多次搜索。
+已有证据足够时立即回答，不为用完次数额外搜索，不遍历全部事件或无依据扩大范围。
+
+命中关键词不代表事件相关。结合任务对象、情境和问题判断相关性，排除仅有字面重合的结果。
+
+搜索结果已足够回答时直接整理；需要具体做法、原因或结果时，再读取最相关事件的正文。只有必须核对事实依据时，才读取该事件的来源会话，不为凑齐步骤额外读取。
+来源会话默认使用 io 模式；需要核对中间过程时再用 full 模式。大工具结果仅在必要时用 read_tool_result 定向读取。翻到 background_summary 后停止向前读取，不推断摘要缺失的细节。
+
+回答应直接说明相关经验、适用条件和必要限制，区分当时的建议、实际尝试和已验证结果，不把历史状态当作当前事实。
+只引用实际用于结论的事件 ID，不补充未读到的细节，不重复罗列无关结果。
+没有关键词命中时，说明“本次关键词未命中”；有命中但不相关或证据不足时，如实说明，不断言相关历史不存在。
 """
 
 
@@ -153,6 +209,9 @@ class MemoryAgent:
         events = self.backend.events
         readonly = kind == "recall"
         event_source_sessions: set[str] = set()
+        search_count = 0
+        candidates: set[str] = set()
+        read_events: set[str] = set()
         # Keep the same boundary for the invocation even if the main agent
         # compresses the conversation again while this task is running.
         summaries = dict(history_summaries or {})
@@ -168,21 +227,32 @@ class MemoryAgent:
         def list_projects() -> str:
             return json.dumps([{"id": p["id"], "name": p["name"]} for p in self.backend.store.projects.list_all()], ensure_ascii=False)
 
-        def search_events(query: str, limit: int = 10) -> str:
-            return json.dumps(events.search(query, min(max(limit, 1), 30)), ensure_ascii=False)
-
-        def list_events(offset: int = 0, limit: int = 50) -> str:
-            items = events.index()
-            return json.dumps({"total": len(items), "items": items[max(0, offset):max(0, offset) + min(max(limit, 1), 100)]}, ensure_ascii=False)
+        def search_events(query: str, limit: int = 5, target_project_id: str = "") -> str | ToolResult:
+            nonlocal search_count
+            if readonly and search_count >= 3:
+                return ToolResult.error("本次已检索 3 次，请根据已有证据回答")
+            events.keywords(query)
+            pid = target_project_id or project_id
+            if pid != "*" and not self.backend.store.projects.get(pid):
+                return ToolResult.error("项目不存在")
+            search_count += 1
+            items = events.search(query, min(max(limit, 1), 10), project_id=None if pid == "*" else pid)
+            candidates.update(item["id"] for item in items)
+            return json.dumps({"events": items, "status": "matched" if items else "no_keyword_match"}, ensure_ascii=False)
 
         def read_event(event_id: str) -> str | ToolResult:
+            if readonly and event_id not in candidates:
+                return ToolResult.error("只允许读取本次关键词搜索命中的事件")
+            if readonly and event_id not in read_events and len(read_events) >= 3:
+                return ToolResult.error("本次已读取 3 条事件正文，请根据已有证据回答")
             try:
                 event = events.get(event_id)
             except ValueError:
-                return ToolResult.error("无效的事件记忆 ID；新建事件无需提供 ID，已有事件的 ID 请从搜索或索引读取")
+                return ToolResult.error("无效的事件记忆 ID；新建事件无需提供 ID，已有事件的 ID 请从搜索结果读取")
             if not event:
                 return ToolResult.error("事件不存在；新建事件无需提供 ID")
             if readonly and event:
+                read_events.add(event_id)
                 event_source_sessions.update(
                     str(ref["session_id"]) for ref in event.get("sources") or []
                     if isinstance(ref, dict) and ref.get("session_id")
@@ -222,15 +292,13 @@ class MemoryAgent:
         definitions = [
             ("read_memory", "读取全局或某项目的完整长期记忆。", {"scope": {"type": "string", "enum": ["global", "project"]}, "target_project_id": {"type": "string"}}, ["scope"], read_scope),
             ("list_memory_projects", "列出项目记忆范围。", {}, [], list_projects),
-            ("list_event_memories", "分页读取事件索引。", {"offset": {"type": "integer"}, "limit": {"type": "integer"}}, [], list_events),
+            ("search_event_memories", "事件关键词 OR 查询：用空格分隔 1–5 个完整关键词，匹配标题、摘要、关键词或正文；不扩展同义词。检索前确定目标项目，默认当前项目，明确需要跨项目时 target_project_id='*'。默认返回 5 条，最多 10 条。每次查询任务最多检索 3 次，每轮只提交一次搜索，判断结果后再决定是否补查；证据足够即停止，不遍历事件列表。", {"query": {"type": "string", "minLength": 1, "maxLength": 200}, "limit": {"type": "integer", "minimum": 1, "maximum": 10}, "target_project_id": {"type": "string"}}, ["query"], search_events),
             ("read_event_memory", "读取一条事件的完整内容和来源。", {"event_id": {"type": "string"}}, ["event_id"], read_event),
             ("read_conversation_turns", "按轮读取未被摘要覆盖的会话；turn_id 通常是用户消息 ID，摘要截断轮次时是剩余首条消息 ID。默认最近 3 轮输入和最终答复；anchor_message_id 定位消息所属轮次（包含该轮）。direction 决定方向，count=0 读取该方向全部可读轮次。full 包含过程但排除思考，大工具结果只给引用。用 previous_turn_id / next_turn_id 翻页。到达摘要边界时返回 background_summary、history_start_reached=true 和 previous_turn_id=null，必须停止向前翻页；直接定位摘要覆盖的旧消息也只返回摘要，不返回旧原文。", {"session_id": {"type": "string"}, "anchor_message_id": {"type": "integer", "description": "定位消息所属轮次；优先使用返回的翻页 ID，不传则取最近轮次"}, "count": {"type": "integer", "minimum": 0, "description": "默认 3 轮；0 表示全部可读轮次，不能跨越摘要边界读取原文"}, "mode": {"type": "string", "enum": ["io", "full"]}, "direction": {"type": "string", "enum": ["forward", "backward"], "description": "forward 向较新轮次，backward 向更早轮次，到摘要为止"}}, ["session_id"], read_turns),
             ("read_tool_result", "只在需要具体证据时按字符范围读取工具结果原文，包括另存文件的大结果；使用轮次记录中的 result_message_id，返回 next_offset 供继续读取。摘要覆盖的旧工具结果不能读取。", {"session_id": {"type": "string"}, "message_id": {"type": "integer"}, "offset": {"type": "integer", "minimum": 0}, "max_chars": {"type": "integer", "minimum": 1, "maximum": 15000}}, ["session_id", "message_id"], read_tool_result),
         ]
 
         if not readonly:
-            definitions.append(("search_event_memories", "按字面关键词筛选事件索引；判断是否有相关事件仍应查看索引。", {"query": {"type": "string"}, "limit": {"type": "integer"}}, ["query"], search_events))
-
             def save_scope(scope: str, expected_revision: str, content: str | None = None,
                            edits: list[dict[str, str]] | None = None, target_project_id: str = "") -> str | ToolResult:
                 pid = target_project_id or project_id

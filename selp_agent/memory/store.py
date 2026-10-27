@@ -25,6 +25,7 @@ class MemoryStore:
         if db_path is None:
             db_path = str(DATABASE_PATH)
         path = Path(db_path)
+        self.data_dir = path.resolve().parent.parent
         path.parent.mkdir(parents=True, exist_ok=True)
 
         self._lock = threading.RLock()
@@ -221,6 +222,31 @@ class MemoryStore:
                     value TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS event_memories (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    keywords_json TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    occurred_at TEXT NOT NULL,
+                    source_project_id TEXT NOT NULL,
+                    sources_json TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    use_count INTEGER NOT NULL DEFAULT 0,
+                    last_used_at REAL,
+                    retention_anchor_at REAL NOT NULL,
+                    legacy_hash TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_event_memories_project
+                    ON event_memories(source_project_id, occurred_at DESC);
+                CREATE TABLE IF NOT EXISTS event_memory_deletions (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    deleted_at REAL NOT NULL
+                );
+
                 """
             )
             self._conn.commit()
@@ -229,6 +255,8 @@ class MemoryStore:
     def transaction(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
             try:
+                if not self._conn.in_transaction:
+                    self._conn.execute("BEGIN IMMEDIATE")
                 yield self._conn
                 self._conn.commit()
             except Exception:

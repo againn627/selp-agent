@@ -4,6 +4,7 @@ import { marked } from 'marked'
 import {
   Atom,
   Bot,
+  Brain,
   BookOpen,
   ChevronDown,
   ChevronUp,
@@ -441,11 +442,12 @@ function formatMessageTime(timestamp?: number): string {
   return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
 }
 
-function MessageMeta({ content, timestamp, canEdit, onEdit }: {
+function MessageMeta({ content, timestamp, canEdit, onEdit, eventIds }: {
   content: string
   timestamp?: number
   canEdit?: boolean
   onEdit?: () => void
+  eventIds?: string[]
 }) {
   const [copied, setCopied] = useState(false)
 
@@ -458,6 +460,10 @@ function MessageMeta({ content, timestamp, canEdit, onEdit }: {
   return (
     <div className="message-meta">
       <time>{formatMessageTime(timestamp)}</time>
+      {!!eventIds?.length && <span className="message-meta__memory" role="img" aria-label="已引用事件记忆">
+        <Brain size={12} strokeWidth={1.8} aria-hidden="true" />
+        <span>引用记忆</span>
+      </span>}
       <button className="message-meta__copy" onClick={handleCopy} title="复制内容" aria-label="复制内容">
         <span className="message-meta__copy-icon" aria-hidden="true" />
         <span>{copied ? '已复制' : '复制'}</span>
@@ -480,7 +486,7 @@ export default function ChatBubble({ bubble, showMeta = true, canEdit, onEdit }:
     return (
       <div className="bubble bubble--assistant">
         <MarkdownContent content={content} className="bubble__text" />
-        {showMeta && !bubble.loading && <MessageMeta content={bubble.content} timestamp={bubble.created_at} />}
+        {showMeta && !bubble.loading && <MessageMeta content={bubble.content} timestamp={bubble.created_at} eventIds={bubble.payload?.event_ids} />}
       </div>
     )
   }

@@ -220,13 +220,8 @@ class MemoryJobs:
         for path in sorted((p for p in paths if p.is_file()), key=lambda p: str(p)):
             digest.update(str(path).encode("utf-8"))
             digest.update(path.read_bytes())
-        for item in sorted(self.backend.events.index(), key=lambda value: value["id"]):
-            event = self.backend.events.get(item["id"])
-            if event:
-                content = {key: event.get(key) for key in (
-                    "id", "title", "summary", "keywords", "occurred_at", "source_project_id", "sources", "body",
-                )}
-                digest.update(json.dumps(content, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+        rows = self.backend.store.fetchall("SELECT id, updated_at FROM event_memories ORDER BY id")
+        digest.update(json.dumps([tuple(row) for row in rows]).encode("utf-8"))
         return digest.hexdigest()
 
     def _schedule_maintenance(self) -> None:
@@ -278,13 +273,16 @@ class MemoryJobs:
     def _run_job(self, job: dict[str, Any]) -> bool:
         kind = job["kind"]
         if kind == "maintenance":
+            removed = self.backend.events.prune()
+            if removed:
+                self.logger.info("按 100 条阈值和 90 天未使用规则清理事件记忆: %s 条", removed)
             fingerprint = self._fingerprint()
             last = self.backend.store.fetchone("SELECT value FROM memory_job_state WHERE key = 'maintenance_fingerprint'")
             state = json.loads(job["task"]) if job["task"] else None
             if state is not None or not last or last["value"] != fingerprint:
                 if state is None:
                     projects = [item["id"] for item in self.backend.store.projects.list_all()]
-                    event_ids = [item["id"] for item in self.backend.events.index()]
+                    event_ids = [item["id"] for item in self.backend.events.catalog()]
                     project_batches = [{"kind": "projects", "ids": projects[i:i + 8]} for i in range(0, len(projects), 8)]
                     event_batches = [{"kind": "events", "ids": event_ids[i:i + 30]} for i in range(0, len(event_ids), 30)]
                     batches = (project_batches or [{"kind": "projects", "ids": []}]) + event_batches
@@ -304,7 +302,7 @@ class MemoryJobs:
                                           "projects": documents}, ensure_ascii=False)
                         )
                     else:
-                        index = {item["id"]: item for item in self.backend.events.index()}
+                        index = {item["id"]: item for item in self.backend.events.catalog()}
                         catalog = [index[event_id] for event_id in batch["ids"] if event_id in index]
                         task = (
                             "每日检查：逐条审视以下事件索引摘要，搜索整个索引中可能属于同一事件或互相冲突的记忆。"

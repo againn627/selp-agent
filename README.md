@@ -2,6 +2,8 @@
 
 Selp Agent 是一个本地运行的 Agent 助手，支持多轮对话、工具调用、执行计划、子 Agent、记忆管理和自定义 Skill。
 
+全局和项目记忆保存在 Markdown 中；事件记忆及引用统计保存在用户数据目录的 SQLite 数据库中。首次运行新版后端时，会逐条校验并迁移旧事件 Markdown，提交成功后删除旧文件和 `index.json`。事件通过完整关键词 OR 匹配检索，每次记忆查询子任务最多检索三次、读取三条命中正文，提示词要求先确定项目、逐轮检索并按需补查；主 Agent 可按需发起多次查询，管理界面仍可分页查看全部事件。每日整理仅在事件超过 100 条时，按引用次数及最近引用时间淘汰入库超过 90 天且最近 90 天未引用的事件，删除至 100 条或无合格候选为止。迁移的旧事件因缺少历史引用时间，享有从迁移日起 90 天的保护期。
+
 ## 界面示例
 
 <img src="https://cdn.jsdelivr.net/gh/againn627/selp-agent@main/docs/assets/selp-agent-settings.png" alt="Selp Agent 设置界面" width="900">

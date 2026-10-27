@@ -88,12 +88,14 @@ class MemoryManager:
         session_id: str,
         content: str,
         llm: Any | None = None,
+        payload: dict | None = None,
     ) -> int:
         return self.store.sessions.add_message(
             session_id=session_id,
             role="assistant",
             kind="assistant",
             content=content,
+            payload=payload,
         )
 
     def record_thinking(

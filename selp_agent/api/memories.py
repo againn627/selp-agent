@@ -76,12 +76,10 @@ def save_memory(
 @router.get("/api/event-memories")
 def list_event_memories(query: str = "", offset: int = 0, limit: int = 100) -> dict[str, Any]:
     events = get_backend().events
-    if query.strip():
-        items = events.search(query, len(events.index()))
-        start = max(offset, 0)
-        return {"events": items[start:start + min(max(limit, 1), 200)], "total": len(items)}
-    items = events.index()
-    return {"events": items[max(offset, 0):max(offset, 0) + min(max(limit, 1), 200)], "total": len(items)}
+    try:
+        return events.page(query, offset=max(offset, 0), limit=min(max(limit, 1), 200))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @router.get("/api/event-memories/{event_id}")

@@ -204,6 +204,7 @@ def _execute_turn(
     reasoning_content_buffer: list[str] = []
     marker_pending = ""
     emitted_text = ""
+    used_event_ids: list[str] = []
 
     def _stream_text(chunk: str) -> None:
         """Hold only a possible trailing citation marker out of the SSE stream."""
@@ -229,7 +230,7 @@ def _execute_turn(
             _emit(cb.get("text_delta"), safe)
 
     def _finish_text(raw: str, count_use: bool = False) -> str:
-        nonlocal marker_pending, emitted_text
+        nonlocal marker_pending, emitted_text, used_event_ids
         automatic_memory = getattr(memory, "automatic_memory", False)
         cleaned = _ANY_MEMORY_MARKER.sub("", raw) if automatic_memory else raw
         if automatic_memory:
@@ -241,8 +242,11 @@ def _execute_turn(
             if match:
                 available = getattr(memory, "available_event_ids", set())
                 used = [event_id.strip().lower() for event_id in match.group(1).split(",")]
-                valid = [event_id for event_id in used if event_id in available]
+                valid = list(dict.fromkeys(event_id for event_id in used if event_id in available))
                 if valid and getattr(memory, "events", None):
+                    used_event_ids = valid
+                    if raw_cb := cb.get("_raw"):
+                        raw_cb({"type": "memory_used", "event_ids": valid})
                     try:
                         memory.events.record_use(valid)
                     except Exception:
@@ -264,7 +268,10 @@ def _execute_turn(
     def _persist_assistant(text: str) -> None:
         if text:
             try:
-                memory.record_assistant_message(session_id, text)
+                if used_event_ids:
+                    memory.record_assistant_message(session_id, text, payload={"event_ids": used_event_ids})
+                else:
+                    memory.record_assistant_message(session_id, text)
             except Exception:
                 logger.exception("持久化 assistant 消息失败")
 
