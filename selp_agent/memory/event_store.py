@@ -254,7 +254,20 @@ class EventStore:
         now = time.time()
         with self.db.transaction() as conn:
             conn.executemany("UPDATE event_memories SET use_count = use_count + 1, last_used_at = ? WHERE id = ?",
-                             [(now, event_id) for event_id in set(event_ids)])
+                             [(now, event_id) for event_id in dict.fromkeys(event_ids)])
+
+    def existing_ids(self, event_ids: list[str]) -> list[str]:
+        """按传入顺序返回真实存在于库中的事件 ID，用于过滤引用标记里的无效值。"""
+        ordered = list(dict.fromkeys(
+            str(item).strip().lower() for item in event_ids if str(item).strip()
+        ))
+        ordered = [item for item in ordered if _ID_RE.fullmatch(item)]
+        if not ordered:
+            return []
+        placeholders = ",".join("?" for _ in ordered)
+        rows = self.db.fetchall(f"SELECT id FROM event_memories WHERE id IN ({placeholders})", tuple(ordered))
+        found = {row["id"] for row in rows}
+        return [item for item in ordered if item in found]
 
     @staticmethod
     def _is_knowledge(sources: list[Any]) -> bool:

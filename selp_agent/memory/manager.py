@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 import shutil
 import threading
 from pathlib import Path
@@ -59,7 +58,6 @@ class MemoryManager:
         self.keep_tokens = keep_tokens
         self.automatic_memory = automatic_memory
         self.events = events
-        self.available_event_ids: set[str] = set()
         self.file_store = MemoryFileStore(project_id=project_id, max_chars=2000)
         self.skill_store = SkillFileStore()
         self.logger = get_logger("selp_agent.memory.manager")
@@ -393,10 +391,6 @@ class MemoryManager:
 
         # Layer 2: 清除非最近轮次的 compactable 工具结果内容
         recent_dialogue = self._clear_old_tool_results(recent_dialogue)
-        if self.automatic_memory:
-            for message in recent_dialogue:
-                if message.get("kind") == "tool_result" and message.get("tool_name") == "ask_memory":
-                    self.available_event_ids.update(re.findall(r"\b[0-9a-f]{32}\b", message.get("content") or ""))
 
         # 检查并同步压缩；压缩完成后重新加载摘要和剩余对话再发给模型。
         if self.check_and_compact_sync(

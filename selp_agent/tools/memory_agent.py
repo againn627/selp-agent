@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import re
-
 from .base import ToolDef, ToolRegistry, ToolResult
 
 
@@ -25,9 +23,7 @@ def register_memory_agent_tools(registry: ToolRegistry, backend, memory) -> None
         if not query.strip():
             return ToolResult.error("记忆查询不能为空")
         session_id = (context or {}).get("session_id", "")
-        answer = backend.memory_jobs.recall(session_id, memory.project_id, query.strip())
-        memory.available_event_ids.update(re.findall(r"\b[0-9a-f]{32}\b", answer))
-        return answer
+        return backend.memory_jobs.recall(session_id, memory.project_id, query.strip())
 
     registry.register(ToolDef(
         name="remember_memory",
