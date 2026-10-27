@@ -273,9 +273,10 @@ function formatToolArgsPreview(toolName: string, rawArgs?: string): string {
   switch (toolName) {
     case 'edit_file': {
       const edits = Array.isArray(args.edits) ? args.edits : []
-      const files = [...new Set(edits.map((edit) => previewValue(edit?.path)).filter(Boolean))]
+      // 顶层 path 是默认文件，edits 项内的 path 覆盖它
+      const defaultPath = previewValue(args.path)
+      const files = [...new Set(edits.map((edit) => previewValue(edit?.path) || defaultPath).filter(Boolean))]
       preview = files.length > 1 ? `${files[0]} 等 ${files.length} 个文件` : files[0] || ''
-      if (!preview) preview = previewValue(args.path)
       break
     }
     case 'run_shell':
@@ -287,7 +288,9 @@ function formatToolArgsPreview(toolName: string, rawArgs?: string): string {
     case 'read_file': {
       const path = previewValue(args.path)
       const offset = typeof args.offset === 'number' ? args.offset : 1
-      const lines = typeof args.lines === 'number' ? args.lines : 0
+      // 历史记录里可能是 lines，也可能是模型常用的 limit
+      const rawLines = typeof args.lines === 'number' ? args.lines : args.limit
+      const lines = typeof rawLines === 'number' ? rawLines : 0
       const range = lines > 0 ? `第 ${offset}-${offset + lines - 1} 行` : ''
       preview = joinPreview(path, range)
       break
@@ -636,6 +639,15 @@ function ToolCard({ bubble }: { bubble: ChatBubbleType }) {
   )
 }
 
+function toolFailureState(bubble: ChatBubbleType): { failed: boolean; commandFailed: boolean; exitCode?: number } {
+  const status = bubble.payload?.status
+  const data = (bubble.payload?.data || {}) as Record<string, unknown>
+  const exitCode = typeof data.exit_code === 'number' ? data.exit_code : undefined
+  // 命令跑完但退出码非零属于命令自身的正常结果，不计入工具失败
+  const commandFailed = data.command_failed === true || data.code === 'COMMAND_FAILED'
+  return { failed: status === 'error' && !commandFailed, commandFailed, exitCode }
+}
+
 export function ToolActionLabel({ bubble }: { bubble: ChatBubbleType }) {
   const operation = extensionOperation(bubble)
   const toolName = operation.name
@@ -643,19 +655,20 @@ export function ToolActionLabel({ bubble }: { bubble: ChatBubbleType }) {
   const ToolIcon = display.icon
   const argsPreview = formatToolArgsPreview(toolName, operation.args)
   const status = bubble.payload?.status
-  const failed = status === 'error'
+  const { failed, commandFailed, exitCode } = toolFailureState(bubble)
 
   return <>
     <span className={`process-item__tool-icon${failed ? ' process-item__tool-failure' : ''}`} aria-hidden="true"><ToolIcon size={14} strokeWidth={1.8} /></span>
     <span className={`process-item__name${failed ? ' process-item__tool-failure' : ''}`}>{display.label}</span>
     {status === 'cancelled' && <span className="process-item__tool-status process-item__tool-cancelled">已取消</span>}
+    {commandFailed && <span className="process-item__tool-status process-item__tool-exit">{exitCode !== undefined ? `退出码 ${exitCode}` : '退出码非零'}</span>}
     {argsPreview && <code className="process-item__preview" title={argsPreview}>{argsPreview}</code>}
   </>
 }
 
 export function countToolFailures(items: ChatBubbleType[]): number {
   return items.reduce((count, item) => count
-    + (item.role === 'tool' && item.payload?.status === 'error' ? 1 : 0)
+    + (item.role === 'tool' && toolFailureState(item).failed ? 1 : 0)
     + countToolFailures(item.children || []), 0)
 }
 

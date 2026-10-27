@@ -65,7 +65,11 @@ def _read_file(path: str, lines: int = 200, offset: int = 1, column: int = 1, co
     if not p.exists():
         return ToolResult.error(f"文件不存在: {p}")
     if p.is_dir():
-        return ToolResult.error(f"路径是目录: {p}")
+        # 模型常用 read_file 试探目录；直接回目录清单，省一次 list_files 调用。
+        names = sorted(os.listdir(p))[:50]
+        listing = "\n".join(f"  {name}{'/' if (p / name).is_dir() else ''}" for name in names)
+        return ToolResult(f"{p} 是目录，不是文件。以下为目录内容（最多 50 项）：\n{listing}\n改用 read_file 读取具体文件，或用 list_files/glob_files 浏览。",
+                          data={"path": str(p), "is_directory": True})
     try:
         with open(p, encoding="utf-8-sig") as f:
             all_lines = f.read().splitlines()
@@ -210,10 +214,11 @@ def _prepare_file_edits(edits: list[dict], project) -> tuple[dict[Path, bytes | 
     before: dict[Path, bytes | None] = {}
     contents: dict[Path, str] = {}
     for number, edit in enumerate(edits, 1):
+        label = str(edit.get("path") or "").strip() or "未指定文件"
         try:
-            if not edit["path"].strip():
+            if label == "未指定文件":
                 raise ValueError("path 不能为空")
-            path = resolve_project_path(edit["path"], project)
+            path = resolve_project_path(label, project)
             if _is_restricted_path(path):
                 raise ValueError(f"不允许修改 selp-agent 项目目录: {path}")
             if _is_memory_rules_path(path):
@@ -233,7 +238,7 @@ def _prepare_file_edits(edits: list[dict], project) -> tuple[dict[Path, bytes | 
                     raise ValueError(f"文件不存在: {path}")
                 contents[path] = _replace_file_text(contents[path], old, new, edit.get("replace_all", False))
         except (ValueError, OSError) as exc:
-            raise ValueError(f"第 {number} 处编辑（{edit['path']}）：{exc}") from exc
+            raise ValueError(f"第 {number} 处编辑（{label}）：{exc}") from exc
     after = {path: content.encode("utf-8") for path, content in contents.items()}
     for path in after:
         for parent in path.parents:
@@ -370,10 +375,11 @@ def register_file_tools(registry: ToolRegistry) -> None:
     registry.register(ToolDef(
         name="edit_file",
         description=(
-            '参数格式：{"edits":[{"path":"src/example.ts","old_string":"原文","new_string":"新文"}]}。'
-            "path 必须写在 edits 的每一项内，不能放在顶层；即使多项修改同一个文件，每项也必须重复填写 path，不会继承前一项路径。"
-            "通过 edits 数组一次编辑一个或多个文件；同一文件可出现多次，每组 old_string/new_string 按数组顺序在内存中替换，"
-            "后续编辑匹配前面编辑完成后的内容。每个 old_string 默认必须唯一匹配；replace_all=true 可替换该段文本的全部匹配。"
+            '参数格式：{"path":"src/example.ts","edits":[{"old_string":"原文","new_string":"新文"}]}。'
+            "path 写在顶层作为默认文件，edits 每一项可自带 path 覆盖它；只改一个文件时只写顶层 path 即可。"
+            "edits 必填且至少一项；通过 edits 数组一次编辑一个或多个文件，同一文件可出现多次，"
+            "每组 old_string/new_string 按数组顺序在内存中替换，后续编辑匹配前面编辑完成后的内容。"
+            "每个 old_string 默认必须唯一匹配；replace_all=true 可替换该段文本的全部匹配。"
             "old_string 为空只能创建新文件或初始化空文件，new_string 为空表示删除匹配文本。"
             "全部编辑和路径校验成功后，每个文件一次写入；任何一处匹配失败都不写入，并返回编辑序号和原因。"
             "相对 path 以当前项目主目录为基准；辅助项目可传绝对路径。old_string 不要包含 read_file 的行号前缀。"
@@ -382,19 +388,24 @@ def register_file_tools(registry: ToolRegistry) -> None:
         parameters={
             "type": "object",
             "properties": {
+                "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "默认文件路径，供 edits 里没写 path 的项使用；只改一个文件时写在这里即可",
+                },
                 "edits": {
                     "type": "array",
                     "minItems": 1,
-                    "description": "按顺序执行的编辑列表。每项都必须包含 path、old_string、new_string；同一文件多处修改也必须逐项填写 path。",
+                    "description": "按顺序执行的编辑列表，必填。每项提供 old_string、new_string，可选的 path 覆盖顶层默认值。",
                     "items": {
                         "type": "object",
                         "properties": {
-                            "path": {"type": "string", "minLength": 1, "description": "本项编辑的文件路径，必传。必须位于当前 edits 项内，不能放在顶层，也不能从其它项继承"},
+                            "path": {"type": "string", "minLength": 1, "description": "本项编辑的文件路径；省略时使用顶层 path"},
                             "old_string": {"type": "string", "description": "要替换的原文，提供足够上下文使其唯一匹配"},
                             "new_string": {"type": "string", "description": "替换后的新文本，空字符串表示删除匹配文本"},
                             "replace_all": {"type": "boolean", "default": False, "description": "是否替换该段原文的全部匹配"},
                         },
-                        "required": ["path", "old_string", "new_string"],
+                        "required": ["old_string", "new_string"],
                         "additionalProperties": False,
                     },
                 },

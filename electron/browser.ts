@@ -10,6 +10,8 @@ interface Tab {
   snapshotId?: string
   screenshotId?: string
   screenshotState?: string
+  // 元素编号 -> tag/role/type/label 指纹，用于过期后确认仍是同一个元素
+  elements?: Map<string, string>
 }
 
 const WORLD = 999
@@ -139,6 +141,13 @@ export class BrowserService {
     if (this.disposed || generation !== this.generation || !manual && this.paused) throw new Error('操作已取消或用户已接管')
   }
 
+  private async observe(tab: Tab) {
+    const result = await this.evaluate(tab, observerScript)
+    tab.snapshotId = randomUUID()
+    tab.elements = new Map((result.elements || []).map((item: any) => [item.element_id, `${item.tag}|${item.role || ''}|${item.type || ''}|${item.label || ''}`]))
+    return { ...result, tab_id: tab.id, snapshot_id: tab.snapshotId }
+  }
+
   async execute(tool: string, args: any, projectId: string, sessionId: string, manual = false, generation = this.generation): Promise<any> {
     this.check(generation, manual)
     if (!manual && this.owner && this.owner !== sessionId) throw new Error('浏览器正在被其他任务使用')
@@ -165,14 +174,12 @@ export class BrowserService {
       return { tab_id: tab.id, url: wc.getURL() }
     }
     if (tool === 'read') {
-      const result = await this.evaluate(tab, observerScript)
-      tab.snapshotId = randomUUID()
-      return { ...result, tab_id: tab.id, snapshot_id: tab.snapshotId }
+      return this.observe(tab)
     }
     if (tool === 'screenshot') {
       const bounds = tab.view.getBounds()
       if (!this.bounds) throw new Error('请先显示浏览器面板再截图')
-      if (!tab.snapshotId) { await this.evaluate(tab, observerScript); tab.snapshotId = randomUUID() }
+      if (!tab.snapshotId) await this.observe(tab)
       const before = await this.pageState(tab)
       const image = (await wc.capturePage()).resize({ width: bounds.width, height: bounds.height })
       if (before !== await this.pageState(tab)) throw new Error('截图期间页面发生变化，请重新截图')
@@ -183,7 +190,16 @@ export class BrowserService {
     if (tool === 'click' || tool === 'input' || tool === 'scroll' && args.element_id) {
       let point: { x: number; y: number }
       if (args.element_id) {
-        if (args.snapshot_id !== tab.snapshotId) throw new Error('元素编号已过期，请重新读取页面')
+        if (args.snapshot_id !== tab.snapshotId) {
+          // 页面可能只是重绘、编号未变：先刷新快照，仍指向同一元素才继续；
+          // 否则不猜，要求重新读取，避免点错元素。
+          const previous = tab.elements?.get(args.element_id)
+          await this.observe(tab)
+          if (!previous || tab.elements?.get(args.element_id) !== previous) {
+            throw new Error('页面已变化，元素编号已过期；已刷新页面快照，请重新读取后再操作')
+          }
+          args.snapshot_id = tab.snapshotId
+        }
         point = await this.evaluate(tab, `(() => {
           const s=window.__selp; if(!s || s.revision) throw Error('页面已变化，请重新读取');
           const e=s.elements[Number(${JSON.stringify(args.element_id)}.slice(1))];

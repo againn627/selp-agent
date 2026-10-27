@@ -12,7 +12,7 @@ POWERSHELL_SYNTAX = """\
 使用 PowerShell 7 语法；命令用分号或 && 连接，路径使用引号，调用带引号的程序路径用 & '路径'。
 不要使用 CMD 的 cd /d、set VAR=value 或 Bash 的 export；环境变量使用 $env:NAME。
 搜索文件内容优先使用 grep_files；Select-String 没有 -Recurse 参数，递归时先用 Get-ChildItem -Recurse -File 再通过管道传给 Select-String。
-PowerShell 错误及原生命令非零退出会停止本次脚本并返回失败。
+PowerShell 语法错误会中止脚本；原生命令非零退出不会中止脚本，命令结束后的退出码即工具返回的 exit_code。
 """
 
 POSIX_SYNTAX = "使用 {name} 语法；管道会保留前序命令的失败退出码。"
@@ -48,17 +48,22 @@ class ShellSpec:
     def argv(self, command: str) -> list[str]:
         if self.name == "pwsh":
             # EncodedCommand avoids Windows command-line quoting and Unicode loss.
+            # 不开启 $PSNativeCommandUseErrorActionPreference：否则原生命令非零退出会抛
+            # NativeCommandExitException，真实 stderr 被异常信息抢走；改为执行后按
+            # $LASTEXITCODE 决定退出码，stderr 由原生命令直通。
             script = (
                 "[Console]::InputEncoding = [Console]::OutputEncoding = "
                 "$OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
                 "$ErrorActionPreference = 'Stop'\n"
-                "$PSNativeCommandUseErrorActionPreference = $true\n"
+                "$native = 0\n"
+                "$ok = $true\n"
                 "try {\n& {\n" + command + "\n}\n"
-                "if (-not $?) { exit 1 }\n"
+                "$ok = $?\n$native = $LASTEXITCODE\n"
                 "} catch {\n[Console]::Error.WriteLine($_.ToString())\n"
-                "if ($_.InvocationInfo.Line) { [Console]::Error.WriteLine('出错语句: ' + $_.InvocationInfo.Line.Trim()) }\n"
-                "if ($_.Exception -is [System.Management.Automation.NativeCommandExitException]) "
-                "{ exit $_.Exception.ExitCode }\nexit 1\n}\n"
+                "if ($_.InvocationInfo.PositionMessage) { [Console]::Error.WriteLine($_.InvocationInfo.PositionMessage.Trim()) }\n"
+                "exit 1\n}\n"
+                "if ($native -ne 0) { exit $native }\n"
+                "if (-not $ok) { exit 1 }\n"
             )
             encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
             return [str(self.executable), "-NoLogo", "-NoProfile", "-NonInteractive",

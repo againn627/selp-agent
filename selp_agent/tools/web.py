@@ -163,7 +163,7 @@ def _fetch_error(error: Exception, url: str, attempts: int) -> ToolResult:
         detail = {
             401: "接口要求认证；请使用已授权的访问方式，或切换到已登录的浏览器。",
             403: "网站拒绝访问，可能有反爬或权限限制；请使用浏览器查看，勿反复请求同一地址。",
-            404: "地址不存在；请先确认路径或版本，不要原样重试。",
+            404: "地址不存在；先用浏览器打开网站或搜索确认真实地址，不要原样重试。",
             429: "请求受到限流；请稍后再试。",
         }.get(status, f"服务器返回 HTTP {status}；请稍后重试，或使用浏览器查看。")
     elif isinstance(error, httpx.ConnectTimeout):

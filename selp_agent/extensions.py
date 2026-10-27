@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from jsonschema import Draft202012Validator
+from .tools.aliases import normalize_extension_arguments
 from .tools.base import ToolDef, ToolResult
 
 
@@ -33,6 +34,11 @@ class ExtensionRegistry:
         target = item["tools"].get(tool) if item else None
         if not target:
             return ToolResult("扩展或工具不存在，请通过 extension_tools 查询。", status="error", data={"code": "UNKNOWN_TOOL"})
+        # 扩展工具与普通工具是两套校验入口，归一化必须在这里也做一次，
+        # 否则浏览器工具的兼容处理（如 tabs 缺省 action）永远不会生效。
+        arguments, normalize_error, _notes = normalize_extension_arguments(extension, tool, arguments, context)
+        if normalize_error:
+            return ToolResult(normalize_error, status="error", data={"code": "INVALID_ARGUMENT", "field": "arguments"})
         errors = sorted(Draft202012Validator(target.parameters).iter_errors(arguments), key=lambda e: str(list(e.path)))
         if errors:
             error = errors[0]

@@ -52,6 +52,23 @@ def _rg_bin() -> str:
     return "rg"
 
 
+_RG_TYPES: set[str] | None = None
+
+
+def _rg_types() -> set[str]:
+    """rg --type-list 声明过的类型名；取不到时返回空集，调用方会退化为 --glob。"""
+    global _RG_TYPES
+    if _RG_TYPES is not None:
+        return _RG_TYPES
+    try:
+        result = subprocess.run([_rg_bin(), "--type-list"], capture_output=True, timeout=10,
+                                creationflags=_SUBPROCESS_CREATION_FLAGS)
+        _RG_TYPES = {line.split(":", 1)[0].strip() for line in result.stdout.decode("utf-8", "replace").splitlines() if ":" in line}
+    except (OSError, subprocess.SubprocessError):
+        _RG_TYPES = set()
+    return _RG_TYPES
+
+
 def _rg_text(value: dict) -> str:
     if "text" in value:
         return value["text"]
@@ -154,11 +171,10 @@ def _run_search(args: list[str], root: Path, *, pattern: str, mode: str,
         return ToolResult.error("搜索超时（60秒）；本次没有取得完整结果，请缩小搜索范围。", "TIMEOUT")
 
 
-def _glob_files(pattern: str, path: str, offset: int = 0, head_limit: int = 200,
+def _glob_files(pattern: str, path: str = ".", offset: int = 0, head_limit: int = 200,
                 include_hidden: bool = False, respect_ignore: bool = True, context=None) -> ToolResult:
-    """所有相对 glob 均相对于指定的搜索根目录。"""
-    if not path.strip():
-        return ToolResult.error("path 不能为空；请明确指定搜索目录。", "INVALID_ARGUMENT")
+    """所有相对 glob 均相对于指定的搜索根目录；path 省略时用当前项目主目录。"""
+    path = (path or "").strip() or "."
     try:
         p = resolve_project_path(path, (context or {}).get("project"))
     except ValueError as exc:
@@ -177,6 +193,7 @@ def _grep_files(
     pattern: str,
     path: str,
     file_type: str | None = None,
+    glob: str | None = None,
     output_mode: str = "files_with_matches",
     ignore_case: bool = False,
     context_lines: int = 0,
@@ -218,9 +235,15 @@ def _grep_files(
     if output_mode == "content" and context_lines > 0:
         args.extend(["-C", str(context_lines)])
 
-    # 按文件类型过滤
+    # 按文件类型过滤；rg 不认识的类型名（yml、tsx、rs 等）转成 --glob，避免直接报错
     if file_type:
-        args.extend(["--type", file_type])
+        kind = file_type.strip().lower().lstrip(".")
+        if kind in _rg_types():
+            args.extend(["--type", kind])
+        else:
+            args.extend(["--glob", f"*.{kind}"])
+    if glob:
+        args.extend(["--glob", glob])
 
     args.extend(["--", pattern, target])
     return _run_search(args, root, pattern=pattern, mode=output_mode,
@@ -251,11 +274,11 @@ def register_search_tools(registry: ToolRegistry) -> None:
                 "path": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "必传的搜索根目录；相对路径以当前项目主目录为基准，主目录传 .，辅助项目传其目录。",
+                    "description": "搜索根目录；相对路径以当前项目主目录为基准，主目录传 .，辅助项目传其目录；省略时用当前项目主目录。",
                 },
                 **page_properties,
             },
-            "required": ["pattern", "path"],
+            "required": ["pattern"],
             "additionalProperties": False,
         },
         handler=_glob_files,
@@ -280,7 +303,11 @@ def register_search_tools(registry: ToolRegistry) -> None:
                 },
                 "file_type": {
                     "type": "string",
-                    "description": "文件类型过滤，如 py, js, ts, rs, go, java, md, json, yaml, toml 等",
+                    "description": "文件类型过滤，如 py, js, ts, rust, go, java, markdown, json, yaml, toml 等；也接受 yml、tsx、jsx、rs，会自动转换",
+                },
+                "glob": {
+                    "type": "string",
+                    "description": "额外的文件名 glob 过滤，如 *test* 或 **/*.ts；与 file_type 可同时使用",
                 },
                 "output_mode": {
                     "type": "string",
@@ -297,7 +324,7 @@ def register_search_tools(registry: ToolRegistry) -> None:
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 20,
-                    "description": "每处匹配前后各显示的上下文行数，取值 0–20（默认 0），仅在 content 模式下有效；需要更多上下文时，根据搜索返回的文件和行号使用 read_file 读取。",
+                    "description": "每处匹配前后各显示的上下文行数，默认 0，仅在 content 模式下有效；取消超过 20 会自动截断到 20，返回值中会注明；需要更多上下文时，根据搜索返回的文件和行号使用 read_file 读取。",
                     "default": 0,
                 },
                 **page_properties,

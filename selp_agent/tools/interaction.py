@@ -31,5 +31,16 @@ def register_interaction_tools(registry, backend):
     ),
         {"type": "object", "properties": {"title": {"type": "string", "maxLength": 160}, "message": {"type": "string"}, "fields": {"type": "array", "maxItems": 20, "items": {"type": "object", "properties": {"name": {"type": "string", "minLength": 1}, "label": {"type": "string"}, "type": {"enum": ["text", "textarea", "number", "select", "multiselect", "boolean", "password"]}, "required": {"type": "boolean"}, "options": {"type": "array", "items": {"type": "string"}}}, "required": ["name", "label", "type"], "additionalProperties": False}}}, "required": ["title", "fields"], "additionalProperties": False}, request_user_input))
 
-    registry.register(ToolDef("credentials", "管理用户保存的密码：list列出名称与账号，get获取密码原文，save保存，delete删除。用户允许模型获取并使用这些密码。",
-        {"type": "object", "properties": {"action": {"enum": ["list", "get", "save", "delete"]}, **{key: {"type": "string"} for key in ["credential_id", "name", "password", "username", "url", "notes"]}}, "required": ["action"], "additionalProperties": False}, backend.credentials.execute))
+    def run_credentials(action, credential_id="", name="", password="", username="", url="", notes="", context=None):
+        try:
+            return backend.credentials.execute(action=action, credential_id=credential_id, name=name,
+                                              password=password, username=username, url=url, notes=notes)
+        except ValueError as exc:
+            return ToolResult.error(f"密码操作失败: {exc}", "INVALID_ARGUMENT")
+
+    registry.register(ToolDef("credentials", (
+        "管理用户保存的密码：list 列出名称与账号（含 id），get 获取密码原文，save 保存，delete 删除。"
+        "get/delete 可用 credential_id，也可用 name（名称需唯一匹配）；只给 name 时按名称查找，未命中会返回现有记录列表。"
+        "用户允许模型使用这些密码；密码仅用于当前任务，不要在无关回复或生成文件中重复展示。"
+    ),
+        {"type": "object", "properties": {"action": {"enum": ["list", "get", "save", "delete"]}, **{key: {"type": "string"} for key in ["credential_id", "name", "password", "username", "url", "notes"]}}, "required": ["action"], "additionalProperties": False}, run_credentials))
