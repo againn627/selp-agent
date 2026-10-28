@@ -1,4 +1,4 @@
-import type { Session, ProviderConfig, ProviderModel, ActiveModel, ProjectConfig, AppConfig, Skill, AppStatus, Message, MemoryOverview, MemoryScope, MemoryJobRecord, MemoryJobStep, EventMemory, EventMemorySummary, RuntimeComponentId, RuntimeStatus, CodeBuddyStatus, CodeBuddyCatalogModel, CodeBuddyUsage } from '@/types'
+import type { Session, ProviderConfig, ProviderModel, ActiveModel, ProjectConfig, AppConfig, Skill, AppStatus, Message, MemoryOverview, MemoryScope, MemoryJobRecord, MemoryJobStep, EventMemory, EventMemorySummary, RuntimeComponentId, RuntimeStatus, CodeBuddyStatus, CodeBuddyCatalogModel, CodeBuddyUsage, ContentPart } from '@/types'
 
 let backendToken = ''
 export const backendHeaders = (): Record<string,string> => backendToken ? { Authorization: `Bearer ${backendToken}` } : {}
@@ -82,6 +82,9 @@ export function deleteSession(id: string): Promise<{ status: string }> {
 export function moveSession(id: string, projectId: string): Promise<{ status: string; project_id: string }> {
   return post(`/api/sessions/${id}/move`, { project_id: projectId })
 }
+export function forkSession(id: string, messageId: number): Promise<{ id: string; project_id: string; title: string; message_count: number }> {
+  return post(`/api/sessions/${id}/fork`, { message_id: messageId })
+}
 export function getContextTokens(sessionId: string): Promise<{ tokens: number; context_limit: number; estimated: boolean; cache_hit_rate: number | null }> {
   return get(`/api/sessions/${sessionId}/context-tokens`)
 }
@@ -135,6 +138,24 @@ export function loadMessages(sessionId: string, beforeId?: number): Promise<Mess
 }
 export function cancelMessage(sessionId: string): Promise<{ status: string }> {
   return post(`/api/sessions/${sessionId}/cancel`)
+}
+
+export function sendSupplement(sessionId: string, text: string, attachments: ContentPart[]): Promise<{ status: string; id: string }> {
+  return post(`/api/sessions/${sessionId}/supplement`, { text, attachments })
+}
+
+export function withdrawSupplement(sessionId: string, itemId: string): Promise<{ status: string }> {
+  return del(`/api/sessions/${sessionId}/supplement/${itemId}`)
+}
+
+/** 暂停发起新工具：已下发的那批工具、子 Agent 和流式输出继续跑完。 */
+export function pauseSession(sessionId: string): Promise<{ status: string }> {
+  return post(`/api/sessions/${sessionId}/pause`)
+}
+
+/** 恢复发起新工具；幂等，没在暂停时也返回 ok。 */
+export function resumeSession(sessionId: string): Promise<{ status: string }> {
+  return post(`/api/sessions/${sessionId}/resume`)
 }
 export async function rewindMessage(sessionId: string, messageId: number): Promise<{ status: string; text: string }> {
   const response = await fetch(`${backendUrl}/api/sessions/${sessionId}/messages/${messageId}/rewind`, {
@@ -268,7 +289,7 @@ export function installRuntime(component: RuntimeComponentId, force: boolean): P
 }
 
 export const listInteractions = (sessionId: string) => get<{requests: import('@/types').InteractionRequest[]}>(`/api/sessions/${sessionId}/interactions`)
-export const respondInteraction = (sessionId: string, id: string, status: string, values: Record<string, unknown>) => post(`/api/sessions/${sessionId}/interactions/${id}`, {status, values})
+export const respondInteraction = (sessionId: string, id: string, status: string, values: Record<string, unknown>, note = '') => post(`/api/sessions/${sessionId}/interactions/${id}`, {status, values, note})
 export const listCredentials = () => get<{credentials: import('@/types').Credential[]}>('/api/credentials')
 export const getCredential = (id: string) => get<import('@/types').Credential>(`/api/credentials/${id}`)
 export const saveCredential = (value: Omit<import('@/types').Credential, 'id'> & {credential_id?: string}) => post('/api/credentials', value)

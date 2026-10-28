@@ -4,13 +4,34 @@ from __future__ import annotations
 
 import inspect
 from jsonschema import Draft202012Validator, ValidationError
-import json
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from ..logging_utils import get_logger
 from .aliases import normalize_arguments
 from .status import CODE_OK, derive_status
+
+# 缺必填参数时给模型的纠正样例：工具名 -> {字段名: 提示}
+# 只说“参数错误”模型容易反复试错，直接在报错里带可用写法。
+REQUIRED_FIELD_HINTS: dict[str, dict[str, str]] = {
+    "plan": {
+        "action": (
+            "；可选 action=create（需 plan_name + steps）、action=update（只需 steps）、"
+            "action=finish、action=stop。"
+            '首次创建：{"action":"create","plan_name":"任务名","steps":[{"name":"第一步"}]}'
+        ),
+    },
+    "edit_file": {
+        "path": (
+            '；格式：{"path":"src/example.ts","edits":[{"old_string":"原文","new_string":"新文"}]}，'
+            "或在每一项 edits 内各自写 path。"
+        ),
+        "edits": (
+            '；格式：{"path":"src/example.ts","edits":[{"old_string":"原文","new_string":"新文"}]}，'
+            "或在每一项 edits 内各自写 path。"
+        ),
+    },
+}
 
 
 @dataclass
@@ -112,11 +133,14 @@ class ToolRegistry:
             for part in e.absolute_path:
                 location += f"[{part}]" if isinstance(part, int) else f".{part}"
             hint = ""
-            if name == "edit_file" and e.validator == "required" and ("path" in e.validator_value or "edits" in e.validator_value):
-                hint = (
-                    '；格式：{"path":"src/example.ts","edits":[{"old_string":"原文","new_string":"新文"}]}，'
-                    "或在每一项 edits 内各自写 path。"
-                )
+            if e.validator == "required":
+                missing = [field for field in e.validator_value if field not in kwargs]
+                tool_hints = REQUIRED_FIELD_HINTS.get(name, {})
+                for field in missing:
+                    if field in tool_hints:
+                        hint = tool_hints[field]
+                        location = f"参数.{field}"
+                        break
             return ToolResult.error(f"工具参数错误（{location}）: {e.message}{hint}", "INVALID_ARGUMENT")
         except Exception as e:
             self.logger.error("工具执行异常: %s type=%s", name, type(e).__name__)

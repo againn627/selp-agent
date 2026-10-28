@@ -94,6 +94,7 @@ export type SSEEventType =
   | 'cancelled'
   | 'changes_updated' | 'interaction_updated'
   | 'sub_agent_start' | 'sub_agent_end'
+  | 'supplement_received' | 'supplement_applied' | 'supplement_rejected' | 'supplement_withdrawn'
 
 export interface SSEEvent {
   event_ids?: string[]
@@ -121,6 +122,9 @@ export interface SSEEvent {
   status?: string
   final_text?: string
   turn?: number
+  pending?: number
+  id?: string
+  reason?: string
 }
 
 // ─── ChatBubble（UI 状态） ────────────────────
@@ -145,6 +149,7 @@ export interface ChatBubble {
   thinking_content?: string
   children?: ChatBubble[]
   created_at?: number
+  supplement?: boolean
 }
 
 // ─── 模型提供商 ───────────────────────────────

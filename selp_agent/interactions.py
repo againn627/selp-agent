@@ -52,7 +52,7 @@ class InteractionService:
         rows = self.store.fetchall("SELECT * FROM interactions WHERE session_id = ? ORDER BY created_at", (session_id,))
         return [{**dict(row), "fields": json.loads(row["fields_json"])} for row in rows]
 
-    def respond(self, request_id: str, session_id: str, status: str, values: dict) -> None:
+    def respond(self, request_id: str, session_id: str, status: str, values: dict, note: str = "") -> None:
         with self.lock:
             row = self.store.fetchone("SELECT * FROM interactions WHERE id = ? AND session_id = ?", (request_id, session_id))
             if not row or row["status"] != "pending":
@@ -62,7 +62,11 @@ class InteractionService:
             if status == "submitted":
                 Draft202012Validator(form_schema(json.loads(row["fields_json"]))).validate(values)
             self.store.execute("UPDATE interactions SET status = ? WHERE id = ?", (status, request_id))
-            self.responses[request_id] = {"status": status, "values": values if status == "submitted" else {}}
+            self.responses[request_id] = {
+                "status": status,
+                "values": values if status == "submitted" else {},
+                "note": note.strip() if status == "submitted" else "",
+            }
 
     def request(self, context: dict, title: str, fields: list[dict], message: str = "") -> dict:
         form_schema(fields)

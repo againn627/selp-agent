@@ -18,7 +18,7 @@ from typing import Literal
 
 from .._backend_ref import get_backend
 from ..agent.loop import AgentRunner, run_agent_in_thread
-from ..agent.plan import build_plan_context
+from ..agent.plan import build_plan_context, plan_needs_reset
 from ..change_tracking import ChangeRecorder
 
 
@@ -34,6 +34,26 @@ class Attachment(BaseModel):
 class SendMessageReq(BaseModel):
     text: str
     attachments: list[Attachment] = Field(default_factory=list, max_length=30)
+
+
+class SupplementReq(BaseModel):
+    text: str = ""
+    attachments: list[Attachment] = Field(default_factory=list, max_length=30)
+
+
+def _prepare_attachments(items: list[Attachment]) -> list[dict]:
+    """校验附件并把图片转存到聊天附件目录。"""
+    for item in items:
+        source = Path(item.path).expanduser().resolve()
+        if not source.exists():
+            raise HTTPException(400, f"附件不存在：{source.name}")
+        item.name = item.name or source.name
+        if source.suffix.lower() in IMAGE_EXTENSIONS and source.is_file():
+            try:
+                item.path, item.type = str(store_image(source)), "image"
+            except AttachmentError as exc:
+                raise HTTPException(400, str(exc)) from exc
+    return [item.model_dump() for item in items]
 
 
 class _EventBridge:
@@ -115,19 +135,9 @@ def _callbacks(bridge: _EventBridge) -> dict[str, Any]:
 @router.post("/api/sessions/{session_id}/messages")
 async def send_message(session_id: str, req: SendMessageReq) -> StreamingResponse:
     backend = get_backend()
-    for item in req.attachments:
-        source = Path(item.path).expanduser().resolve()
-        if not source.exists():
-            raise HTTPException(400, f"附件不存在：{source.name}")
-        item.name = item.name or source.name
-        if source.suffix.lower() in IMAGE_EXTENSIONS and source.is_file():
-            try:
-                item.path, item.type = str(store_image(source)), "image"
-            except AttachmentError as exc:
-                raise HTTPException(400, str(exc)) from exc
+    attachments = _prepare_attachments(req.attachments)
     text = req.text.strip()
-    attachments = [item.model_dump() for item in req.attachments]
-    if not text and not req.attachments:
+    if not text and not attachments:
         raise HTTPException(400, "消息内容不能为空")
     try:
         run = backend.create_run(session_id)
@@ -146,6 +156,15 @@ async def send_message(session_id: str, req: SendMessageReq) -> StreamingRespons
     bridge = _EventBridge(event_queue, run.run_id, run.project.project_id, session_id)
     bridge._put({"type": "user_message", "message_id": message_id, "text": text, "attachments": attachments})
 
+    # 补充消息与当前 SSE 流共用同一队列；落库在交付那一刻发生，保证 DB 顺序
+    # 等于模型实际看到的顺序。
+    run.supplements.configure(
+        emit=bridge.cb_raw,
+        record=lambda supplement_text, supplement_attachments: run.memory.record_user_message(
+            session_id, supplement_text, supplement_attachments, kind="supplement",
+        ),
+    )
+
     def start_agent() -> None:
         runner: AgentRunner | None = None
         recorder = ChangeRecorder()
@@ -155,6 +174,10 @@ async def send_message(session_id: str, req: SendMessageReq) -> StreamingRespons
         try:
             system_prompt = backend.build_system_prompt(run)
             plan = run.memory.store.plans.get_current_plan(session_id)
+            if plan_needs_reset(plan):
+                # 自动收尾会保留指针供本轮复活；新一轮开始时清掉，避免旧计划影响新任务。
+                run.memory.store.plans.set_current_plan(session_id, None)
+                plan = None
             if plan_context := build_plan_context(plan):
                 system_prompt += f"\n\n{plan_context}"
             runner = run_agent_in_thread(
@@ -167,6 +190,7 @@ async def send_message(session_id: str, req: SendMessageReq) -> StreamingRespons
                 user_input=text,
                 callbacks=_callbacks(bridge),
                 max_turns=None,
+                supplements=run.supplements,
             )
             backend.run_manager.attach(run, runner)
             if runner._thread:
@@ -194,6 +218,13 @@ async def send_message(session_id: str, req: SendMessageReq) -> StreamingRespons
             except Exception:
                 backend.logger.exception("文件变更记录失败: run_id=%s", run.run_id)
             backend.browser.release(session_id)
+            # run 结束后未交付的补充一律丢弃并通知前端；reason 让前端区分
+            # “已完成，补充未生效”和“已停止/出错，补充被丢弃”。必须先于 finish，
+            # 否则 run 已从会话索引中移除，拿不到队列。
+            backend.run_manager.reject_pending_supplements(
+                session_id,
+                status if status in ("completed", "cancelled", "error") else "cancelled",
+            )
             backend.run_manager.finish(run.run_id, status, error)
             event_queue.put(None)
 
@@ -218,10 +249,53 @@ async def send_message(session_id: str, req: SendMessageReq) -> StreamingRespons
     )
 
 
+@router.post("/api/sessions/{session_id}/supplement")
+def supplement_message(session_id: str, req: SupplementReq) -> dict[str, Any]:
+    """向正在运行的任务提交补充说明；不新建 run，不产生新轮次。"""
+    text = req.text.strip()
+    if not text and not req.attachments:
+        raise HTTPException(400, "补充内容不能为空")
+    attachments = _prepare_attachments(req.attachments)
+    manager = get_backend().run_manager
+    if not manager.is_running(session_id):
+        raise HTTPException(409, "当前没有正在运行的任务")
+    item = manager.supplement(session_id, text, attachments)
+    if item is None:
+        raise HTTPException(409, "当前没有正在运行的任务")
+    return {"status": "queued", "id": item["id"]}
+
+
+@router.delete("/api/sessions/{session_id}/supplement/{item_id}")
+def withdraw_supplement(session_id: str, item_id: str) -> dict[str, Any]:
+    """生效前撤回补充；已被模型采用则拒绝。"""
+    if not get_backend().run_manager.withdraw_supplement(session_id, item_id):
+        raise HTTPException(409, "补充已生效或已失效")
+    return {"status": "withdrawn"}
+
+
+@router.post("/api/sessions/{session_id}/pause")
+def pause_session(session_id: str) -> dict[str, Any]:
+    """暂停启动新的工具批次：正在执行的批次、子 Agent 和流式输出继续跑完。"""
+    if not get_backend().run_manager.pause_session(session_id):
+        raise HTTPException(409, "当前没有正在运行的任务")
+    return {"status": "paused"}
+
+
+@router.post("/api/sessions/{session_id}/resume")
+def resume_session(session_id: str) -> dict[str, Any]:
+    """恢复启动新工具批次；没在暂停时也返回 ok，方便前端做幂等清理。"""
+    if not get_backend().run_manager.is_running(session_id):
+        raise HTTPException(409, "当前没有正在运行的任务")
+    was_paused = get_backend().run_manager.resume_session(session_id)
+    return {"status": "resumed" if was_paused else "running"}
+
+
 @router.post("/api/sessions/{session_id}/cancel")
 def cancel_session(session_id: str) -> dict[str, Any]:
     try:
         manager = get_backend().run_manager
+        # 停止优先于补充：停止前先丢弃未交付的补充，不能让模型再回一句。
+        manager.reject_pending_supplements(session_id)
         cancelled = manager.cancel_session(session_id)
         stopping = manager.is_running(session_id)
     except Exception:

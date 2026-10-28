@@ -3,9 +3,31 @@
 from __future__ import annotations
 
 import json
+import shutil
 import time
 import uuid
 from typing import Any
+
+FORK_TITLE_SUFFIX = " · 分支"
+FORK_TITLE_MAX_CHARS = 60
+
+
+def fork_title(title: str) -> str:
+    """分支会话标题：原标题加后缀，过长时截断原标题。"""
+    base = " ".join((title or "").split()) or "新会话"
+    room = FORK_TITLE_MAX_CHARS - len(FORK_TITLE_SUFFIX)
+    if len(base) > room:
+        base = base[:room - 1].rstrip() + "…"
+    return f"{base}{FORK_TITLE_SUFFIX}"
+
+
+def rewrite_result_paths(content: str, old_dir: str, new_dir: str) -> str:
+    """把正文里写死的工具结果目录换成新会话目录（正反斜杠两种写法）。"""
+    if not content:
+        return content
+    for old, new in ((old_dir, new_dir), (old_dir.replace("\\", "/"), new_dir.replace("\\", "/"))):
+        content = content.replace(old, new)
+    return content
 
 
 class SessionStore:
@@ -267,6 +289,166 @@ class SessionStore:
             )
         self.logger.info("回退最后一轮消息: session_id=%s message_id=%s", session_id, message_id)
         return row["content"] or ""
+
+    def fork_session(self, session_id: str, message_id: int) -> dict[str, Any]:
+        """以某条消息为分支点新建会话，复制会话开头到该消息的全部内容。
+
+        分支点之后的消息、计划、变更记录和 token 统计都不复制；摘要只在边界
+        不晚于分支点时随消息一起复制，并把边界映射成新消息 ID。
+        """
+        source = self.get_session(session_id)
+        if not source:
+            raise ValueError("会话不存在")
+        rows = self.db.fetchall(
+            """
+            SELECT id, role, kind, content, code, attachments, event_ids, tool_name,
+                   tool_args_json, tool_call_id, sub_session_id, created_at
+            FROM messages
+            WHERE session_id = ? AND id <= ?
+            ORDER BY id
+            """,
+            (session_id, message_id),
+        )
+        if not rows or int(rows[-1]["id"]) != message_id:
+            raise ValueError("分支点必须是该会话中的消息")
+
+        new_session_id = str(uuid.uuid4())
+        title = fork_title(source["title"])
+        now = time.time()
+        # 与 MemoryManager 写入大结果时用的是同一个目录（默认 USER_DATA_DIR/tool_results）。
+        root = self.db.tool_results_dir
+        old_dir, new_dir = root / session_id, root / new_session_id
+        old_path, new_path = str(old_dir), str(new_dir)
+        sub_map = {
+            row["sub_session_id"]: str(uuid.uuid4())
+            for row in rows
+            if row["sub_session_id"]
+        }
+
+        created_dir = False
+        try:
+            call_ids = {row["tool_call_id"] for row in rows if row["tool_call_id"]}
+            copied_files = 0
+            if old_dir.is_dir() and call_ids:
+                new_dir.mkdir(parents=True, exist_ok=True)
+                created_dir = True
+                for call_id in call_ids:
+                    name = f"{call_id}.txt"
+                    if (old_dir / name).is_file():
+                        shutil.copy2(old_dir / name, new_dir / name)
+                        copied_files += 1
+
+            with self.db.transaction() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO sessions (id, project_id, title, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (new_session_id, source["project_id"], title, now, now),
+                )
+                for old_sub, new_sub in sub_map.items():
+                    info = conn.execute(
+                        "SELECT agent_type, title, status, input_file, created_at, updated_at FROM sub_sessions WHERE id = ?",
+                        (old_sub,),
+                    ).fetchone()
+                    if not info:
+                        continue
+                    conn.execute(
+                        """
+                        INSERT INTO sub_sessions
+                            (id, parent_session_id, agent_type, title, status, input_file, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (new_sub, new_session_id, info["agent_type"], info["title"], info["status"],
+                         info["input_file"], info["created_at"], info["updated_at"]),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO sub_messages
+                            (sub_session_id, role, kind, content, code, attachments, tool_name,
+                             tool_args_json, tool_call_id, created_at)
+                        SELECT ?, role, kind, content, code, attachments, tool_name,
+                               tool_args_json, tool_call_id, created_at
+                        FROM sub_messages WHERE sub_session_id = ? ORDER BY id
+                        """,
+                        (new_sub, old_sub),
+                    )
+
+                id_map: dict[int, int] = {}
+                for row in rows:
+                    cursor = conn.execute(
+                        """
+                        INSERT INTO messages (
+                            session_id, role, kind, content, code, attachments, event_ids,
+                            tool_name, tool_args_json, tool_call_id, sub_session_id, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            new_session_id, row["role"], row["kind"],
+                            rewrite_result_paths(row["content"] or "", old_path, new_path),
+                            row["code"], row["attachments"], row["event_ids"], row["tool_name"],
+                            row["tool_args_json"], row["tool_call_id"],
+                            sub_map.get(row["sub_session_id"]), row["created_at"],
+                        ),
+                    )
+                    id_map[int(row["id"])] = int(cursor.lastrowid)
+                last_id = id_map[message_id]
+
+                summary = conn.execute(
+                    """
+                    SELECT summary_text, open_tasks_json, source_until_message_id
+                    FROM session_summaries
+                    WHERE session_id = ?
+                    ORDER BY id DESC
+                    LIMIT 1
+                    """,
+                    (session_id,),
+                ).fetchone()
+                if summary and 0 < summary["source_until_message_id"] <= message_id:
+                    boundary = max(
+                        (new for old, new in id_map.items() if old <= summary["source_until_message_id"]),
+                        default=0,
+                    )
+                    if boundary:
+                        conn.execute(
+                            """
+                            INSERT INTO session_summaries
+                                (session_id, summary_text, open_tasks_json, source_until_message_id, created_at)
+                            VALUES (?, ?, ?, ?, ?)
+                            """,
+                            (new_session_id, summary["summary_text"], summary["open_tasks_json"], boundary, now),
+                        )
+
+                # 复制范围内的历史已经由原会话提取过，新会话从末尾继续，避免重复提取。
+                conn.execute(
+                    """
+                    INSERT INTO memory_extraction_state (session_id, last_extracted_message_id)
+                    VALUES (?, ?)
+                    ON CONFLICT(session_id) DO UPDATE SET
+                        last_extracted_message_id = excluded.last_extracted_message_id
+                    """,
+                    (new_session_id, last_id),
+                )
+        except Exception:
+            if created_dir:
+                shutil.rmtree(new_dir, ignore_errors=True)
+            raise
+
+        self.logger.info(
+            "分支会话: source=%s new=%s branch_message=%s messages=%s sub_sessions=%s files=%s",
+            session_id,
+            new_session_id,
+            message_id,
+            len(rows),
+            len(sub_map),
+            copied_files,
+        )
+        return {
+            "id": new_session_id,
+            "project_id": source["project_id"],
+            "title": title,
+            "message_count": len(rows),
+        }
 
     def update_default_title(self, session_id: str, title: str) -> bool:
         cursor = self.db.execute(

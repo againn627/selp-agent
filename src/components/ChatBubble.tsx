@@ -15,6 +15,7 @@ import {
   FolderOpen,
   Image as ImageIcon,
   FolderSearch,
+  GitBranch,
   Globe,
   PackagePlus,
   Pencil,
@@ -197,6 +198,22 @@ export function MarkdownContent({ content, className = '', basePath }: { content
 
 const PLAN_TOOL_NAMES = ['plan']
 
+type PlanStep = { id?: string; name?: string; status?: string }
+
+// 后端 plan 工具的结果文本是权威的全量步骤（update 只回传增量参数），
+// 格式见 selp_agent/plan_format.py 的 STEP_LINE_TEMPLATE。
+const PLAN_STEP_ICONS: Record<string, string> = { '✓': 'completed', '▶': 'in_progress', '○': 'pending', '–': 'skipped' }
+
+function parsePlanSteps(result: string): PlanStep[] {
+  const steps: PlanStep[] = []
+  for (const line of result.split('\n')) {
+    const matched = line.match(/^\s*([✓▶○–])\s*\[([^\]]*)\]\s*(.*)$/)
+    if (!matched) continue
+    steps.push({ id: matched[2], name: matched[3].trim(), status: PLAN_STEP_ICONS[matched[1]] })
+  }
+  return steps
+}
+
 interface ToolDisplayConfig {
   label: string
   icon: LucideIcon
@@ -353,6 +370,8 @@ interface Props {
   showMeta?: boolean
   canEdit?: boolean
   onEdit?: () => void
+  canFork?: boolean
+  onFork?: () => void
 }
 
 const COLLAPSED_USER_MESSAGE_HEIGHT = 200
@@ -394,7 +413,8 @@ function UserBubble({ bubble, showMeta, canEdit, onEdit }: Props) {
   }, [bubble.content, bubble.attachments])
 
   return (
-    <div className="bubble bubble--user">
+    <div className={`bubble bubble--user${bubble.supplement ? ' bubble--supplement' : ''}`}>
+      {bubble.supplement && <span className="bubble__supplement-tag">补充</span>}
       <div className="bubble__surface">
         <div
           ref={textRef}
@@ -449,12 +469,14 @@ function formatMessageTime(timestamp?: number): string {
   return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
 }
 
-function MessageMeta({ content, timestamp, canEdit, onEdit, eventIds }: {
+function MessageMeta({ content, timestamp, canEdit, onEdit, eventIds, canFork, onFork }: {
   content: string
   timestamp?: number
   canEdit?: boolean
   onEdit?: () => void
   eventIds?: string[]
+  canFork?: boolean
+  onFork?: () => void
 }) {
   const [copied, setCopied] = useState(false)
 
@@ -475,6 +497,12 @@ function MessageMeta({ content, timestamp, canEdit, onEdit, eventIds }: {
         <span className="message-meta__copy-icon" aria-hidden="true" />
         <span>{copied ? '已复制' : '复制'}</span>
       </button>
+      {canFork && (
+        <button className="message-meta__fork" onClick={onFork} title="在新会话中分支" aria-label="在新会话中分支">
+          <GitBranch size={12} />
+          <span>分支</span>
+        </button>
+      )}
       {canEdit && (
         <button className="message-meta__edit" onClick={onEdit} title="编辑并重新发送" aria-label="编辑并重新发送">
           <Pencil size={12} />
@@ -485,7 +513,7 @@ function MessageMeta({ content, timestamp, canEdit, onEdit, eventIds }: {
   )
 }
 
-export default function ChatBubble({ bubble, showMeta = true, canEdit, onEdit }: Props) {
+export default function ChatBubble({ bubble, showMeta = true, canEdit, onEdit, canFork, onFork }: Props) {
   if (bubble.role === 'user') return <UserBubble bubble={bubble} showMeta={showMeta} canEdit={canEdit} onEdit={onEdit} />
 
   if (bubble.role === 'assistant') {
@@ -493,7 +521,7 @@ export default function ChatBubble({ bubble, showMeta = true, canEdit, onEdit }:
     return (
       <div className="bubble bubble--assistant">
         <MarkdownContent content={content} className="bubble__text" />
-        {showMeta && !bubble.loading && <MessageMeta content={bubble.content} timestamp={bubble.created_at} eventIds={bubble.event_ids} />}
+        {showMeta && !bubble.loading && <MessageMeta content={bubble.content} timestamp={bubble.created_at} eventIds={bubble.event_ids} canFork={canFork} onFork={onFork} />}
       </div>
     )
   }
@@ -527,31 +555,36 @@ function ThinkingCard({ content, loading }: { content: string; loading?: boolean
 function PlanCard({ bubble }: { bubble: ChatBubbleType }) {
   let action = ''
   let planName = ''
-  let steps: Array<{ id?: string; name?: string; status?: string }> = []
+  let argSteps: PlanStep[] = []
 
   try {
     const args = JSON.parse(bubble.tool_args || '{}')
     action = args.action || ''
     planName = args.plan_name || ''
-    if (args.steps) steps = args.steps
+    if (Array.isArray(args.steps)) argSteps = args.steps
   } catch { /* ignore malformed tool arguments */ }
 
   const result = bubble.tool_result || ''
+  // update 的参数是增量，必须用结果里的全量步骤，否则只显示被修改的那几条。
+  const steps = parsePlanSteps(result)
+  const shownSteps = steps.length ? steps : argSteps
   if (!planName) {
     const nameMatch = result.match(/计划(?:已创建|已更新|已完成|已停止):\s*([^\n]+)/)
     if (nameMatch) planName = nameMatch[1].trim()
   }
 
   const [expanded, setExpanded] = useState(false)
-  const completedCount = steps.filter((step) => step.status === 'completed').length
   const isError = deriveStatus(bubble.code) === 'error'
+  // 跳过的步骤划掉展示，但不计入完成数和进度，避免“2/4 已完成”这种矛盾观感。
+  const countedSteps = shownSteps.filter((step) => step.status !== 'skipped')
+  const completedCount = countedSteps.filter((step) => step.status === 'completed').length
   const state = isError
     ? 'error'
     : deriveStatus(bubble.code) === 'cancelled'
       ? 'stopped'
-      : action === 'finish'
+      : action === 'finish' || /计划已(?:自动结束|完成)/.test(result)
         ? 'completed'
-        : action === 'stop'
+        : action === 'stop' || /计划已停止/.test(result)
           ? 'stopped'
           : 'active'
   const stateLabels = {
@@ -566,8 +599,8 @@ function PlanCard({ bubble }: { bubble: ChatBubbleType }) {
     finish: '执行计划',
     stop: '执行计划',
   }
-  const progress = steps.length > 0 ? Math.round((completedCount / steps.length) * 100) : 0
-  const canExpand = steps.length > 0 || isError
+  const progress = countedSteps.length > 0 ? Math.round((completedCount / countedSteps.length) * 100) : 0
+  const canExpand = shownSteps.length > 0 || isError
 
   return (
     <section className={`plan-card plan-card--${state}`}>
@@ -582,13 +615,13 @@ function PlanCard({ bubble }: { bubble: ChatBubbleType }) {
           <span className="plan-card__title">{planName || fallbackTitles[action] || '执行计划'}</span>
         </span>
         <span className={`plan-card__state plan-card__state--${state}`}>{stateLabels[state]}</span>
-        {steps.length > 0 && (
-          <span className="plan-card__count">{completedCount}/{steps.length}</span>
+        {countedSteps.length > 0 && (
+          <span className="plan-card__count">{completedCount}/{countedSteps.length}</span>
         )}
         {canExpand && <DisclosureIcon expanded={expanded} />}
       </button>
 
-      {steps.length > 0 && (
+      {countedSteps.length > 0 && (
         <div className="plan-card__progress" aria-hidden="true">
           <span style={{ width: `${progress}%` }} />
         </div>
@@ -596,7 +629,7 @@ function PlanCard({ bubble }: { bubble: ChatBubbleType }) {
 
       {expanded && canExpand && (
         <div className="plan-card__body">
-          {steps.length > 0 && <StepList steps={steps} />}
+          {shownSteps.length > 0 && <StepList steps={shownSteps} />}
           {isError && <div className="plan-card__error">{result}</div>}
         </div>
       )}
@@ -604,7 +637,7 @@ function PlanCard({ bubble }: { bubble: ChatBubbleType }) {
   )
 }
 
-function StepList({ steps }: { steps: Array<{ id?: string; name?: string; status?: string }> }) {
+function StepList({ steps }: { steps: PlanStep[] }) {
   return (
     <ul className="plan-steps">
       {steps.map((step, index) => (
@@ -612,6 +645,7 @@ function StepList({ steps }: { steps: Array<{ id?: string; name?: string; status
           <span className="plan-step__icon" aria-hidden="true" />
           <span className="plan-step__name">{step.name}</span>
           {step.status === 'in_progress' && <span className="plan-step__label">进行中</span>}
+          {step.status === 'skipped' && <span className="plan-step__label plan-step__label--skipped">已跳过</span>}
         </li>
       ))}
     </ul>

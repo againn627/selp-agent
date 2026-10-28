@@ -21,6 +21,11 @@ from .tool_names import MEMORY_TOOLS
 _tiktoken_enc = tiktoken.get_encoding("cl100k_base")
 
 
+def _is_turn_start(message: dict[str, Any]) -> bool:
+    """轮次起点只能是原始用户输入；补充消息虽然也是 role='user'，但属于轮内内容。"""
+    return message.get("role") == "user" and message.get("kind", "user") == "user"
+
+
 # 工具结果持久化阈值：超过此字符数则写入磁盘
 MAX_TOOL_RESULT_CHARS = 50_000
 
@@ -99,11 +104,17 @@ class MemoryManager:
     def create_session(self, title: str = "默认会话") -> str:
         return self.store.sessions.create_session(project_id=self.project_id, title=title)
 
-    def record_user_message(self, session_id: str, content: str, attachments: list[dict[str, Any]] | None = None) -> int:
+    def record_user_message(
+        self,
+        session_id: str,
+        content: str,
+        attachments: list[dict[str, Any]] | None = None,
+        kind: str = "user",
+    ) -> int:
         return self.store.sessions.add_message(
             session_id=session_id,
             role="user",
-            kind="user",
+            kind=kind,
             content=content,
             attachments=attachments,
         )
@@ -246,9 +257,11 @@ class MemoryManager:
 
         # 将近似 token 切分点对齐到下一轮 user 消息。这样摘要以完整的
         # 助手轮次结束，压缩后保留的上下文始终从 user 消息开始。
-        while split_idx < len(all_messages) and all_messages[split_idx].get("role") != "user":
+        # 补充消息（kind='supplement'）也是 role='user'，但属于轮内内容，
+        # 不能当成轮次起点，否则会把原始输入和补充切开。
+        while split_idx < len(all_messages) and not _is_turn_start(all_messages[split_idx]):
             split_idx += 1
-        while split_idx > 0 and all_messages[split_idx - 1].get("role") == "user":
+        while split_idx > 0 and _is_turn_start(all_messages[split_idx - 1]):
             split_idx -= 1
 
         if split_idx <= 0 or split_idx >= len(all_messages):
@@ -592,7 +605,7 @@ class MemoryManager:
                 # 记忆是独立存储、每次请求单独注入，不属于会话内容；这层判断在
                 # 将来恢复“工具摘要”时仍要保证记忆工具整类跳过。
                 continue
-            if kind not in {"user", "assistant"}:
+            if kind not in {"user", "supplement", "assistant"}:
                 # 其余工具参数、工具输出和 thinking 都是过程痕迹，原文仍可检索。
                 continue
             content = (m.get("content") or "").strip()
@@ -602,7 +615,7 @@ class MemoryManager:
             ]
             if not content and not parts:
                 continue
-            prefix = "用户" if m.get("role") == "user" else "助手"
+            prefix = "用户（补充）" if kind == "supplement" else ("用户" if m.get("role") == "user" else "助手")
             lines.append(f"{prefix}: {content}" if content else f"{prefix}:（仅附件）")
             for part in parts:
                 lines.append(f"附件引用（{part.get('type', 'file')}）：{part['path']}")

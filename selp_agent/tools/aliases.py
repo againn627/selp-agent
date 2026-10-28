@@ -80,6 +80,8 @@ def normalize_arguments(
             canonical = RG_TYPE_ALIASES.get(file_type.strip().lower())
             if canonical:
                 args["file_type"] = canonical
+    elif tool == "plan":
+        _normalize_plan(args)
     return args, "", notes
 
 
@@ -145,6 +147,25 @@ def _normalize_edit_file(args: dict[str, Any]) -> tuple[dict[str, Any], str]:
                 "也可以每项各自写 path。"
             )
     return args, ""
+
+
+def _normalize_plan(args: dict[str, Any]) -> None:
+    """action / status 的大小写和空白容易写飘，先归一化再过 schema。"""
+    action = args.get("action")
+    if isinstance(action, str):
+        args["action"] = action.strip().lower()
+    steps = args.get("steps")
+    if not isinstance(steps, list):
+        return
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        if isinstance(step.get("status"), str):
+            step["status"] = step["status"].strip().lower()
+        if isinstance(step.get("id"), str):
+            step["id"] = step["id"].strip()
+        if isinstance(step.get("name"), str):
+            step["name"] = step["name"].strip()
 
 
 def _clamp_context_lines(args: dict[str, Any], notes: list[str]) -> None:

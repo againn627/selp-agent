@@ -359,7 +359,31 @@
   padding-right: 2px;
 }
 
+/* 补充消息：仍是右侧用户气泡，用虚线左缘和“补充”标签区分，不当作新轮次。 */
+.bubble--supplement {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+.bubble--supplement .bubble__surface {
+  border-color: #d6e4fa;
+  border-left: 2px dashed #9dc0f0;
+  background: #f6f9ff;
+}
+.bubble__supplement-tag {
+  align-self: flex-end;
+  margin-bottom: 3px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: #e6efff;
+  color: var(--blue);
+  font-size: var(--font-xs);
+  line-height: 17px;
+}
+
 .message-meta__copy,
+.message-meta__fork,
 .message-meta__edit {
   display: inline-flex;
   align-items: center;
@@ -372,6 +396,7 @@
 }
 
 .message-meta__copy:hover,
+.message-meta__fork:hover,
 .message-meta__edit:hover {
   color: var(--text-sub);
   background: var(--bg-hover);
@@ -824,6 +849,22 @@ code.process-item__preview { font-family: var(--font-mono); }
 .plan-step--completed .plan-step__name {
   color: var(--text-dim);
   text-decoration: line-through;
+}
+
+.plan-step--skipped .plan-step__icon {
+  border-style: dashed;
+  border-color: var(--border);
+  opacity: 0.7;
+}
+
+.plan-step--skipped .plan-step__name {
+  color: var(--text-dim);
+  text-decoration: line-through;
+  opacity: 0.75;
+}
+
+.plan-step__label--skipped {
+  color: var(--text-dim);
 }
 
 .plan-step__label {

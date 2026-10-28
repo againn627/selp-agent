@@ -7,6 +7,7 @@ import os
 from datetime import date
 from ..logging_utils import get_logger
 from ..llm.vision import render_content
+from .supplement import format_supplement_text
 
 logger = get_logger("selp_agent.agent.context")
 
@@ -23,6 +24,9 @@ SYSTEM_PROMPT_TEMPLATE = """\
 - 简单任务直接完成；多步骤且存在依赖关系的复杂任务，使用 plan 创建计划，执行过程中更新步骤状态，全部完成后结束计划。
 - 缺少影响任务结果的关键信息时，使用 request_user_input 提问。调用前先完成不依赖该答案的工作，调用后等待用户回答。
 - request_user_input 返回 status=submitted 表示用户已提交答案；返回 cancelled 时，不执行依赖该答案或确认的操作。
+- 收到以【用户补充，调整当前任务】开头的消息，说明用户在你执行过程中修改了要求：
+  按补充内容调整当前计划与做法继续推进，不要当成新对话重新开始，也不要重复已完成的工作；
+  补充与先前要求冲突时，以补充为准。
 - 工具失败时，根据错误定位原因，调整参数、路径或执行方式，不重复无效调用。
 - 无法继续时，说明已完成的部分、具体原因和需要用户提供的信息。
 
@@ -195,10 +199,14 @@ def build_context(
         item = recent_messages[i]
         kind = item.get("kind", item.get("role", "user"))
 
-        if kind == "user":
+        if kind in {"user", "supplement"}:
+            content = item.get("content", "")
+            if kind == "supplement":
+                # 补充是当前任务的约束变更，用固定标记与原始用户输入区分。
+                content = format_supplement_text(content)
             messages.append({
                 "role": "user",
-                "content": render_content(item["content"], item.get("attachments")),
+                "content": render_content(content, item.get("attachments")),
             })
 
         elif kind == "assistant":

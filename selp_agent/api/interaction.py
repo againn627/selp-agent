@@ -14,6 +14,7 @@ router = APIRouter()
 class FormResponse(BaseModel):
     status: str
     values: dict = Field(default_factory=dict)
+    note: str = ""
 
 
 @router.get("/api/sessions/{session_id}/interactions")
@@ -24,7 +25,7 @@ def interactions(session_id: str):
 @router.post("/api/sessions/{session_id}/interactions/{request_id}")
 def respond(session_id: str, request_id: str, body: FormResponse):
     try:
-        get_backend().interactions.respond(request_id, session_id, body.status, body.values)
+        get_backend().interactions.respond(request_id, session_id, body.status, body.values, body.note)
         return {"status": "ok"}
     except (ValueError, ValidationError) as exc:
         raise HTTPException(409, str(exc)) from exc

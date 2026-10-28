@@ -14,6 +14,19 @@ interface SubAgentLive {
   toolIds: Map<string, number>
 }
 
+/** 补充被丢弃的原因：任务已完成 / 被停止 / 出错 / 网络失败。 */
+export type SupplementDropReason = 'completed' | 'cancelled' | 'error' | 'network'
+
+/** 已提交但尚未被模型采用的补充；run 结束时未采用的会退回输入框。 */
+export interface PendingSupplement {
+  id: number
+  /** 服务端队列 id，用于生效前撤回。 */
+  remoteId?: string
+  text: string
+  attachments?: ContentPart[]
+  confirmed: boolean
+}
+
 interface SessionChat {
   bubbles: ChatBubble[]
   changesVersion: number
@@ -32,6 +45,10 @@ interface SessionChat {
   assistantId: number | null
   toolIds: Map<string, number>
   subAgents: Map<string, SubAgentLive>
+  pendingSupplements: PendingSupplement[]
+  rejectedSupplement: { id: number; text: string; attachments?: ContentPart[]; reason: SupplementDropReason } | null
+  /** 已暂停发起新工具：正在跑的那批工具会执行完，下一轮等用户。 */
+  paused: boolean
 }
 
 let bubbleId = 0
@@ -45,7 +62,7 @@ function emptyChat(): SessionChat {
     bubbles: [], changesVersion: 0, turnSummaries: [], contextTokens: null, contextLimit: 150000, contextEstimated: true, cacheHitRate: null, loading: false, loadingOlderMessages: false,
     olderMessagesError: null, hasMoreMessages: false, oldestMessageId: null, statusText: '就绪',
     thinkingId: null, assistantId: null, toolIds: new Map(),
-    subAgents: new Map(),
+    subAgents: new Map(), pendingSupplements: [], rejectedSupplement: null, paused: false,
   }
 }
 
@@ -89,6 +106,19 @@ function messagesToBubbles(messages: Message[]): ChatBubble[] {
   const bubbles: ChatBubble[] = []
   for (const message of messages) {
     const kind = message.kind || message.role
+    if (kind === 'supplement') {
+      // 补充消息仍显示在右侧，但不作为新一轮的起点。
+      bubbles.push({
+        id: nextId(),
+        role: 'user',
+        supplement: true,
+        content: message.content,
+        attachments: message.attachments,
+        message_id: message.id,
+        created_at: message.created_at,
+      })
+      continue
+    }
     if (kind === 'user' || kind === 'thinking' || kind === 'assistant') {
       bubbles.push({
         id: nextId(),
@@ -155,12 +185,21 @@ interface ChatState {
   oldestMessageId: number | null
   messageSessionId: string
   statusText: string
+  pendingSupplements: PendingSupplement[]
+  rejectedSupplement: { id: number; text: string; attachments?: ContentPart[]; reason: SupplementDropReason } | null
+  /** 已暂停发起新工具：正在跑的整批工具会执行完，下一轮等用户。 */
+  paused: boolean
   editingMessage: { sessionId: string; messageId: number; content: string; attachments?: ContentPart[] } | null
   loadMessages: (sessionId: string) => Promise<void>
   refreshContextTokens: (sessionId: string) => Promise<void>
   loadOlderMessages: (sessionId: string) => Promise<boolean>
   loadUntilMessage: (sessionId: string, messageId: number) => Promise<void>
   sendMessage: (sessionId: string, text: string, attachments?: ContentPart[]) => Promise<void>
+  sendSupplement: (sessionId: string, text: string, attachments?: ContentPart[]) => Promise<boolean>
+  pauseSupplements: (sessionId: string) => Promise<boolean>
+  resumeSupplements: (sessionId: string) => Promise<void>
+  withdrawSupplement: (sessionId: string, pendingId: number) => Promise<void>
+  consumeRejectedSupplement: (sessionId: string, id: number) => void
   stopMessage: (sessionId: string) => Promise<void>
   startEditing: (sessionId: string, messageId: number, content: string) => void
   cancelEditing: () => void
@@ -186,6 +225,9 @@ function view(chat: SessionChat, sessionId: string) {
     oldestMessageId: chat.oldestMessageId,
     messageSessionId: sessionId,
     statusText: chat.statusText,
+    pendingSupplements: [...chat.pendingSupplements],
+    rejectedSupplement: chat.rejectedSupplement,
+    paused: chat.paused,
   }
 }
 
@@ -300,6 +342,8 @@ export const useChatStore = create<ChatState>((set, get) => {
       chat.assistantId = null
       chat.toolIds.clear()
       chat.subAgents.clear()
+      chat.pendingSupplements = []
+      chat.paused = false
       useSessionStore.getState().setSessionRunning(sessionId, true)
       sync(sessionId)
 
@@ -368,12 +412,25 @@ export const useChatStore = create<ChatState>((set, get) => {
 
     stopMessage: async (sessionId) => {
       let cancelStatus = 'stopping'
+      // 停止优先于补充：SSE 会被本地中断，收不到后端的 supplement_rejected，
+      // 所以未应用的补充在这里直接退回输入框，不丢用户输入。
+      const chat = chatFor(sessionId)
+      const dropped = chat.pendingSupplements
+      chat.pendingSupplements = []
+      if (dropped.length) {
+        chat.rejectedSupplement = {
+          id: nextId(),
+          text: dropped.map((item) => item.text).join('\n'),
+          attachments: dropped.flatMap((item) => item.attachments || []),
+          reason: 'cancelled',
+        }
+      }
       try { cancelStatus = (await api.cancelMessage(sessionId)).status } catch { /* best effort */ }
       controllers.get(sessionId)?.abort()
       controllers.delete(sessionId)
-      const chat = chatFor(sessionId)
       const finishStop = () => {
         chat.loading = false
+        chat.paused = false
         chat.statusText = '已停止'
         chat.changesVersion += 1
         chat.bubbles = chat.bubbles.map(stopBubble)
@@ -396,6 +453,84 @@ export const useChatStore = create<ChatState>((set, get) => {
             return
           }
         } catch { /* keep waiting for backend cleanup */ }
+      }
+    },
+
+    sendSupplement: async (sessionId, text, attachments = []) => {
+      const chat = chatFor(sessionId)
+      if (!chat.loading) return false
+      const id = nextId()
+      // 先本地占位，收到 supplement_received / rejected 再收口，
+      // 网络失败时就地退回，不会出现“点了没反应”。
+      const pending: PendingSupplement = { id, text, attachments, confirmed: false }
+      chat.pendingSupplements = [...chat.pendingSupplements, pending]
+      // 提交补充就等于“看完了、给方向了”：服务端会自行放开暂停，本地同步清掉。
+      chat.paused = false
+      sync(sessionId)
+      try {
+        const result = await api.sendSupplement(sessionId, text, attachments)
+        chat.pendingSupplements = chat.pendingSupplements.map((item) => (
+          item.id === id ? { ...item, remoteId: result.id, confirmed: true } : item
+        ))
+        sync(sessionId)
+        return true
+      } catch (error) {
+        chat.pendingSupplements = chat.pendingSupplements.filter((item) => item.id !== id)
+        chat.rejectedSupplement = { id, text, attachments, reason: 'network' }
+        sync(sessionId)
+        useUIStore.getState().showNotice(
+          error instanceof Error ? error.message : '补充发送失败',
+          'error',
+        )
+        return false
+      }
+    },
+
+    pauseSupplements: async (sessionId) => {
+      const chat = chatFor(sessionId)
+      if (!chat.loading) return false
+      // 先本地置位：暂停只是服务端一个标志，失败就回退，不阻断用户输入。
+      chat.paused = true
+      sync(sessionId)
+      try {
+        await api.pauseSession(sessionId)
+        return true
+      } catch {
+        chat.paused = false
+        sync(sessionId)
+        return false
+      }
+    },
+
+    resumeSupplements: async (sessionId) => {
+      const chat = chatFor(sessionId)
+      const wasPaused = chat.paused
+      chat.paused = false
+      sync(sessionId)
+      if (!wasPaused) return
+      // 提交补充或任务结束时服务端已经自己放开，这里 409 是无害的幂等情况。
+      try { await api.resumeSession(sessionId) } catch { /* 任务已结束 */ }
+    },
+
+    withdrawSupplement: async (sessionId, pendingId) => {
+      const chat = chatFor(sessionId)
+      const item = chat.pendingSupplements.find((entry) => entry.id === pendingId)
+      if (!item) return
+      chat.pendingSupplements = chat.pendingSupplements.filter((entry) => entry.id !== pendingId)
+      sync(sessionId)
+      if (!item.remoteId) return
+      // 撤回失败（已生效/已失效）不回填：聊天流里已会产生对应气泡或提示，
+      // 这里再弹出草稿会和真实结果对不上。
+      try {
+        await api.withdrawSupplement(sessionId, item.remoteId)
+      } catch { /* 已生效或任务已结束，由 SSE 结果写照 */ }
+    },
+
+    consumeRejectedSupplement: (sessionId, id) => {
+      const chat = chatFor(sessionId)
+      if (chat.rejectedSupplement?.id === id) {
+        chat.rejectedSupplement = null
+        sync(sessionId)
       }
     },
 
@@ -533,10 +668,64 @@ export const useChatStore = create<ChatState>((set, get) => {
         }
         case 'compact_start': chat.statusText = '上下文压缩中'; break
         case 'compact_end': chat.statusText = '思考中...'; break
+        case 'supplement_received': {
+          // 入队确认：服务端队列 id 用于生效前撤回。
+          // 优先按 id 对齐（HTTP 响应可能已先回填），否则认最早的未确认项。
+          const matched = event.id ? chat.pendingSupplements.findIndex((item) => item.remoteId === event.id) : -1
+          const index = matched >= 0 ? matched : chat.pendingSupplements.findIndex((item) => !item.confirmed)
+          if (index >= 0) {
+            chat.pendingSupplements = chat.pendingSupplements.map((item, i) => (
+              i === index ? { ...item, confirmed: true, remoteId: event.id ?? item.remoteId } : item
+            ))
+          }
+          break
+        }
+        case 'supplement_withdrawn': {
+          chat.pendingSupplements = chat.pendingSupplements.filter((item) => item.remoteId !== event.id)
+          break
+        }
+        case 'supplement_applied': {
+          // 生效：按队列 id（老数据退回按文字）去掉待生效项，并在当前轮尾部补上气泡。
+          const index = chat.pendingSupplements.findIndex((item) => (
+            event.id ? item.remoteId === event.id : item.text === (event.text || '')
+          ))
+          if (index >= 0) {
+            chat.pendingSupplements = [
+              ...chat.pendingSupplements.slice(0, index),
+              ...chat.pendingSupplements.slice(index + 1),
+            ]
+          }
+          chat.bubbles.push({
+            id: nextId(), role: 'user', supplement: true,
+            content: event.text || '', attachments: event.attachments,
+            message_id: event.message_id, created_at: Date.now() / 1000,
+          })
+          break
+        }
+        case 'supplement_rejected': {
+          const index = chat.pendingSupplements.findIndex((item) => (
+            event.id ? item.remoteId === event.id : item.text === (event.text || '')
+          ))
+          const rejected = index < 0 ? chat.pendingSupplements[0] : chat.pendingSupplements[index]
+          chat.pendingSupplements = index < 0
+            ? chat.pendingSupplements.slice(1)
+            : [...chat.pendingSupplements.slice(0, index), ...chat.pendingSupplements.slice(index + 1)]
+          // 没生效：把文字退回补充面板，不凭空丢掉用户的输入。
+          chat.rejectedSupplement = {
+            id: rejected?.id ?? nextId(),
+            text: event.text || rejected?.text || '',
+            attachments: event.attachments ?? rejected?.attachments,
+            reason: (event.reason as SupplementDropReason) || 'cancelled',
+          }
+          break
+        }
         case 'finished': {
           const wasRunning = chat.loading
           chat.loading = false
+          chat.paused = false
           chat.statusText = '就绪'
+          // 未生效的补充不在这里清：后端会在 finished 之后逐条发 supplement_rejected，
+          // 由那个分支把文字退回补充面板；提前清空会让退回拿不到原文。
           if (chat.bubbles.length && chat.bubbles[chat.bubbles.length - 1].role !== 'user') {
             const last = chat.bubbles.length - 1
             chat.bubbles[last] = { ...chat.bubbles[last], created_at: Date.now() / 1000 }
@@ -557,7 +746,18 @@ export const useChatStore = create<ChatState>((set, get) => {
         }
         case 'cancelled':
           chat.loading = false
+          chat.paused = false
           chat.statusText = '已停止'
+          // 停止时未生效的补充退回面板（本地停止路径已在 stopMessage 里处理）。
+          if (chat.pendingSupplements.length) {
+            chat.rejectedSupplement = {
+              id: nextId(),
+              text: chat.pendingSupplements.map((item) => item.text).join('\n'),
+              attachments: chat.pendingSupplements.flatMap((item) => item.attachments || []),
+              reason: 'cancelled',
+            }
+          }
+          chat.pendingSupplements = []
           chat.bubbles = chat.bubbles.map(stopBubble)
           chat.subAgents.clear()
           useSessionStore.getState().setSessionRunning(sessionId, false, 'stopped')
@@ -565,7 +765,18 @@ export const useChatStore = create<ChatState>((set, get) => {
           break
         case 'error':
           chat.loading = false
+          chat.paused = false
           chat.statusText = '错误'
+          // 出错时未生效的补充退回面板，不丢用户输入。
+          if (chat.pendingSupplements.length) {
+            chat.rejectedSupplement = {
+              id: nextId(),
+              text: chat.pendingSupplements.map((item) => item.text).join('\n'),
+              attachments: chat.pendingSupplements.flatMap((item) => item.attachments || []),
+              reason: 'error',
+            }
+          }
+          chat.pendingSupplements = []
           chat.bubbles = chat.bubbles.map(stopBubble)
           chat.subAgents.clear()
           if (event.error) chat.bubbles.push({ id: nextId(), role: 'assistant', content: `错误：${event.error}` })

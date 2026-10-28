@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, Atom, ChevronDown, FileText, LoaderCircle, MessagesSquare, Terminal, Wrench } from 'lucide-react'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
@@ -38,7 +38,8 @@ function groupIntoTurns(bubbles: ChatBubbleType[]): ChatTurn[] {
   let current: ChatTurn | null = null
 
   for (const bubble of bubbles) {
-    if (bubble.role === 'user') {
+    // 补充消息不算新一轮的开始，仍归属当前轮次。
+    if (bubble.role === 'user' && !bubble.supplement) {
       current = { id: bubble.id, user: bubble, items: [] }
       turns.push(current)
       continue
@@ -53,6 +54,31 @@ function groupIntoTurns(bubbles: ChatBubbleType[]): ChatTurn[] {
   }
 
   return turns
+}
+
+interface TurnSegment {
+  id: number
+  items?: ChatBubbleType[]
+  supplement?: ChatBubbleType
+}
+
+/** 把一轮拆成过程段与补充气泡：补充始终独立可见，不被收进可折叠的执行过程里。 */
+function segmentTurn(items: ChatBubbleType[]): TurnSegment[] {
+  const segments: TurnSegment[] = []
+  let pending: ChatBubbleType[] = []
+  for (const item of items) {
+    if (item.supplement) {
+      if (pending.length) {
+        segments.push({ id: pending[0].id, items: pending })
+        pending = []
+      }
+      segments.push({ id: item.id, supplement: item })
+      continue
+    }
+    pending.push(item)
+  }
+  if (pending.length) segments.push({ id: pending[0].id, items: pending })
+  return segments
 }
 
 const TOOL_SUMMARIES: Record<string, string> = {
@@ -119,12 +145,18 @@ function ProcessStepGroup({ items }: { items: ChatBubbleType[] }) {
   const current = [...items].reverse().find((item) => item.loading)
   const failures = countToolFailures(items)
   const completed = summarizeProcessSteps(items)
+  // 同一轮模型请求下发的多个工具是一批：整批先建气泡再顺序执行，
+  // 这里把“还剩几个没跑完”当成整批的状态，不让用户以为在陆续冒新工具。
+  const inFlight = items.filter((item) => item.loading && item.role === 'tool')
+  const batch = inFlight.length > 1
+    ? `正在执行 ${inFlight.length} 个操作` : null
+  const batchDetail = inFlight.map((item) => TOOL_SUMMARIES[extensionOperation(item).name] || extensionOperation(item).name)
   const activeItem = current?.role === 'sub_agent'
     ? [...(current.children || [])].reverse().find((item) => item.loading && (item.role === 'tool' || item.role === 'thinking')) || current
     : current
-  const summary = activeItem
+  const summary = batch || (activeItem
     ? activeItem.role === 'thinking' ? '正在分析' : '探索项目'
-    : completed.summary
+    : completed.summary)
   const tool = [...items].reverse().find((item) => item.role === 'tool')?.tool_name
   const Icon = activeItem?.role === 'thinking' ? Atom : activeItem?.role === 'sub_agent' ? Wrench
     : tool === 'run_shell' || tool === 'manage_background_process'
@@ -133,9 +165,9 @@ function ProcessStepGroup({ items }: { items: ChatBubbleType[] }) {
   return (
     <div className="process-step-group">
       <button className="process-step-group__summary" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
-        {activeItem?.role === 'tool'
+        {activeItem?.role === 'tool' && !batch
           ? <ToolActionLabel bubble={activeItem} />
-          : <><Icon size={15} strokeWidth={1.8} aria-hidden="true" /><span title={activeItem ? summary : completed.detail}>{summary}</span></>}
+          : <><Icon size={15} strokeWidth={1.8} aria-hidden="true" /><span title={batch ? batchDetail.join('、') : activeItem ? summary : completed.detail}>{summary}</span></>}
         {failures > 0 && <span className="process-item__tool-status process-item__tool-failure">{failures} 个工具失败</span>}
         <ChevronDown className={`process-group__chevron ${expanded ? 'process-group__chevron--open' : ''}`} size={14} aria-hidden="true" />
       </button>
@@ -146,9 +178,12 @@ function ProcessStepGroup({ items }: { items: ChatBubbleType[] }) {
   )
 }
 
-function ProcessGroup({ items, active, startedAt, completedAt }: {
+function ProcessGroup({ items, active, paused, stopped, failed, startedAt, completedAt }: {
   items: ChatBubbleType[]
   active: boolean
+  paused: boolean
+  stopped: boolean
+  failed: boolean
   startedAt?: number
   completedAt?: number
 }) {
@@ -168,11 +203,17 @@ function ProcessGroup({ items, active, startedAt, completedAt }: {
     item.role === 'tool' && item.tool_name === 'call_agent' &&
     item.tool_call_id && agentCallIds.has(item.tool_call_id)
   ))
+  // 补充气泡不参与步骤统计和折叠，在轮次尾部单独显示。
   const steps = visibleItems.filter((item) => item.role !== 'assistant').length
   const failures = countToolFailures(visibleItems)
   const elapsed = startedAt && (active || completedAt)
     ? formatElapsed((active ? now : completedAt!) - startedAt)
     : null
+  // 暂停只等用户给方向，整轮仍在运行；停止才是真的结束，两者都不该显示“处理中”。
+  const stateLabel = active ? (paused ? '已暂停' : '处理中')
+    : stopped ? '已停止'
+    : failed ? '执行失败'
+    : '已完成'
   const segments: Array<{ id: number; message?: ChatBubbleType; steps?: ChatBubbleType[] }> = []
   let pending: ChatBubbleType[] = []
   for (const item of visibleItems) {
@@ -191,7 +232,7 @@ function ProcessGroup({ items, active, startedAt, completedAt }: {
   return (
     <div className={`process-group ${expanded ? 'process-group--expanded' : ''}`}>
       <button className="process-group__summary" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
-        <span className="process-group__state">{active ? '处理中' : '已完成'}</span>
+        <span className="process-group__state">{stateLabel}</span>
         {elapsed && <span className="process-group__meta">用时 {elapsed}</span>}
         <span className="process-group__meta">{steps} 个步骤</span>
         {failures > 0 && <span className="process-item__tool-status process-item__tool-failure">{failures} 个工具失败</span>}
@@ -214,10 +255,12 @@ export default function ChatPanel() {
   const changesVersion = useChatStore((state) => state.changesVersion)
   const loading = useChatStore((state) => state.loading)
   const statusText = useChatStore((state) => state.statusText)
+  const paused = useChatStore((state) => state.paused)
   const loadingOlderMessages = useChatStore((state) => state.loadingOlderMessages)
   const olderMessagesError = useChatStore((state) => state.olderMessagesError)
   const hasMoreMessages = useChatStore((state) => state.hasMoreMessages)
   const loadOlderMessages = useChatStore((state) => state.loadOlderMessages)
+  const loadMessages = useChatStore((state) => state.loadMessages)
   const loadUntilMessage = useChatStore((state) => state.loadUntilMessage)
   const turnSummaries = useChatStore((state) => state.turnSummaries)
   const startEditing = useChatStore((state) => state.startEditing)
@@ -228,6 +271,10 @@ export default function ChatPanel() {
   const memorySourceTarget = useSessionStore((state) => state.memorySourceTarget)
   const clearMemorySourceTarget = useSessionStore((state) => state.clearMemorySourceTarget)
   const sessions = useSessionStore((state) => state.sessions)
+  const switchSession = useSessionStore((state) => state.switchSession)
+  const fetchSessions = useSessionStore((state) => state.fetchSessions)
+  const showConfirm = useUIStore((state) => state.showConfirm)
+  const showNotice = useUIStore((state) => state.showNotice)
   const scrollRef = useRef<HTMLDivElement>(null)
   const atBottomRef = useRef(true)
   const prependScrollRef = useRef<{ height: number; top: number; anchorId: number | null; anchorMessageId: number | null; anchorTop: number } | null>(null)
@@ -435,6 +482,26 @@ export default function ChatPanel() {
     })
   }
 
+  const requestFork = (messageId: number) => {
+    if (!currentSessionId) return
+    showConfirm({
+      message: '请确认是否从这里创建新会话？',
+      confirmText: '新建分支',
+      onConfirm: () => {
+        void (async () => {
+          try {
+            const created = await api.forkSession(currentSessionId, messageId)
+            await fetchSessions()
+            switchSession(created.id)
+            await loadMessages(created.id)
+          } catch (error) {
+            showNotice(error instanceof Error && error.message ? error.message : '新建分支会话失败', 'error')
+          }
+        })()
+      },
+    })
+  }
+
   const jumpToTurn = async (turnId: number) => {
     if (currentSessionId && !turnRefs.current.has(turnId)) {
       await loadUntilMessage(currentSessionId, turnId)
@@ -502,8 +569,6 @@ export default function ChatPanel() {
             {turns.map((turn, index) => {
               const active = loading && index === turns.length - 1
               const lastItem = turn.items[turn.items.length - 1]
-              const answer = !active && lastItem?.role === 'assistant' ? lastItem : undefined
-              const process = answer ? turn.items.slice(0, -1) : turn.items
               const canEdit = Boolean(
                 turn.user?.message_id
                 && !loading
@@ -513,6 +578,15 @@ export default function ChatPanel() {
                 )),
               )
 
+              // 被停止的一轮：当场看 statusText；事后重载会话时 statusText 已回到“就绪”，
+              // 还靠落库工具结果里的 CANCELLED 兜住（仅限没有最终回答的轮次，
+              // 避免把“中途取消某个工具、后来又答完”的正常轮次误标成已停止）。
+              const noAnswer = !turn.items.some((item) => item.role === 'assistant' && item.content.trim())
+              const lastTurn = index === turns.length - 1
+              const stopped = !active
+                && ((lastTurn && statusText === '已停止')
+                  || (noAnswer && turn.items.some((item) => item.role === 'tool' && item.code === 'CANCELLED')))
+              const failed = !active && !stopped && lastTurn && statusText === '错误'
               return (
                 <section
                   className="chat-turn"
@@ -529,13 +603,35 @@ export default function ChatPanel() {
                       onEdit={() => startEditing(currentSessionId, turn.user!.message_id!, turn.user!.content)}
                     />
                   )}
-                  {(process.length > 0 || answer) && <ProcessGroup
-                    items={process}
-                    active={active}
-                    startedAt={turn.user?.created_at}
-                    completedAt={answer?.created_at || lastItem?.created_at}
-                  />}
-                  {answer && <ChatBubble bubble={answer} />}
+                  {segmentTurn(turn.items).map((segment, segIndex, segments) => {
+                    if (segment.supplement) return <ChatBubble key={segment.id} bubble={segment.supplement} />
+                    const isLast = segIndex === segments.length - 1
+                    const segmentItems = segment.items || []
+                    const segmentLast = segmentItems[segmentItems.length - 1]
+                    // 补充前的助手正文已经是完整回应，照常当答案显示；
+                    // 只有正在运行的最后一段默认把末条当流式输出处理。
+                    const answer = segmentLast?.role === 'assistant' && !(active && isLast)
+                      ? segmentLast : undefined
+                    const process = answer ? segmentItems.slice(0, -1) : segmentItems
+                    return (
+                      <Fragment key={segment.id}>
+                        {process.length > 0 && <ProcessGroup
+                          items={process}
+                          active={active && isLast}
+                          paused={paused && active && isLast}
+                          stopped={stopped && isLast}
+                          failed={failed && isLast}
+                          startedAt={turn.user?.created_at}
+                          completedAt={answer?.created_at || segmentLast?.created_at || lastItem?.created_at}
+                        />}
+                        {answer && <ChatBubble
+                          bubble={answer}
+                          canFork={Boolean(answer.message_id) && !loading}
+                          onFork={() => requestFork(answer.message_id!)}
+                        />}
+                      </Fragment>
+                    )
+                  })}
                   {turn.user?.message_id && changes[turn.user.message_id] && <ChangeReview
                     sessionId={currentSessionId}
                     summary={changes[turn.user.message_id]}

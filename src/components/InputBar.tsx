@@ -1,5 +1,5 @@
 import { useRef, useCallback, useEffect, useState } from 'react'
-import { FileText, FolderOpen, Image as ImageIcon, Plus, X } from 'lucide-react'
+import { FileText, FolderOpen, Image as ImageIcon, MessageSquarePlus, Plus, X } from 'lucide-react'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useAppStore } from '@/stores/appStore'
@@ -20,7 +20,7 @@ import ReasoningControl from './ReasoningControl'
 import ComposerStats from './ComposerStats'
 
 export default function InputBar() {
-  const { loading, statusText, contextTokens, contextLimit, contextEstimated, cacheHitRate, turnSummaries, messageSessionId, editingMessage, sendMessage, stopMessage, rewindMessage, cancelEditing } = useChatStore()
+  const { loading, statusText, contextTokens, contextLimit, contextEstimated, cacheHitRate, turnSummaries, messageSessionId, editingMessage, sendMessage, sendSupplement, withdrawSupplement, pauseSupplements, resumeSupplements, stopMessage, rewindMessage, cancelEditing, pendingSupplements, rejectedSupplement, consumeRejectedSupplement } = useChatStore()
   const currentSessionId = useSessionStore((s) => s.currentSessionId)
   const createSession = useSessionStore((s) => s.createSession)
   const draftActive = useNewSessionDraftStore((s) => s.active)
@@ -39,6 +39,11 @@ export default function InputBar() {
   const [savingReasoning, setSavingReasoning] = useState(false)
   const [reasoningOpen, setReasoningOpen] = useState(false)
   const [pendingAttachments, setPendingAttachments] = useState(0)
+  const [hasText, setHasText] = useState(false)
+  // 任务运行中不直接用主输入框发消息：点「补充」才展开补充输入区。
+  const [supplementOpen, setSupplementOpen] = useState(false)
+  // textarea 重挂或需要重新回填草稿时自增，触发下面的回填 effect。
+  const [textareaRevision, setTextareaRevision] = useState(0)
   const creatingRef = useRef(false)
   const visibleProjects = projects.filter((project) => project.enabled)
   const activeProvider = providers.find((provider) => provider.id === activeModel?.provider_id)
@@ -87,6 +92,7 @@ export default function InputBar() {
   useEffect(() => {
     const saved = useComposerDraftStore.getState().drafts[composerKey]
     if (textareaRef.current) textareaRef.current.value = saved?.text || ''
+    setHasText(Boolean(saved?.text?.trim()))
     setAttachments(saved?.attachments || [])
     let disposed = false
     if (saved && window.electronAPI) void Promise.all(saved.attachments.map(async item => ({ ...item,
@@ -103,6 +109,7 @@ export default function InputBar() {
   useEffect(() => {
     if (!cachedDraft && !editingMessage) {
       if (textareaRef.current) textareaRef.current.value = ''
+      setHasText(false)
       setAttachments([])
       autoResize()
     }
@@ -127,6 +134,7 @@ export default function InputBar() {
     setAttachments(parsed.attachments)
     if (textareaRef.current) {
       textareaRef.current.value = parsed.text
+      setHasText(Boolean(parsed.text.trim()))
       autoResize()
       textareaRef.current.focus()
       textareaRef.current.setSelectionRange(parsed.text.length, parsed.text.length)
@@ -185,6 +193,96 @@ export default function InputBar() {
     void sendMessage(sessionId, message, parts)
   }
 
+  // 任务结束、切换会话或退出补充模式时收起补充输入区。
+  useEffect(() => { if (!loading) setSupplementOpen(false) }, [loading])
+  // 暂停属于上一个会话的 run：切走时必须放开，否则那个任务会卡在边界上。
+  const pausedSessionRef = useRef<string | null>(null)
+  useEffect(() => {
+    setSupplementOpen(false)
+    const previous = pausedSessionRef.current
+    if (previous && previous !== currentSessionId) {
+      pausedSessionRef.current = null
+      void useChatStore.getState().resumeSupplements(previous)
+    }
+  }, [composerKey, currentSessionId])
+  // 暂停只作用于“下一批工具”：已下发的那批会执行完，模型再请求新的工具前等用户。
+  const openSupplement = () => {
+    setSupplementOpen(true)
+    if (currentSessionId) {
+      pausedSessionRef.current = currentSessionId
+      void pauseSupplements(currentSessionId)
+    }
+    window.setTimeout(() => textareaRef.current?.focus(), 0)
+  }
+  const closeSupplement = () => {
+    setSupplementOpen(false)
+    if (currentSessionId) {
+      pausedSessionRef.current = null
+      void resumeSupplements(currentSessionId)
+    }
+  }
+  // 任务结束或切会话时，服务端暂停已自动解除，这里只同步本地状态，避免悬挂。
+  useEffect(() => {
+    if (loading) return
+    pausedSessionRef.current = null
+    if (currentSessionId && useChatStore.getState().paused) void resumeSupplements(currentSessionId)
+  }, [loading, currentSessionId, resumeSupplements])
+  useEffect(() => () => {
+    // 组件卸载（关窗口）也要放开暂停，不能让任务卡在边界上。
+    const sessionId = pausedSessionRef.current
+    pausedSessionRef.current = null
+    if (sessionId) void useChatStore.getState().resumeSupplements(sessionId)
+  }, [])
+  // 补充面板与主输入框切换时 textarea 会重挂：重新把草稿写回去并重算行高。
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    const saved = useComposerDraftStore.getState().drafts[composerKey]
+    el.value = saved?.text || ''
+    setHasText(Boolean((saved?.text || '').trim()))
+    autoResize()
+  }, [supplementOpen, loading, composerKey, textareaRevision, autoResize])
+
+  // 任务运行中回车发送补充：不新建轮次，只向当前 run 投递约束变更。
+  const handleSupplement = async () => {
+    const text = textareaRef.current?.value.trim() || ''
+    if ((!text && attachments.length === 0) || !currentSessionId || savingReasoning || rewinding || pendingAttachments > 0 || !activeModel) return
+    const parts = attachments.map(({kind, path, name}) => ({type: kind, path, name}))
+    const ok = await sendSupplement(currentSessionId, text, parts)
+    if (!ok) return
+    pausedSessionRef.current = null
+    if (textareaRef.current) textareaRef.current.value = ''
+    setHasText(false)
+    setAttachments([])
+    setSupplementOpen(false)
+    useComposerDraftStore.getState().clear(composerKey)
+    autoResize()
+  }
+  // 任务已结束时后端会丢弃未生效的补充：把文字和附件退回，不让用户白输。
+  useEffect(() => {
+    if (!rejectedSupplement) return
+    // 正在编辑历史消息时先不落，否则会把编辑中的文本覆盖掉；退出编辑后再退回。
+    if (editingMessage) return
+    consumeRejectedSupplement(currentSessionId, rejectedSupplement.id)
+    const current = textareaRef.current?.value || ''
+    const text = current.trim() ? current : rejectedSupplement.text
+    // 后端返回的是 ContentPart（type 字段），本地附件用 kind，需要转换。
+    const restored = (rejectedSupplement.attachments || []).map(({ type, path, name }) => ({ path, name, kind: type }))
+    const nextAttachments = attachments.length ? attachments : restored
+    const canStillSupplement = useChatStore.getState().loading
+    if (nextAttachments !== attachments) setAttachments(nextAttachments)
+    useComposerDraftStore.getState().save(composerKey, { text, attachments: nextAttachments })
+    // 任务还在跑：退回补充面板，可以直接重发；否则退回主输入框当普通消息。
+    if (canStillSupplement) openSupplement()
+    setTextareaRevision(value => value + 1)
+    showNotice(
+      rejectedSupplement.reason === 'completed' ? '任务已完成，补充未生效，内容已退回' : '补充未发送，内容已退回',
+      'error',
+    )
+    // attachments 只读最新值用不触发，避免自我循环。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rejectedSupplement, currentSessionId, consumeRejectedSupplement, editingMessage, autoResize, showNotice, composerKey])
+
   const handleSelectAttachments = async (kind: AttachmentKind) => {
     const currentProject = projects.find((project) => project.hash_id === (draftActive ? draftProjectId : currentProjectHashId))
     if (!currentProject || !window.electronAPI) return
@@ -240,10 +338,26 @@ export default function InputBar() {
     autoResize()
   }
 
+  const handleCancelSupplement = () => {
+    closeSupplement()
+    // 主动取消等于放弃这条补充：草稿一并清掉，不要在任务结束后落到主输入框里。
+    if (textareaRef.current) textareaRef.current.value = ''
+    setHasText(false)
+    setAttachments([])
+    useComposerDraftStore.getState().clear(composerKey)
+    autoResize()
+  }
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape' && loading) {
+      e.preventDefault()
+      handleCancelSupplement()
+      return
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault()
-      void handleSend()
+      if (loading) void handleSupplement()
+      else void handleSend()
     }
   }
 
@@ -253,11 +367,13 @@ export default function InputBar() {
     closeModelSelector()
   }
 
-  const disabled = !activeModel || loading || savingReasoning || rewinding || creating || pendingAttachments > 0 || (draftActive ? !draftProjectId : !currentSessionId)
+  const busy = loading
+  const blocked = !activeModel || savingReasoning || rewinding || creating || pendingAttachments > 0 || (draftActive ? !draftProjectId : !currentSessionId)
+  const disabled = blocked
   const compacting = statusText === '上下文压缩中'
   const modelLabel = activeEntry?.name || activeModel?.model_id || status?.model_name || '无模型'
   const showSessionStats = !draftActive && Boolean(currentSessionId) && messageSessionId === currentSessionId
-
+  const canSubmit = hasText || attachments.length > 0
   return (
     <div className="input-bar">
       {draftActive && (
@@ -274,7 +390,7 @@ export default function InputBar() {
           </div>
         </div>
       )}
-      <div className="input-bar__container">
+      <div className={`input-bar__container${busy ? ' input-bar__container--running' : ''}`}>
         {editingMessage && (
           <div className="input-bar__editing">
             <span>正在编辑上一条消息</span>
@@ -317,19 +433,81 @@ export default function InputBar() {
           </div>
         )}
         {selectedImage && <ImagePreview path={selectedImage.path} name={selectedImage.name} preview={selectedImage.preview} onClose={() => setSelectedImage(null)} />}
-        <textarea
-          ref={textareaRef}
-          className="input-bar__textarea"
-          placeholder={!activeModel ? '请先配置模型...' : draftActive && !draftProjectId ? '请先选择项目...' : '输入你的问题... (Enter 发送, Shift+Enter 换行)'}
-          rows={1}
-          onInput={(event) => {
-            autoResize()
-            if (!editingMessage) useComposerDraftStore.getState().save(composerKey, { text: event.currentTarget.value, attachments })
-          }}
-          onKeyDown={handleKeyDown}
-          onPaste={(event) => void handlePaste(event)}
-          disabled={disabled}
-        />
+        {busy && pendingSupplements.length > 0 && (<div className="input-bar__pending">
+            {pendingSupplements.map((item) => (
+              <span className="input-bar__pending-chip" key={item.id}>
+                <span className="input-bar__pending-dot" aria-hidden="true" />
+                <span className="input-bar__pending-text">{item.text || `附件 ${item.attachments?.length || 0} 个`}</span>
+                <span className="input-bar__pending-hint">{item.confirmed ? '当前步骤结束后生效' : '发送中…'}</span>
+                <button
+                  type="button"
+                  onClick={() => currentSessionId && void withdrawSupplement(currentSessionId, item.id)}
+                  title="撤回补充"
+                  aria-label="撤回补充"
+                >
+                  <X size={11} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        {busy ? (
+          supplementOpen ? (
+            <div className="input-bar__supplement">
+              <div className="input-bar__supplement-head">
+                <span className="input-bar__supplement-title">补充说明</span>
+                <span className="input-bar__supplement-note">已暂停发起新工具，当前步骤跑完即按补充调整</span>
+              </div>
+              <textarea
+                ref={textareaRef}
+                className="input-bar__textarea input-bar__textarea--supplement"
+                placeholder="比如：方向偏了、只看某个文件、换种做法…"
+                rows={2}
+                onInput={(event) => {
+                  autoResize()
+                  setHasText(Boolean(event.currentTarget.value.trim()))
+                  useComposerDraftStore.getState().save(composerKey, { text: event.currentTarget.value, attachments })
+                }}
+                onKeyDown={handleKeyDown}
+                onPaste={(event) => void handlePaste(event)}
+                autoFocus
+              />
+              <div className="input-bar__supplement-actions">
+                <button type="button" className="input-bar__supplement-cancel" onClick={handleCancelSupplement}>取消</button>
+                <button type="button" className="btn btn--primary input-bar__supplement-submit" onClick={() => void handleSupplement()} disabled={!canSubmit}>
+                  确认补充
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="input-bar__supplement-trigger"
+              onClick={openSupplement}
+            >
+              <MessageSquarePlus size={15} />
+              <span>补充说明</span>
+              <span className="input-bar__supplement-trigger-hint">方向不对、想加约束时用</span>
+            </button>
+          )
+        ) : (
+          <textarea
+            ref={textareaRef}
+            className="input-bar__textarea"
+            placeholder={!activeModel ? '请先配置模型...'
+              : draftActive && !draftProjectId ? '请先选择项目...'
+              : '输入你的问题... (Enter 发送, Shift+Enter 换行)'}
+            rows={1}
+            onInput={(event) => {
+              autoResize()
+              setHasText(Boolean(event.currentTarget.value.trim()))
+              if (!editingMessage) useComposerDraftStore.getState().save(composerKey, { text: event.currentTarget.value, attachments })
+            }}
+            onKeyDown={handleKeyDown}
+            onPaste={(event) => void handlePaste(event)}
+            disabled={disabled}
+          />
+        )}
 
         <div className="input-bar__footer" ref={menuRef}>
           <div className="input-bar__attachment-control">

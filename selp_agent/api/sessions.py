@@ -39,6 +39,10 @@ class MoveSessionReq(BaseModel):
     project_id: str
 
 
+class ForkSessionReq(BaseModel):
+    message_id: int
+
+
 def _normalize(text: str) -> str:
     return " ".join(text.strip().split())
 
@@ -203,6 +207,20 @@ def move_session(session_id: str, req: MoveSessionReq) -> dict[str, Any]:
     if not backend.store.sessions.move_session(session_id, req.project_id):
         raise HTTPException(404, "会话不存在")
     return {"status": "ok", "project_id": req.project_id}
+
+
+@router.post("/api/sessions/{session_id}/fork")
+def fork_session(session_id: str, req: ForkSessionReq) -> dict[str, Any]:
+    """以某条消息为分支点新建会话，并复制到该消息（含）为止的全部内容。"""
+    backend = get_backend()
+    if not backend.store.sessions.get_session(session_id):
+        raise HTTPException(404, "会话不存在")
+    if backend.run_manager.is_running(session_id):
+        raise HTTPException(409, "任务运行中，完成后再分支")
+    try:
+        return backend.store.sessions.fork_session(session_id, req.message_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.delete("/api/sessions/{session_id}")

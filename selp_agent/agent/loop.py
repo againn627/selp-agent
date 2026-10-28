@@ -25,10 +25,17 @@ from typing import Any, Callable
 
 from ..logging_utils import get_logger
 from ..llm.provider import ModelProvider
+from ..llm.vision import render_content
 from ..memory.citation import MemoryCitationStream, citation_ids, existing_event_ids
 from ..tools.base import ToolRegistry, ToolResult
 from ..tools.status import CODE_CANCELLED
 from ..tools.agent import runs_in_parallel
+from .supplement import (
+    REASON_COMPLETED,
+    WAIT_ABORT,
+    SupplementInbox,
+    format_supplement_text,
+)
 
 
 # 安全上限，防止异常情况下无限循环
@@ -71,6 +78,21 @@ def _emit(cb: Callable | None, *args):
         get_logger("selp_agent.agent.loop").exception("回调执行异常")
 
 
+def _supplement_messages(items: list[dict]) -> list[dict]:
+    """把已交付的补充转成模型消息；内容与 build_context 的渲染保持一致。"""
+    return [
+        {
+            "role": "user",
+            "content": render_content(format_supplement_text(item["text"]), item.get("attachments")),
+        }
+        for item in items
+    ]
+
+
+def _has_pending_supplement(supplements: SupplementInbox | None) -> bool:
+    return supplements is not None and supplements.has_pending()
+
+
 def run_agent_sync(
     llm: ModelProvider,
     tools: ToolRegistry,
@@ -85,6 +107,7 @@ def run_agent_sync(
     llm_factory: Callable[[], ModelProvider] | None = None,
     register_sub_agent_llm: Callable[[ModelProvider], None] | None = None,
     unregister_sub_agent_llm: Callable[[ModelProvider], None] | None = None,
+    supplements: SupplementInbox | None = None,
 ) -> str:
     """同步执行 ReAct 循环（在当前线程跑，用于 threading.Thread 包装或测试）。
 
@@ -119,8 +142,11 @@ def run_agent_sync(
             turn += 1
             if cancelled["value"]:
                 return final_text
-            logger.info("Agent 开始新一轮执行: turn=%s", turn)
             try:
+                # 用户补充必须在压缩之前交付：先落库，压缩重建时才能带上它。
+                delivered = supplements.deliver() if _has_pending_supplement(supplements) else []
+                logger.info("Agent 开始新一轮执行: turn=%s supplements=%s", turn, len(delivered))
+                compacted = False
                 # 工具调用批次全部完成后、下一次模型请求前再检查压缩。
                 # 这样不会打断流式思考，也能确保所有 tool_result 都已进入上下文。
                 if turn > 1 and not is_sub_agent:
@@ -130,6 +156,7 @@ def run_agent_sync(
                         llm,
                         system_prompt=system_prompt,
                     ):
+                        compacted = True
                         # 压缩后从数据库重建上下文时，历史 thinking 会被省略；
                         # 但本轮刚完成的 tool_call 仍需要临时回传 reasoning_content。
                         current_reasoning = next(
@@ -153,9 +180,12 @@ def run_agent_sync(
                                 if message.get("role") == "assistant" and message.get("tool_calls"):
                                     message["reasoning_content"] = current_reasoning
                                     break
+                if delivered and not compacted:
+                    messages.extend(_supplement_messages(delivered))
                 turn_final = _execute_turn(
                     llm, tools, memory, session_id, messages, cb, cancelled, logger,
                     is_sub_agent, llm_factory, register_sub_agent_llm, unregister_sub_agent_llm,
+                    supplements=supplements,
                 )
                 if turn_final is not None:
                     final_text = turn_final
@@ -191,6 +221,7 @@ def _execute_turn(
     llm_factory: Callable[[], ModelProvider] | None = None,
     register_sub_agent_llm: Callable[[ModelProvider], None] | None = None,
     unregister_sub_agent_llm: Callable[[ModelProvider], None] | None = None,
+    supplements: SupplementInbox | None = None,
 ) -> str | None:
     """执行单轮。返回 None = 继续下一轮，返回 str = 最终文本结束。"""
     thinking_started = False
@@ -260,15 +291,18 @@ def _execute_turn(
             except Exception:
                 logger.exception("持久化 assistant 消息失败")
 
-    for event in llm.chat(
+    events = llm.chat(
         messages=messages,
         tools=tools.as_openai_schemas(),
-    ):
+    )
+    for event in events:
         if cancelled["value"]:
             return None
 
         etype = event["type"]
 
+        # 补充消息在流式输出、工具执行期间一律不检查：正在做的事做完，
+        # 回到主循环的下一轮请求前再交付，符合“当前步骤执行完即可”。
         if etype == "usage":
             prompt_tokens = event.get("prompt_tokens")
             if isinstance(prompt_tokens, int) and prompt_tokens > 0:
@@ -296,7 +330,10 @@ def _execute_turn(
             _stream_text(event["text"])
 
         elif etype == "tool_call_start":
-            _emit(cb.get("tool_call_start"), event["name"], event.get("tool_call_id", ""))
+            # 不在流式阶段逐个推 tool_call_start：那时模型还在吐参数，一条条冒出来
+            # 会让界面看着像“不停在起新工具”。整批参数到齐后，在 prepared 阶段
+            # 按顺序一次性推送，前端把同一批工具同时建立气泡，再依次执行。
+            continue
 
         elif etype == "finish":
             if thinking_started:
@@ -314,8 +351,7 @@ def _execute_turn(
                     _emit(cb.get("text_end"))
                 limit = getattr(llm, "max_tokens", None)
                 limit_text = str(limit) if limit else "当前设置"
-                _emit(
-                    cb.get("error"),
+                _emit(cb.get("error"),
                     f"模型输出达到 Max Tokens 上限（{limit_text}），本轮内容可能未完成。"
                     "请提高 Max Tokens，或将任务拆分后重试。",
                 )
@@ -397,19 +433,16 @@ def _execute_turn(
                 messages.append(assistant_message)
 
                 # 先记录整批调用，再记录结果，保证历史上下文仍是一组完整的工具调用。
+                # 同一批工具的 tool_call_start 先全推完，再推 tool_call：前端一次收齐，
+                # 整批一起出现，不会看着像在陆续冒新工具。
                 prepared: list[dict[str, Any]] = []
                 for tc in tool_calls:
                     function = tc["function"]
                     name = function["name"]
                     tool_call_id = tc["id"]
                     args = json.loads(function["arguments"] or "{}")
-                    args_json = json.dumps(args, ensure_ascii=False)
                     logger.info("Agent 准备执行工具: name=%s tool_call_id=%s", name, tool_call_id)
-                    _emit(cb.get("tool_call"), name, args_json, tool_call_id)
-                    try:
-                        memory.record_tool_call(session_id, name, args, tool_call_id=tool_call_id)
-                    except Exception:
-                        logger.exception("持久化 tool_call 失败")
+                    _emit(cb.get("tool_call_start"), name, tool_call_id)
                     prepared.append({
                         "name": name, "id": tool_call_id, "args": args,
                         "error": tool_call_argument_errors.get(tool_call_id, ""),
@@ -418,6 +451,17 @@ def _execute_turn(
                             and runs_in_parallel(str(args.get("agent_type", "")))
                         ),
                     })
+                for call in prepared:
+                    _emit(
+                        cb.get("tool_call"), call["name"],
+                        json.dumps(call["args"], ensure_ascii=False), call["id"],
+                    )
+                    try:
+                        memory.record_tool_call(
+                            session_id, call["name"], call["args"], tool_call_id=call["id"],
+                        )
+                    except Exception:
+                        logger.exception("持久化 tool_call 失败")
 
                 def execute_tool(call: dict[str, Any]) -> tuple[ToolResult, str | None]:
                     name, tool_call_id, args = call["name"], call["id"], call["args"]
@@ -491,6 +535,10 @@ def _execute_turn(
                         else ToolResult(display_result, attachments=result.attachments).model_content(),
                     })
 
+                # 工具批次是串行边界：暂停时在这里等，已开跑的批次整批执行完，
+                # 下一批不再开始；恢复、提交补充或任务收口都会唤醒。
+                if supplements is not None and supplements.wait_batch(cancelled) == WAIT_ABORT:
+                    return None
                 # 相邻的只读探索 Agent 并行；其他工具是顺序屏障。
                 with ThreadPoolExecutor(max_workers=3, thread_name_prefix="explore-agent") as pool:
                     pending = []
@@ -509,6 +557,10 @@ def _execute_turn(
                 return None  # 继续下一轮
 
             else:
+                # 模型已经进入最终答复：不再接受补充，未交付的补充直接丢弃
+                # 并告知前端（“任务已完成，补充未生效”），任务正常结束。
+                if supplements is not None and supplements.has_pending():
+                    supplements.discard_pending(REASON_COMPLETED)
                 final = _finish_text()
                 if text_started:
                     _emit(cb.get("text_end"))
@@ -518,6 +570,8 @@ def _execute_turn(
                 logger.info("Agent 执行结束: final_length=%s", len(final))
                 _emit(cb.get("finished"), final)
                 raise _StopLoop
+
+    return None
 
 
 class AgentRunner:
@@ -534,6 +588,7 @@ class AgentRunner:
         max_turns: int | None = None,
         callbacks: dict[str, Callable] | None = None,
         llm_factory: Callable[[], ModelProvider] | None = None,
+        supplements: SupplementInbox | None = None,
     ):
         self.llm = llm
         self.tools = tools
@@ -544,6 +599,7 @@ class AgentRunner:
         self.max_turns = max_turns
         self.callbacks = callbacks or {}
         self.llm_factory = llm_factory
+        self.supplements = supplements
         self._thread: threading.Thread | None = None
         self._cancelled = {"value": False}
         self._child_llms: set[ModelProvider] = set()
@@ -579,6 +635,7 @@ class AgentRunner:
                 llm_factory=self.llm_factory,
                 register_sub_agent_llm=self._register_child_llm,
                 unregister_sub_agent_llm=self._unregister_child_llm,
+                supplements=self.supplements,
             )
 
         self._thread = threading.Thread(target=_target, daemon=True)
@@ -613,11 +670,12 @@ def run_agent_in_thread(
     max_turns: int | None = None,
     callbacks: dict[str, Callable] | None = None,
     llm_factory: Callable[[], ModelProvider] | None = None,
+    supplements: SupplementInbox | None = None,
 ) -> AgentRunner:
     """创建并启动 Agent 线程（向后兼容的命名）。"""
     runner = AgentRunner(
         llm, tools, memory, session_id, system_prompt, user_input, max_turns, callbacks,
-        llm_factory,
+        llm_factory, supplements,
     )
     runner.start()
     return runner

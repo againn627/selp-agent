@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from ..config import DATABASE_PATH
+from ..config import DATABASE_PATH, USER_DATA_DIR
 from ..logging_utils import get_logger
 from .change_store import ChangeStore
 from .plan_store import PlanStore
@@ -20,12 +20,14 @@ from .summary_store import SummaryStore
 class MemoryStore:
     """统一管理记忆系统的 SQLite 连接、表结构和子存储对象。"""
 
-    def __init__(self, db_path: str | None = None):
+    def __init__(self, db_path: str | None = None, tool_results_root: str | Path | None = None):
         self.logger = get_logger("selp_agent.memory.store")
         if db_path is None:
             db_path = str(DATABASE_PATH)
         path = Path(db_path)
         self.data_dir = path.resolve().parent.parent
+        # 工具结果文件目录：默认与 MemoryManager 一致，测试可注入临时目录。
+        self.tool_results_dir = Path(tool_results_root) if tool_results_root else USER_DATA_DIR / "tool_results"
         path.parent.mkdir(parents=True, exist_ok=True)
 
         self._lock = threading.RLock()

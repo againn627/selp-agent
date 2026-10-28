@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from .agent.supplement import SupplementInbox
+
 
 @dataclass(frozen=True)
 class ProjectContext:
@@ -43,6 +45,7 @@ class RunContext:
     runner: Any | None = None
     cancel_requested: bool = False
     started_at: float = field(default_factory=time.time)
+    supplements: SupplementInbox = field(default_factory=lambda: SupplementInbox(""))
 
 
 class RunManager:
@@ -67,6 +70,7 @@ class RunManager:
                 llm=llm,
                 model_id=model_id,
                 llm_factory=llm_factory,
+                supplements=SupplementInbox(session_id),
             )
             self.store.execute(
                 """
@@ -95,6 +99,50 @@ class RunManager:
             "UPDATE runs SET status = ?, error = ?, finished_at = ? WHERE id = ?",
             (status, error or None, time.time(), run_id),
         )
+
+    def supplement(
+        self,
+        session_id: str,
+        text: str,
+        attachments: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any] | None:
+        """把补充消息投递给正在运行的 run；没有 run 或 run 已收口时返回 None。"""
+        with self._lock:
+            run = self._runs.get(self._by_session.get(session_id) or "")
+        if not run:
+            return None
+        return run.supplements.submit(text, attachments)
+
+    def withdraw_supplement(self, session_id: str, item_id: str) -> bool:
+        """在生效前撤回一条未交付的补充；已被交付或不存在时返回 False。"""
+        with self._lock:
+            run = self._runs.get(self._by_session.get(session_id) or "")
+        if not run:
+            return False
+        return run.supplements.withdraw(item_id)
+
+    def pause_session(self, session_id: str) -> bool:
+        """暂停启动新的工具批次（正在执行的那批和子 Agent 继续）。"""
+        with self._lock:
+            run = self._runs.get(self._by_session.get(session_id) or "")
+        if not run:
+            return False
+        return run.supplements.pause()
+
+    def resume_session(self, session_id: str) -> bool:
+        """恢复启动新批次；返回之前是否处于暂停。"""
+        with self._lock:
+            run = self._runs.get(self._by_session.get(session_id) or "")
+        if not run:
+            return False
+        return run.supplements.resume()
+
+    def reject_pending_supplements(self, session_id: str, reason: str = "cancelled") -> None:
+        """run 结束或取消后，未交付的补充一律丢弃并通知前端；reason 决定提示文案。"""
+        with self._lock:
+            run = self._runs.get(self._by_session.get(session_id) or "")
+        if run:
+            run.supplements.reject_all(reason)
 
     def cancel_session(self, session_id: str, timeout: float = 3.0) -> bool:
         with self._lock:

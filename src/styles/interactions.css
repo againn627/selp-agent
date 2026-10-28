@@ -52,6 +52,15 @@
 .form-dialog__cancel-request { padding: 5px 0; color: var(--text-dim); font-size: var(--font-sm); }
 .form-dialog__cancel-request:hover { color: var(--red); }
 .form-dialog__error { margin: 14px 0 0; padding: 10px 12px; border: 1px solid #f3d9dc; border-radius: 7px; background: #fff6f6; color: var(--red); font-size: var(--font-sm); line-height: 1.6; overflow-wrap: anywhere; }
+
+/* 表单底部常驻的补充说明框：表单字段之外的额外信息走这里。 */
+.request-form__note { display: flex; flex-direction: column; gap: 7px; margin-top: 20px; padding-top: 16px; border-top: 1px dashed var(--border-light); }
+.request-form__note-label { display: flex; align-items: baseline; gap: 7px; color: var(--text-sub); font-size: var(--font-sm); }
+.request-form__note-label > span { color: var(--text-dim); font-size: 10px; }
+.request-form__note textarea { display: block; width: 100%; min-height: 66px; padding: 8px 10px; border: 1px solid var(--border-light); border-radius: 7px; background: var(--bg-base); color: var(--text); font-family: var(--font-sans); font-size: var(--font-sm); line-height: 1.6; resize: vertical; }
+.request-form__note textarea::placeholder { color: var(--text-placeholder); }
+.request-form__note textarea:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 9%, transparent); }
+.request-form__note textarea:disabled { opacity: .6; }
 .form-dialog__loading { display: flex; align-items: center; gap: 8px; margin: 0 0 16px; color: var(--text-dim); font-size: var(--font-sm); }
 .form-dialog__spinner { animation: form-dialog-spin .9s linear infinite; }
 @keyframes form-dialog-spin { to { transform: rotate(360deg); } }

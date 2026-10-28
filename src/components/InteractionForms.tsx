@@ -11,6 +11,7 @@ function UserForm({ request, refresh }: { request: InteractionRequest; refresh: 
   const prefix = useId()
   const [open, setOpen] = useState(false)
   const [values, setValues] = useState<Record<string, unknown>>({})
+  const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const busyRef = useRef(false)
@@ -31,8 +32,9 @@ function UserForm({ request, refresh }: { request: InteractionRequest; refresh: 
         .map(field => [field.name, values[field.name] ?? (field.type === 'boolean' ? false : field.type === 'multiselect' ? [] : '')]))
       const missing = status === 'submitted' && request.fields.find(field => field.required && field.type === 'multiselect' && !(normalized[field.name] as string[])?.length)
       if (missing) { setError(`请选择“${missing.label}”`); return }
-      await api.respondInteraction(request.session_id, request.id, status, normalized)
+      await api.respondInteraction(request.session_id, request.id, status, normalized, note)
       setValues({})
+      setNote('')
       setOpen(false)
       refresh()
     } catch (reason) {
@@ -90,6 +92,17 @@ function UserForm({ request, refresh }: { request: InteractionRequest; refresh: 
           {request.message && <p className="request-form__message">{request.message}</p>}
           <fieldset className="request-form__fields" disabled={busy}>{request.fields.map(renderField)}</fieldset>
           {error && <p className="form-dialog__error" role="alert">{error}</p>}
+          <label className="request-form__note" htmlFor={`${prefix}-note`}>
+            <span className="request-form__note-label">补充说明<span>可选</span></span>
+            <textarea
+              id={`${prefix}-note`}
+              rows={3}
+              value={note}
+              disabled={busy}
+              placeholder="表单以外还想说的？直接写在这里，会和上面的填写一并交给 Agent。"
+              onChange={event => setNote(event.target.value)}
+            />
+          </label>
         </div>
         <div className="form-dialog__footer">
           <button className="form-dialog__cancel-request" type="button" disabled={busy} onClick={() => void respond('cancelled')}>取消请求</button>

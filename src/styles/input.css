@@ -442,3 +442,90 @@
   background: var(--red);
 }
 .input-bar__send--stop:hover { background: #b33744; }
+
+/* 任务运行中只有停止按钮；补充改到底部常驻入口。 */
+
+/* 任务运行中的补充入口：未展开时是一条虚线占位。 */
+.input-bar__supplement-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 48px;
+  padding: 0 12px;
+  border: 1px dashed #d5e2f7;
+  border-radius: 10px;
+  background: var(--bg-base);
+  color: var(--text-sub);
+  font-size: var(--font-sm);
+  text-align: left;
+  transition: border-color var(--transition), background var(--transition), color var(--transition);
+}
+.input-bar__supplement-trigger:hover {
+  border-color: #aac6ef;
+  background: #f7faff;
+  color: var(--blue);
+}
+.input-bar__supplement-trigger > svg { flex: none; }
+.input-bar__supplement-trigger-hint {
+  margin-left: auto;
+  color: var(--text-dim);
+  font-size: var(--font-xs);
+}
+
+/* 展开后的补充输入面板。 */
+.input-bar__supplement {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 8px;
+  border: 1px solid #c9dcfc;
+  border-left: 3px solid var(--blue);
+  border-radius: 10px;
+  background: #f8fbff;
+}
+.input-bar__supplement-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.input-bar__supplement-title { color: var(--blue); font-size: var(--font-xs); font-weight: 600; }
+.input-bar__supplement-note { color: var(--text-dim); font-size: 11px; }
+.input-bar__textarea--supplement {
+  min-height: 52px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  resize: none;
+}
+.input-bar__textarea--supplement:focus { box-shadow: none; }
+.input-bar__supplement-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.input-bar__supplement-cancel { padding: 4px 8px; color: var(--text-dim); font-size: var(--font-xs); }
+.input-bar__supplement-cancel:hover { color: var(--text-sub); }
+.input-bar__supplement-submit { min-height: 28px; padding: 0 12px; font-size: var(--font-xs); }
+
+/* 已提交、尚未生效的补充：可撤回的小胶囊。 */
+.input-bar__pending { display: flex; flex-direction: column; gap: 5px; margin-bottom: 7px; }
+.input-bar__pending-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 6px 3px 9px;
+  border-radius: 999px;
+  background: #eef4ff;
+  color: var(--text-sub);
+  font-size: var(--font-xs);
+}
+.input-bar__pending-dot {
+  width: 6px; height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--blue);
+  animation: supplement-pulse 1.1s ease-in-out infinite;
+}
+.input-bar__pending-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.input-bar__pending-hint { flex: none; color: var(--text-dim); }
+.input-bar__pending-chip > button { display: grid; place-items: center; width: 18px; height: 18px; flex: none; border-radius: 50%; color: var(--text-dim); }
+.input-bar__pending-chip > button:hover { background: #dde9fd; color: var(--text); }
+
+@keyframes supplement-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.8); }
+}
