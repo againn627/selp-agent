@@ -469,7 +469,7 @@
 .input-bar__supplement-trigger > svg { flex: none; }
 .input-bar__supplement-trigger-hint {
   margin-left: auto;
-  color: var(--text-dim);
+  color: var(--text-placeholder);
   font-size: var(--font-xs);
 }
 
@@ -478,10 +478,9 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 12px 8px;
-  border: 1px solid #c9dcfc;
-  border-left: 3px solid var(--blue);
-  border-radius: 10px;
+  padding: 10px 12px 9px;
+  border: 1px solid #dbe6f8;
+  border-radius: 12px;
   background: #f8fbff;
 }
 .input-bar__supplement-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }

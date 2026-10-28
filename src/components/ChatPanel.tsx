@@ -178,45 +178,27 @@ function ProcessStepGroup({ items }: { items: ChatBubbleType[] }) {
   )
 }
 
-function ProcessGroup({ items, active, paused, stopped, failed, startedAt, completedAt }: {
-  items: ChatBubbleType[]
-  active: boolean
-  paused: boolean
-  stopped: boolean
-  failed: boolean
-  startedAt?: number
-  completedAt?: number
-}) {
-  const [expanded, setExpanded] = useState(true)
-  const [now, setNow] = useState(() => Date.now() / 1000)
-
-  useEffect(() => {
-    if (!active || !startedAt) return
-    const timer = window.setInterval(() => setNow(Date.now() / 1000), 1000)
-    return () => window.clearInterval(timer)
-  }, [active, startedAt])
-
+/** 子 agent 卡片已代表 call_agent 这次调用，时间线里不再重复它的工具项。 */
+function withoutAgentCalls(items: ChatBubbleType[]): ChatBubbleType[] {
   const agentCallIds = new Set(items
     .filter((item) => item.role === 'sub_agent' && item.tool_call_id)
     .map((item) => item.tool_call_id))
-  const visibleItems = items.filter((item) => !(
+  return items.filter((item) => !(
     item.role === 'tool' && item.tool_name === 'call_agent' &&
     item.tool_call_id && agentCallIds.has(item.tool_call_id)
   ))
-  // 补充气泡不参与步骤统计和折叠，在轮次尾部单独显示。
-  const steps = visibleItems.filter((item) => item.role !== 'assistant').length
-  const failures = countToolFailures(visibleItems)
-  const elapsed = startedAt && (active || completedAt)
-    ? formatElapsed((active ? now : completedAt!) - startedAt)
-    : null
-  // 暂停只等用户给方向，整轮仍在运行；停止才是真的结束，两者都不该显示“处理中”。
-  const stateLabel = active ? (paused ? '已暂停' : '处理中')
-    : stopped ? '已停止'
-    : failed ? '执行失败'
-    : '已完成'
+}
+
+/** 步骤数只算过程项，助手正文不算一步。 */
+function countSteps(items: ChatBubbleType[]): number {
+  return items.filter((item) => item.role !== 'assistant').length
+}
+
+/** 把一段过程按“连续步骤 / 单条消息”切开，时间线里消息单独成行。 */
+function groupTimeline(items: ChatBubbleType[]) {
   const segments: Array<{ id: number; message?: ChatBubbleType; steps?: ChatBubbleType[] }> = []
   let pending: ChatBubbleType[] = []
-  for (const item of visibleItems) {
+  for (const item of items) {
     if (item.role === 'assistant') {
       if (pending.length) {
         segments.push({ id: pending[0].id, steps: pending })
@@ -228,25 +210,131 @@ function ProcessGroup({ items, active, paused, stopped, failed, startedAt, compl
     }
   }
   if (pending.length) segments.push({ id: pending[0].id, steps: pending })
+  return segments
+}
+
+interface TurnUnit {
+  id: number
+  supplement?: ChatBubbleType
+  process?: ChatBubbleType[]
+  answer?: ChatBubbleType
+  /** 这一段发生在补充之后，用小字标一句，避免误读成新的一轮。 */
+  afterSupplement: boolean
+}
+
+function buildTurnUnits(segments: TurnSegment[], active: boolean): TurnUnit[] {
+  const units: TurnUnit[] = []
+  let seenSupplement = false
+  segments.forEach((segment, index) => {
+    if (segment.supplement) {
+      units.push({ id: segment.id, supplement: segment.supplement, afterSupplement: false })
+      seenSupplement = true
+      return
+    }
+    const items = withoutAgentCalls(segment.items || [])
+    const isLast = index === segments.length - 1
+    const last = items[items.length - 1]
+    // 补充前的助手正文已经是完整回应，照常当答案显示；
+    // 只有正在运行的最后一段默认把末条当流式输出处理。
+    const answer = last?.role === 'assistant' && !(active && isLast) ? last : undefined
+    units.push({
+      id: segment.id,
+      process: answer ? items.slice(0, -1) : items,
+      answer,
+      afterSupplement: seenSupplement,
+    })
+  })
+  return units
+}
+
+/**
+ * 一轮对话只有一个状态标题：状态、用时、总步骤都按整轮算，
+ * 补充只把这一轮切成几段过程，不再各自冒出第二个“已完成”。
+ */
+function TurnProcess({ segments, active, paused, stopped, failed, startedAt, completedAt, canFork, onFork }: {
+  segments: TurnSegment[]
+  active: boolean
+  paused: boolean
+  stopped: boolean
+  failed: boolean
+  startedAt?: number
+  completedAt?: number
+  canFork: boolean
+  onFork: (messageId: number) => void
+}) {
+  const [expanded, setExpanded] = useState(true)
+  const [now, setNow] = useState(() => Date.now() / 1000)
+
+  useEffect(() => {
+    if (!active || !startedAt) return
+    const timer = window.setInterval(() => setNow(Date.now() / 1000), 1000)
+    return () => window.clearInterval(timer)
+  }, [active, startedAt])
+
+  const units = buildTurnUnits(segments, active)
+  const processItems = units.flatMap((unit) => unit.process || [])
+  const steps = countSteps(processItems)
+  const failures = countToolFailures(processItems)
+  // 补充属于这一轮的过程：折叠时跟步骤一起收起，标题上只留条数。
+  const supplements = units.filter((unit) => unit.supplement).length
+  const elapsed = startedAt && (active || completedAt)
+    ? formatElapsed((active ? now : completedAt!) - startedAt)
+    : null
+  // 暂停只等用户给方向，整轮仍在运行；停止才是真的结束，两者都不该显示“处理中”。
+  const stateLabel = active ? (paused ? '已暂停' : '处理中')
+    : stopped ? '已停止'
+    : failed ? '执行失败'
+    : '已完成'
 
   return (
-    <div className={`process-group ${expanded ? 'process-group--expanded' : ''}`}>
-      <button className="process-group__summary" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
-        <span className="process-group__state">{stateLabel}</span>
-        {elapsed && <span className="process-group__meta">用时 {elapsed}</span>}
-        <span className="process-group__meta">{steps} 个步骤</span>
-        {failures > 0 && <span className="process-item__tool-status process-item__tool-failure">{failures} 个工具失败</span>}
-        <ChevronDown className={`process-group__chevron ${expanded ? 'process-group__chevron--open' : ''}`} size={14} aria-hidden="true" />
-      </button>
-      {expanded && <div className="process-group__timeline">
-        {segments.map((segment) => segment.message
-          ? <ChatBubble key={segment.id} bubble={segment.message} showMeta={false} />
-          : <ProcessStepGroup
-              key={segment.id}
-              items={segment.steps!}
-            />)}
-      </div>}
-    </div>
+    <>
+      {steps > 0 && (
+        <div className="process-group">
+          <button className="process-group__summary" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
+            <span className="process-group__state">{stateLabel}</span>
+            {elapsed && <span className="process-group__meta">用时 {elapsed}</span>}
+            {steps > 0 && <span className="process-group__meta">{steps} 个步骤</span>}
+            {supplements > 0 && <span className="process-group__meta">{supplements} 条补充</span>}
+            {failures > 0 && <span className="process-item__tool-status process-item__tool-failure">{failures} 个工具失败</span>}
+            <ChevronDown className={`process-group__chevron ${expanded ? 'process-group__chevron--open' : ''}`} size={14} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+      {units.map((unit) => {
+        if (unit.supplement) {
+          if (!expanded) return null
+          return (
+            <div className="turn-supplement" key={unit.id}>
+              <ChatBubble bubble={unit.supplement} showMeta={false} />
+            </div>
+          )
+        }
+        return (
+          <Fragment key={unit.id}>
+            {expanded && (unit.process?.length || 0) > 0 && (
+              <div className="process-group__timeline">
+                {unit.afterSupplement && (
+                  <div className="process-group__caption">补充后 · {countSteps(unit.process!)} 个步骤</div>
+                )}
+                {groupTimeline(unit.process!).map((segment) => segment.message
+                  ? <ChatBubble key={segment.id} bubble={segment.message} showMeta={false} />
+                  : <ProcessStepGroup
+                      key={segment.id}
+                      items={segment.steps!}
+                    />)}
+              </div>
+            )}
+            {unit.answer && (
+              <ChatBubble
+                bubble={unit.answer}
+                canFork={canFork && Boolean(unit.answer.message_id)}
+                onFork={() => unit.answer?.message_id && onFork(unit.answer.message_id)}
+              />
+            )}
+          </Fragment>
+        )
+      })}
+    </>
   )
 }
 
@@ -603,35 +691,24 @@ export default function ChatPanel() {
                       onEdit={() => startEditing(currentSessionId, turn.user!.message_id!, turn.user!.content)}
                     />
                   )}
-                  {segmentTurn(turn.items).map((segment, segIndex, segments) => {
-                    if (segment.supplement) return <ChatBubble key={segment.id} bubble={segment.supplement} />
-                    const isLast = segIndex === segments.length - 1
-                    const segmentItems = segment.items || []
-                    const segmentLast = segmentItems[segmentItems.length - 1]
-                    // 补充前的助手正文已经是完整回应，照常当答案显示；
-                    // 只有正在运行的最后一段默认把末条当流式输出处理。
-                    const answer = segmentLast?.role === 'assistant' && !(active && isLast)
-                      ? segmentLast : undefined
-                    const process = answer ? segmentItems.slice(0, -1) : segmentItems
+                  {(() => {
+                    const turnSegments = segmentTurn(turn.items)
+                    const lastAnswer = [...turn.items].reverse().find((item) => item.role === 'assistant' && item.content.trim())
                     return (
-                      <Fragment key={segment.id}>
-                        {process.length > 0 && <ProcessGroup
-                          items={process}
-                          active={active && isLast}
-                          paused={paused && active && isLast}
-                          stopped={stopped && isLast}
-                          failed={failed && isLast}
-                          startedAt={turn.user?.created_at}
-                          completedAt={answer?.created_at || segmentLast?.created_at || lastItem?.created_at}
-                        />}
-                        {answer && <ChatBubble
-                          bubble={answer}
-                          canFork={Boolean(answer.message_id) && !loading}
-                          onFork={() => requestFork(answer.message_id!)}
-                        />}
-                      </Fragment>
+                      <TurnProcess
+                        segments={turnSegments}
+                        active={active}
+                        paused={paused && active}
+                        stopped={stopped}
+                        failed={failed}
+                        startedAt={turn.user?.created_at}
+                        completedAt={lastAnswer?.created_at || lastItem?.created_at}
+                        // 分支只受这一轮是否还在跑影响：历史轮次即使整会话仍在运行也照常给按钮。
+                        canFork={!active}
+                        onFork={requestFork}
+                      />
                     )
-                  })}
+                  })()}
                   {turn.user?.message_id && changes[turn.user.message_id] && <ChangeReview
                     sessionId={currentSessionId}
                     summary={changes[turn.user.message_id]}

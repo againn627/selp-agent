@@ -487,7 +487,7 @@ export default function InputBar() {
             >
               <MessageSquarePlus size={15} />
               <span>补充说明</span>
-              <span className="input-bar__supplement-trigger-hint">方向不对、想加约束时用</span>
+              <span className="input-bar__supplement-trigger-hint">追加要求、调整方向</span>
             </button>
           )
         ) : (
