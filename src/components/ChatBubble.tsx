@@ -1,6 +1,7 @@
 import ContentImages from './ContentImages'
 import { useEffect, useRef, useState } from 'react'
 import { marked } from 'marked'
+import { deriveStatus } from '@/utils/toolStatus'
 import {
   Atom,
   Bot,
@@ -360,7 +361,7 @@ function UserBubble({ bubble, showMeta, canEdit, onEdit }: Props) {
   const textRef = useRef<HTMLDivElement>(null)
   const [expanded, setExpanded] = useState(false)
   const [collapsible, setCollapsible] = useState(false)
-  const parsed = parseMessageAttachments(bubble.content, bubble.payload)
+  const parsed = parseMessageAttachments(bubble.content, bubble.attachments)
   const [imagePreviews, setImagePreviews] = useState<Record<string, string>>({})
   const [selectedImage, setSelectedImage] = useState<{ path: string; name: string } | null>(null)
 
@@ -379,7 +380,7 @@ function UserBubble({ bubble, showMeta, canEdit, onEdit }: Props) {
       setImagePreviews(Object.fromEntries(items.filter((item) => item.preview).map((item) => [item.path, item.preview!])))
     }).catch(() => undefined)
     return () => { disposed = true }
-  }, [bubble.content, bubble.payload])
+  }, [bubble.content, bubble.attachments])
 
   useEffect(() => {
     setExpanded(false)
@@ -390,7 +391,7 @@ function UserBubble({ bubble, showMeta, canEdit, onEdit }: Props) {
     const observer = new ResizeObserver(measure)
     observer.observe(element)
     return () => observer.disconnect()
-  }, [bubble.content, bubble.payload])
+  }, [bubble.content, bubble.attachments])
 
   return (
     <div className="bubble bubble--user">
@@ -492,7 +493,7 @@ export default function ChatBubble({ bubble, showMeta = true, canEdit, onEdit }:
     return (
       <div className="bubble bubble--assistant">
         <MarkdownContent content={content} className="bubble__text" />
-        {showMeta && !bubble.loading && <MessageMeta content={bubble.content} timestamp={bubble.created_at} eventIds={bubble.payload?.event_ids} />}
+        {showMeta && !bubble.loading && <MessageMeta content={bubble.content} timestamp={bubble.created_at} eventIds={bubble.event_ids} />}
       </div>
     )
   }
@@ -543,10 +544,10 @@ function PlanCard({ bubble }: { bubble: ChatBubbleType }) {
 
   const [expanded, setExpanded] = useState(false)
   const completedCount = steps.filter((step) => step.status === 'completed').length
-  const isError = bubble.payload?.status === 'error'
+  const isError = deriveStatus(bubble.code) === 'error'
   const state = isError
     ? 'error'
-    : bubble.payload?.status === 'cancelled'
+    : deriveStatus(bubble.code) === 'cancelled'
       ? 'stopped'
       : action === 'finish'
         ? 'completed'
@@ -633,7 +634,7 @@ function ToolCard({ bubble }: { bubble: ChatBubbleType }) {
       {expanded && (bubble.tool_args || bubble.tool_result) && (
         <div className="process-item__body process-item__body--tool">
           {bubble.tool_args && <><span className="process-item__label">参数</span><pre>{bubble.tool_args}</pre></>}
-          {bubble.payload?.parts?.length ? <ContentImages parts={bubble.payload.parts}/> : null}
+          {bubble.attachments?.length ? <ContentImages parts={bubble.attachments}/> : null}
           {bubble.tool_result && <><span className="process-item__label">结果</span><pre>{bubble.tool_result.slice(0, 3000)}{bubble.tool_result.length > 3000 ? '\n...(已截断)' : ''}</pre></>}
           {memoryTool && <button className="process-item__memory-link" onClick={() => openMemoryActivity(memoryJobId)}>查看记忆 Agent 执行记录</button>}
         </div>
@@ -643,12 +644,10 @@ function ToolCard({ bubble }: { bubble: ChatBubbleType }) {
 }
 
 function toolFailureState(bubble: ChatBubbleType): { failed: boolean; commandFailed: boolean; exitCode?: number } {
-  const status = bubble.payload?.status
-  const data = (bubble.payload?.data || {}) as Record<string, unknown>
-  const exitCode = typeof data.exit_code === 'number' ? data.exit_code : undefined
-  // 命令跑完但退出码非零属于命令自身的正常结果，不计入工具失败
-  const commandFailed = data.command_failed === true || data.code === 'COMMAND_FAILED'
-  return { failed: status === 'error' && !commandFailed, commandFailed, exitCode }
+  // 退出码由后端写进正文首行，前端只负责根据 code 标注状态。
+  const commandFailed = bubble.code === 'COMMAND_FAILED'
+  const exitCode = bubble.tool_result?.match(/退出码: (-?\d+)/)?.[1]
+  return { failed: deriveStatus(bubble.code) === 'error', commandFailed, exitCode: exitCode === undefined ? undefined : Number(exitCode) }
 }
 
 export function ToolActionLabel({ bubble }: { bubble: ChatBubbleType }) {
@@ -657,7 +656,7 @@ export function ToolActionLabel({ bubble }: { bubble: ChatBubbleType }) {
   const display = TOOL_DISPLAY[toolName] || { label: toolName || '工具调用', icon: Wrench }
   const ToolIcon = display.icon
   const argsPreview = formatToolArgsPreview(toolName, operation.args)
-  const status = bubble.payload?.status
+  const status = deriveStatus(bubble.code)
   const { failed, commandFailed, exitCode } = toolFailureState(bubble)
 
   return <>

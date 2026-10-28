@@ -31,7 +31,8 @@ export function mergeSplitToolBubbles(bubbles: ChatBubble[]): ChatBubble[] {
       tool_name: existing.tool_name || bubble.tool_name,
       tool_args: existing.tool_args && existing.tool_args !== '{}' ? existing.tool_args : bubble.tool_args,
       tool_result: existing.tool_result || bubble.tool_result,
-      payload: existing.payload || bubble.payload,
+      code: existing.code || bubble.code,
+      attachments: existing.attachments || bubble.attachments,
       loading: existing.loading && bubble.loading,
       created_at: existing.created_at ?? bubble.created_at,
     }

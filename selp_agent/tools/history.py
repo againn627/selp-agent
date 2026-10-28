@@ -25,8 +25,8 @@ def _tidy(result: dict[str, Any]) -> dict[str, Any]:
         if turn.get("status") == "completed":
             turn.pop("status", None)
         for message in turn.get("messages", []):
-            if not message.get("payload"):
-                message.pop("payload", None)
+            if not message.get("attachments"):
+                message.pop("attachments", None)
             if message.get("tool_name") is None:
                 message.pop("tool_name", None)
             if "created_at" in message:

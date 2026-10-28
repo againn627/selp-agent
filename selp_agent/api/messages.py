@@ -59,7 +59,7 @@ def _enrich_sub_agent(messages: list[dict], sub_memory: SubMemory) -> None:
                     "kind": "thinking",
                     "content": message.get("content", ""),
                     "created_at": message.get("created_at"),
-                    "payload": message.get("payload", {}),
+                    "attachments": message.get("attachments") or [],
                 })
             elif kind == "assistant":
                 children.append({
@@ -68,7 +68,8 @@ def _enrich_sub_agent(messages: list[dict], sub_memory: SubMemory) -> None:
                     "kind": "assistant",
                     "content": message.get("content", ""),
                     "created_at": message.get("created_at"),
-                    "payload": message.get("payload", {}),
+                    "attachments": message.get("attachments") or [],
+                    "event_ids": message.get("event_ids") or [],
                 })
             elif kind == "tool_call":
                 child = {
@@ -80,7 +81,6 @@ def _enrich_sub_agent(messages: list[dict], sub_memory: SubMemory) -> None:
                     "tool_args": json.dumps(message.get("tool_args") or {}, ensure_ascii=False),
                     "tool_call_id": message.get("tool_call_id", ""),
                     "created_at": message.get("created_at"),
-                    "payload": message.get("payload", {}),
                 }
                 pending[child["tool_call_id"] or child["tool_name"]] = child
                 children.append(child)
@@ -88,7 +88,8 @@ def _enrich_sub_agent(messages: list[dict], sub_memory: SubMemory) -> None:
                 key = message.get("tool_call_id", "") or message.get("tool_name", "")
                 if key in pending:
                     pending[key]["tool_result"] = message.get("content", "")
-                    pending[key]["payload"] = message.get("payload", {})
+                    pending[key]["code"] = message.get("code", "OK")
+                    pending[key]["attachments"] = message.get("attachments") or []
                 else:
                     children.append({
                         "id": message.get("id"),
@@ -98,7 +99,8 @@ def _enrich_sub_agent(messages: list[dict], sub_memory: SubMemory) -> None:
                         "tool_name": message.get("tool_name", ""),
                         "tool_call_id": message.get("tool_call_id", ""),
                         "created_at": message.get("created_at"),
-                    "payload": message.get("payload", {}),
+                        "code": message.get("code", "OK"),
+                        "attachments": message.get("attachments") or [],
                     })
         item["sub_agent_messages"] = children
 

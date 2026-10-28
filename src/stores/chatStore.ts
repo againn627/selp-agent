@@ -1,10 +1,11 @@
 import { useComposerDraftStore } from './composerDraftStore'
 import { create } from 'zustand'
-import type { ChatBubble, Message, SSEEvent, ContentPart, ContentPayload } from '@/types'
+import type { ChatBubble, Message, SSEEvent, ContentPart } from '@/types'
 import * as api from '@/services/api'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useUIStore } from '@/stores/uiStore'
 import { mergeHistory, reconcileHistory } from '@/utils/historyMerge'
+import { deriveStatus } from '@/utils/toolStatus'
 
 interface SubAgentLive {
   bubbleId: number
@@ -77,7 +78,8 @@ function applyToolEvent(bubbles: ChatBubble[], toolIds: Map<string, number>, eve
     tool_name: event.name ?? tool.tool_name,
     tool_args: event.args_json ?? tool.tool_args,
     tool_result: event.result ?? tool.tool_result,
-    payload: event.payload ?? tool.payload,
+    code: event.code ?? tool.code,
+    attachments: event.attachments ?? tool.attachments,
     loading: event.type === 'tool_result' ? false : tool.loading,
   }
   return existing ? bubbles.map((bubble) => bubble.id === tool.id ? updated : bubble) : [...bubbles, updated]
@@ -92,7 +94,8 @@ function messagesToBubbles(messages: Message[]): ChatBubble[] {
         id: nextId(),
         role: kind as 'user' | 'thinking' | 'assistant',
         content: message.content,
-        payload: message.payload,
+        attachments: message.attachments,
+        event_ids: message.event_ids,
         message_id: message.id,
         created_at: message.created_at,
       })
@@ -112,11 +115,13 @@ function messagesToBubbles(messages: Message[]): ChatBubble[] {
     if (!existing) bubbles.push(tool)
     if (kind === 'tool_result') {
       tool.tool_result = message.tool_result || message.content
-      tool.payload = message.payload
-      if (message.tool_name === 'call_agent' && message.payload?.status && message.payload.status !== 'ok') {
+      tool.code = message.code
+      tool.attachments = message.attachments
+      if (message.tool_name === 'call_agent' && message.code) {
+        const status = deriveStatus(message.code)
         const subAgent = bubbles.find((bubble) => bubble.role === 'sub_agent' && bubble.tool_call_id === message.tool_call_id)
-        if (subAgent) {
-          subAgent.status = message.payload.status === 'cancelled' ? 'stopped' : 'error'
+        if (subAgent && status !== 'ok') {
+          subAgent.status = status === 'cancelled' ? 'stopped' : 'error'
           subAgent.final_text = tool.tool_result
         }
       }
@@ -150,7 +155,7 @@ interface ChatState {
   oldestMessageId: number | null
   messageSessionId: string
   statusText: string
-  editingMessage: { sessionId: string; messageId: number; content: string; payload?: ContentPayload } | null
+  editingMessage: { sessionId: string; messageId: number; content: string; attachments?: ContentPart[] } | null
   loadMessages: (sessionId: string) => Promise<void>
   refreshContextTokens: (sessionId: string) => Promise<void>
   loadOlderMessages: (sessionId: string) => Promise<boolean>
@@ -396,7 +401,7 @@ export const useChatStore = create<ChatState>((set, get) => {
 
     startEditing: (sessionId, messageId, content) => {
       if (chatFor(sessionId).loading) return
-      set({ editingMessage: { sessionId, messageId, content, payload: chatFor(sessionId).bubbles.find(b => b.message_id === messageId)?.payload } })
+      set({ editingMessage: { sessionId, messageId, content, attachments: chatFor(sessionId).bubbles.find(b => b.message_id === messageId)?.attachments } })
     },
 
     cancelEditing: () => set({ editingMessage: null }),
@@ -450,14 +455,12 @@ export const useChatStore = create<ChatState>((set, get) => {
           updateSubChildren(chat, agent.bubbleId, (children) => children.map((bubble) => bubble.id === id ? { ...bubble, loading: false } : bubble))
           if (event.type === 'thinking_end') agent.thinkingId = null
           else agent.assistantId = null
-        } else if (event.type === 'tool_payload') {
+        } else if (event.type === 'tool_call' || event.type === 'tool_result') {
           updateSubChildren(chat, agent.bubbleId, (children) => applyToolEvent(children, agent.toolIds, event))
         } else if (event.type === 'tool_call_start') {
           const id = nextId()
           if (event.tool_call_id) agent.toolIds.set(event.tool_call_id, id)
           updateSubChildren(chat, agent.bubbleId, (children) => [...children, { id, role: 'tool', content: '', loading: true, tool_name: event.name, tool_call_id: event.tool_call_id }])
-        } else if (event.type === 'tool_call' || event.type === 'tool_result') {
-          updateSubChildren(chat, agent.bubbleId, (children) => applyToolEvent(children, agent.toolIds, event))
         }
         sync(sessionId)
         return
@@ -479,7 +482,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           break
         case 'user_message':
           useComposerDraftStore.getState().clear(sessionId)
-          chat.bubbles.push({ id: nextId(), role: 'user', content: event.text || '', payload: event.payload, message_id: event.message_id, created_at: Date.now() / 1000 })
+          chat.bubbles.push({ id: nextId(), role: 'user', content: event.text || '', attachments: event.attachments, message_id: event.message_id, created_at: Date.now() / 1000 })
           if (event.message_id) {
             chat.turnSummaries = [...chat.turnSummaries, {
               id: event.message_id,
@@ -488,7 +491,8 @@ export const useChatStore = create<ChatState>((set, get) => {
             }]
           }
           break
-        case 'tool_payload': {
+        case 'tool_call':
+        case 'tool_result': {
           chat.bubbles = applyToolEvent(chat.bubbles, chat.toolIds, event)
           break
         }
@@ -519,7 +523,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           break
         case 'memory_used':
           chat.bubbles = chat.bubbles.map((bubble) => bubble.id === chat.assistantId
-            ? { ...bubble, payload: { ...bubble.payload, event_ids: event.event_ids } } : bubble)
+            ? { ...bubble, event_ids: event.event_ids } : bubble)
           break
         case 'tool_call_start': {
           const id = nextId()

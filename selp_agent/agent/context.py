@@ -48,7 +48,7 @@ SYSTEM_PROMPT_TEMPLATE = """\
 - 使用 run_shell 执行预计会自行结束的命令，例如查询、构建和测试。
 - 使用 manage_background_process 启动服务器、代理、watch 等常驻进程；后续查询或停止时，传入启动结果返回的 process_id。
 - 使用命令工具说明中提供的解释器、语法和运行时路径，不根据习惯假定 Shell 类型。
-- run_shell 返回 status=ok 但带 command_failed 或 exit_code≠0，表示命令跑完但退出码非零（测试失败、git 冲突、rg 无匹配都属此类），这不是工具故障；先读 stdout/stderr 再判断。
+- run_shell 返回 status=ok 但 code=COMMAND_FAILED 或 exit_code≠0，表示命令跑完但退出码非零（测试失败、git 冲突、rg 无匹配都属此类），这不是工具故障；先读 stdout/stderr 再判断。
 - Selp Agent 自身工具和 Skill 可使用共享运行时。
 - 操作外部项目时，优先使用该项目已有的环境和依赖。仅在任务需要且环境缺失时，为项目创建环境并安装依赖，避免污染共享运行时。
 - 检查命令退出码和必要输出；启动服务后检查服务是否就绪。
@@ -197,7 +197,7 @@ def build_context(
         if kind == "user":
             messages.append({
                 "role": "user",
-                "content": render_content(item["content"], item.get("payload", {}).get("parts")),
+                "content": render_content(item["content"], item.get("attachments")),
             })
 
         elif kind == "assistant":
@@ -232,7 +232,7 @@ def build_context(
                 })
 
         elif kind == "tool_result":
-            content = render_content(item["content"], item.get("payload", {}).get("parts"))
+            content = render_content(item["content"], item.get("attachments"))
             messages.append({
                 "role": "tool",
                 "tool_call_id": item.get("tool_call_id") or "",

@@ -12,6 +12,7 @@ import uuid
 from starlette.websockets import WebSocketDisconnect
 from .config import USER_DATA_DIR
 from .tools.base import ToolDef, ToolResult
+from .tools.status import CODE_CANCELLED
 
 
 def object_schema(properties, required=()):
@@ -74,18 +75,18 @@ class BrowserBridge:
 
     def call(self, tool: str, arguments: dict, context: dict):
         if context.get("cancelled", {}).get("value"):
-            return ToolResult("浏览器操作已取消", status="cancelled")
+            return ToolResult("浏览器操作已取消", code=CODE_CANCELLED)
         waited = self.paused
         while self.paused:
             if context.get("cancelled", {}).get("value"):
-                return ToolResult("浏览器操作已取消", status="cancelled")
+                return ToolResult("浏览器操作已取消", code=CODE_CANCELLED)
             time.sleep(0.1)
         if waited:
-            return ToolResult("用户已交还浏览器。页面可能已变化，请先调用 read 重新观察，不要重复之前的点击。", status="error", data={"code": "USER_HANDOFF"})
+            return ToolResult("用户已交还浏览器。页面可能已变化，请先调用 read 重新观察，不要重复之前的点击。", code="USER_HANDOFF")
         session_id = context["session_id"]
         with self.lock:
             if self.owner and self.owner != session_id:
-                return ToolResult("浏览器正在被其他会话使用。", status="error", data={"code": "BROWSER_BUSY"})
+                return ToolResult("浏览器正在被其他会话使用。", code="BROWSER_BUSY")
             self.owner = session_id
             request_id = uuid.uuid4().hex
             future = concurrent.futures.Future()
@@ -98,19 +99,19 @@ class BrowserBridge:
             while True:
                 if context.get("cancelled", {}).get("value"):
                     self.release(session_id)
-                    return ToolResult("浏览器操作已取消", status="cancelled")
+                    return ToolResult("浏览器操作已取消", code=CODE_CANCELLED)
                 if time.monotonic() >= deadline:
                     self.release(session_id)
-                    return ToolResult("浏览器操作超时，结果未知。请重新读取页面确认状态后再操作。", status="error", data={"code": "RESULT_UNKNOWN"})
+                    return ToolResult("浏览器操作超时，结果未知。请重新读取页面确认状态后再操作。", code="RESULT_UNKNOWN")
                 try:
                     response = future.result(timeout=0.1)
                     break
                 except concurrent.futures.TimeoutError:
                     pass
             if response.get("error"):
-                return ToolResult(response["error"], status="error", data={"code": response.get("code", "BROWSER_ERROR")})
+                return ToolResult(response["error"], code=response.get("code", "BROWSER_ERROR"))
             data = response.get("result", {})
-            parts = []
+            attachments = []
             if encoded := data.pop("image", None):
                 image = base64.b64decode(encoded, validate=True)
                 if len(image) > 20 * 1024 * 1024 or not image.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -119,8 +120,8 @@ class BrowserBridge:
                 directory.mkdir(parents=True, exist_ok=True)
                 target = directory / f"{request_id}.png"
                 target.write_bytes(image)
-                parts.append({"type": "image", "path": str(target), "name": "网页截图"})
-            return ToolResult(json.dumps(data, ensure_ascii=False), parts=parts, data=data)
+                attachments.append({"type": "image", "path": str(target), "name": "网页截图"})
+            return ToolResult(json.dumps(data, ensure_ascii=False), attachments=attachments)
         finally:
             with self.lock:
                 self.pending.pop(request_id, None)

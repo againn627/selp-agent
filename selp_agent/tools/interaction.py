@@ -3,6 +3,7 @@ import json
 import time
 
 from .base import ToolDef, ToolResult
+from .status import CODE_CANCELLED, CODE_OK
 
 
 def register_interaction_tools(registry, backend):
@@ -12,7 +13,7 @@ def register_interaction_tools(registry, backend):
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             if (context or {}).get("cancelled", {}).get("value"):
-                return ToolResult("等待已取消", status="cancelled")
+                return ToolResult("等待已取消", code=CODE_CANCELLED)
             time.sleep(min(0.1, max(0, deadline - time.monotonic())))
         return ToolResult(f"已等待 {seconds:g} 秒。请检查目标状态。")
 
@@ -21,7 +22,7 @@ def register_interaction_tools(registry, backend):
 
     def request_user_input(title, fields, message="", context=None):
         result = backend.interactions.request(context, title, fields, message)
-        return ToolResult(json.dumps(result, ensure_ascii=False), status="cancelled" if result["status"] == "cancelled" else "ok")
+        return ToolResult(json.dumps(result, ensure_ascii=False), code=CODE_CANCELLED if result["status"] == "cancelled" else CODE_OK)
 
     registry.register(ToolDef("request_user_input", (
         "向用户显示表单，并阻塞等待提交或取消；等待期间主 Agent 不继续执行其他工具。"

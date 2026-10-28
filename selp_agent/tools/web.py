@@ -13,6 +13,7 @@ import httpx
 
 from ..logging_utils import get_logger
 from .base import ToolDef, ToolRegistry, ToolResult
+from .status import CODE_OK
 
 
 MAX_RESPONSE_BYTES = 5 * 1024 * 1024
@@ -122,9 +123,10 @@ def _decode_response(response: httpx.Response) -> str:
     return response.content.decode("utf-8", errors="replace")
 
 
-def _structured_result(data: dict, *, status: str = "ok") -> ToolResult:
-    # Both the model-visible result and persisted payload use the same fields.
-    return ToolResult(json.dumps(data, ensure_ascii=False, indent=2), status=status, data=data)
+def _structured_result(data: dict, *, code: str = CODE_OK) -> ToolResult:
+    # 正文就是 JSON；code 只在正文里出现一次，不再另存副本。
+    text = json.dumps({**data, "code": code} if code != CODE_OK else data, ensure_ascii=False, indent=2)
+    return ToolResult(text, code=code)
 
 
 def _render_response(response: httpx.Response, raw_html: bool) -> ToolResult:
@@ -179,8 +181,8 @@ def _fetch_error(error: Exception, url: str, attempts: int) -> ToolResult:
     logger.warning("web_fetch failed: code=%s attempts=%s", code, attempts)
     return _structured_result({
         "url": url, "status_code": error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None,
-        "content": "", "images": [], "code": code, "error": detail, "attempts": attempts,
-    }, status="error")
+        "content": "", "images": [], "error": detail, "attempts": attempts,
+    }, code=code)
 
 
 async def _web_fetch(url: str, raw_html: bool = False) -> ToolResult:
@@ -205,10 +207,10 @@ async def _web_fetch(url: str, raw_html: bool = False) -> ToolResult:
                                                  or content_type == "application/javascript"):
                             return _structured_result({
                                 "url": str(response.url), "status_code": response.status_code,
-                                "content": "", "images": [], "code": "UNSUPPORTED_CONTENT_TYPE",
+                                "content": "", "images": [],
                                 "error": f"该地址返回 {content_type}，不是网页文本。请使用浏览器查看或下载文件。",
                                 "content_type": content_type, "attempts": attempts,
-                            }, status="error")
+                            }, code="UNSUPPORTED_CONTENT_TYPE")
                         body = bytearray()
                         async for chunk in response.aiter_bytes():
                             body.extend(chunk)

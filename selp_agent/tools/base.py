@@ -10,25 +10,32 @@ from typing import Any, Callable
 
 from ..logging_utils import get_logger
 from .aliases import normalize_arguments
+from .status import CODE_OK, derive_status
 
 
 @dataclass
 class ToolResult:
+    """工具结果。
+
+    text 是模型和界面看到的唯一正文；code 是唯一的成败语义；
+    attachments 只放附件引用（图片路径），不放正文。
+    """
+
     text: str
-    parts: list[dict] = field(default_factory=list)
-    status: str = "ok"
-    data: dict = field(default_factory=dict)
+    code: str = CODE_OK
+    attachments: list[dict] = field(default_factory=list)
+
+    @property
+    def status(self) -> str:
+        return derive_status(self.code)
 
     @classmethod
-    def error(cls, text: str, code: str = "TOOL_ERROR", **data: Any) -> ToolResult:
-        return cls(text, status="error", data={"code": code, **data})
+    def error(cls, text: str, code: str = "TOOL_ERROR") -> ToolResult:
+        return cls(text, code=code)
 
     def model_content(self) -> str | list[dict]:
         from ..llm.vision import render_content
-        return render_content(self.text, self.parts)
-
-    def payload(self) -> dict:
-        return {"parts": self.parts, "status": self.status, "data": self.data}
+        return render_content(self.text, self.attachments)
 
 
 class ToolDef:
@@ -88,7 +95,7 @@ class ToolRegistry:
         # additionalProperties 直接判为参数错误；未登记的键仍原样交给 schema。
         kwargs, normalize_error, notes = normalize_arguments(name, kwargs, context)
         if normalize_error:
-            return ToolResult.error(f"工具参数错误: {normalize_error}", "INVALID_ARGUMENT", field="arguments")
+            return ToolResult.error(f"工具参数错误: {normalize_error}", "INVALID_ARGUMENT")
         try:
             Draft202012Validator(tool.parameters).validate(kwargs)
             self.logger.info("执行工具: %s", name)
@@ -110,7 +117,7 @@ class ToolRegistry:
                     '；格式：{"path":"src/example.ts","edits":[{"old_string":"原文","new_string":"新文"}]}，'
                     "或在每一项 edits 内各自写 path。"
                 )
-            return ToolResult.error(f"工具参数错误（{location}）: {e.message}{hint}", "INVALID_ARGUMENT", field=location)
+            return ToolResult.error(f"工具参数错误（{location}）: {e.message}{hint}", "INVALID_ARGUMENT")
         except Exception as e:
             self.logger.error("工具执行异常: %s type=%s", name, type(e).__name__)
             return ToolResult.error(f"工具执行错误: {e}", "EXECUTION_ERROR")

@@ -97,7 +97,7 @@ class ConversationHistory:
             condition = "id >= ? AND id <= ? AND kind != 'thinking'"
             params = (turn["start_message_id"], turn["end_message_id"])
         rows = self.store.fetchall(
-            """SELECT id, role, kind, created_at, payload_json, tool_name, tool_call_id, tool_args_json,
+            """SELECT id, role, kind, created_at, code, attachments, tool_name, tool_call_id, tool_args_json,
                       LENGTH(content) AS total_chars,
                       CASE WHEN kind = 'tool_result' AND LENGTH(content) > ? THEN '' ELSE content END AS content
                FROM messages WHERE session_id = ? AND """ + condition + " ORDER BY id",
@@ -105,8 +105,8 @@ class ConversationHistory:
         )
         messages = []
         for row in rows:
-            item = {key: row[key] for key in ("id", "role", "kind", "created_at", "content")}
-            item["payload"] = json.loads(row["payload_json"])
+            item = {key: row[key] for key in ("id", "role", "kind", "created_at", "content", "code")}
+            item["attachments"] = json.loads(row["attachments"] or "[]")
             if row["kind"] == "tool_call":
                 item.update(tool_name=row["tool_name"], arguments=json.loads(row["tool_args_json"] or "{}"))
             elif row["kind"] == "tool_result":

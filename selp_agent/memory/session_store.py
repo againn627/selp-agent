@@ -81,17 +81,21 @@ class SessionStore:
         tool_args: dict[str, Any] | None = None,
         tool_call_id: str | None = None,
         sub_session_id: str | None = None,
-        payload: dict | None = None,
+        code: str = "OK",
+        attachments: list[dict[str, Any]] | None = None,
+        event_ids: list[str] | None = None,
     ) -> int:
         now = time.time()
         args_json = json.dumps(tool_args or {}, ensure_ascii=False)
         cursor = self.db.execute(
             """
             INSERT INTO messages (
-                session_id, role, kind, content, tool_name, tool_args_json, tool_call_id, sub_session_id, payload_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                session_id, role, kind, content, code, attachments, event_ids,
+                tool_name, tool_args_json, tool_call_id, sub_session_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (session_id, role, kind, content, tool_name, args_json, tool_call_id, sub_session_id, json.dumps(payload or {}, ensure_ascii=False), now),
+            (session_id, role, kind, content, code, json.dumps(attachments or [], ensure_ascii=False),
+             json.dumps(event_ids or [], ensure_ascii=False), tool_name, args_json, tool_call_id, sub_session_id, now),
         )
         self.touch_session(session_id)
         message_id = int(cursor.lastrowid)
@@ -112,7 +116,7 @@ class SessionStore:
         before_message_id: int | None = None,
     ) -> list[dict[str, Any]]:
         sql = """
-            SELECT id, role, kind, content, tool_name, tool_args_json, tool_call_id, sub_session_id, payload_json, created_at
+            SELECT id, role, kind, content, code, attachments, event_ids, tool_name, tool_args_json, tool_call_id, sub_session_id, created_at
             FROM messages
             WHERE session_id = ?
         """
@@ -180,7 +184,7 @@ class SessionStore:
     def get_first_user_message(self, session_id: str) -> dict[str, Any] | None:
         row = self.db.fetchone(
             """
-            SELECT id, role, kind, content, tool_name, tool_args_json, tool_call_id, sub_session_id, payload_json, created_at
+            SELECT id, role, kind, content, code, attachments, event_ids, tool_name, tool_args_json, tool_call_id, sub_session_id, created_at
             FROM messages
             WHERE session_id = ? AND role = 'user' AND kind = 'user'
             ORDER BY id ASC
@@ -327,7 +331,7 @@ class SessionStore:
         limit: int | None = None,
     ) -> list[dict[str, Any]]:
         sql = """
-            SELECT id, role, kind, content, tool_name, tool_args_json, tool_call_id, sub_session_id, payload_json, created_at
+            SELECT id, role, kind, content, code, attachments, event_ids, tool_name, tool_args_json, tool_call_id, sub_session_id, created_at
             FROM messages
             WHERE session_id = ? AND id > ?
             ORDER BY id ASC
@@ -398,7 +402,9 @@ class SessionStore:
             "role": row["role"],
             "kind": row["kind"],
             "content": row["content"] or "",
-            "payload": json.loads(row["payload_json"]),
+            "code": row["code"],
+            "attachments": json.loads(row["attachments"] or "[]"),
+            "event_ids": json.loads(row["event_ids"] or "[]"),
             "tool_name": row["tool_name"],
             "tool_args": json.loads(row["tool_args_json"] or "{}"),
             "tool_call_id": row["tool_call_id"],

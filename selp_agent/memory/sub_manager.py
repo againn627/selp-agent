@@ -56,7 +56,6 @@ class SubMemory:
         name: str,
         args: dict[str, Any],
         tool_call_id: str | None = None,
-        payload: dict | None = None,
     ) -> int:
         content = f"调用工具 {name}({json.dumps(args, ensure_ascii=False)[:1000]})"
         return self._add_message(
@@ -71,12 +70,14 @@ class SubMemory:
         result: str,
         llm: Any | None = None,
         tool_call_id: str | None = None,
-        payload: dict | None = None,
+        code: str = "OK",
+        attachments: list[dict[str, Any]] | None = None,
     ) -> int:
         content = self.format_large_tool_result(session_id, tool_call_id, result)
         return self._add_message(
             session_id, "tool", "tool_result", content,
-            tool_name=name, tool_call_id=tool_call_id, payload=payload,
+            tool_name=name, tool_call_id=tool_call_id,
+            code=code, attachments=attachments,
         )
 
     def format_large_tool_result(self, session_id: str, tool_call_id: str | None, result: str) -> str:
@@ -112,7 +113,7 @@ class SubMemory:
     def get_messages_since(self, session_id: str, after_message_id: int = 0) -> list[dict[str, Any]]:
         rows = self.store.fetchall(
             """
-            SELECT id, role, kind, content, tool_name, tool_args_json, tool_call_id, payload_json, created_at
+            SELECT id, role, kind, content, code, attachments, tool_name, tool_args_json, tool_call_id, created_at
             FROM sub_messages
             WHERE sub_session_id = ? AND id > ?
             ORDER BY id ASC
@@ -130,18 +131,20 @@ class SubMemory:
         tool_name: str | None = None,
         tool_args: dict[str, Any] | None = None,
         tool_call_id: str | None = None,
-        payload: dict | None = None,
+        code: str = "OK",
+        attachments: list[dict[str, Any]] | None = None,
     ) -> int:
         now = time.time()
         cursor = self.store.execute(
             """
             INSERT INTO sub_messages
-                (sub_session_id, role, kind, content, tool_name, tool_args_json, tool_call_id, payload_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (sub_session_id, role, kind, content, code, attachments, tool_name, tool_args_json, tool_call_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                session_id, role, kind, content, tool_name,
-                json.dumps(tool_args or {}, ensure_ascii=False), tool_call_id or "", json.dumps(payload or {}, ensure_ascii=False), now,
+                session_id, role, kind, content, code,
+                json.dumps(attachments or [], ensure_ascii=False),
+                tool_name, json.dumps(tool_args or {}, ensure_ascii=False), tool_call_id or "", now,
             ),
         )
         self.store.execute(
@@ -157,7 +160,8 @@ class SubMemory:
             "role": row["role"],
             "kind": row["kind"],
             "content": row["content"] or "",
-            "payload": json.loads(row["payload_json"]),
+            "code": row["code"],
+            "attachments": json.loads(row["attachments"] or "[]"),
             "tool_name": row["tool_name"],
             "tool_args": json.loads(row["tool_args_json"] or "{}"),
             "tool_call_id": row["tool_call_id"],

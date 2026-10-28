@@ -1,7 +1,6 @@
 export interface CopyContextMenuData { id: string; x: number; y: number; text: boolean; image: boolean }
 export interface ContentPart { type: 'image' | 'file' | 'directory'; path: string; name?: string }
 export interface WorkspaceFilePreview { kind: 'image' | 'pdf' | 'text' | 'unsupported' | 'missing' | 'error'; content: string; url?: string }
-export interface ContentPayload { parts?: ContentPart[]; status?: 'ok' | 'error' | 'cancelled'; data?: Record<string, unknown>; event_ids?: string[] }
 export interface BrowserTab { id: string; projectId: string; sessionId: string; url: string; title: string; back: boolean; forward: boolean }
 export interface BrowserState { tabs: BrowserTab[]; activeId: string; paused: boolean; owner: string; status: string }
 export interface FormField { name: string; label: string; type: 'text' | 'textarea' | 'number' | 'select' | 'multiselect' | 'boolean' | 'password'; required?: boolean; options?: string[] }
@@ -70,7 +69,9 @@ export interface Message {
   kind?: string
   tool_name?: string
   tool_args?: string | Record<string, unknown>
-  payload?: ContentPayload
+  code?: string
+  attachments?: ContentPart[]
+  event_ids?: string[]
   tool_result?: string
   tool_call_id?: string
   turn_id?: string
@@ -91,14 +92,15 @@ export type SSEEventType =
   | 'usage'
   | 'finished' | 'error'
   | 'cancelled'
-  | 'changes_updated' | 'tool_payload' | 'interaction_updated'
+  | 'changes_updated' | 'interaction_updated'
   | 'sub_agent_start' | 'sub_agent_end'
 
 export interface SSEEvent {
   event_ids?: string[]
   prompt_tokens?: number
   cached_tokens?: number | null
-  payload?: ContentPayload
+  code?: string
+  attachments?: ContentPart[]
   request_id?: string
   type: SSEEventType
   run_id?: string
@@ -130,7 +132,9 @@ export interface ChatBubble {
   message_id?: number
   tool_name?: string
   tool_args?: string
-  payload?: ContentPayload
+  code?: string
+  attachments?: ContentPart[]
+  event_ids?: string[]
   tool_result?: string
   tool_call_id?: string
   agent_type?: string

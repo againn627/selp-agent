@@ -157,7 +157,7 @@ def generate_session_title(session_id: str, req: GenerateTitleReq) -> dict[str, 
 
     source = _normalize(req.text)
     first = backend.store.sessions.get_first_user_message(session_id)
-    has_attachments = bool(first and first.get("payload", {}).get("parts"))
+    has_attachments = bool(first and first.get("attachments"))
     if (
         not source and not has_attachments
         or backend.store.sessions.count_user_messages(session_id) != 1

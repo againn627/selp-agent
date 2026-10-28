@@ -76,13 +76,13 @@ class MemoryManager:
     def create_session(self, title: str = "默认会话") -> str:
         return self.store.sessions.create_session(project_id=self.project_id, title=title)
 
-    def record_user_message(self, session_id: str, content: str, payload: dict | None = None) -> int:
+    def record_user_message(self, session_id: str, content: str, attachments: list[dict[str, Any]] | None = None) -> int:
         return self.store.sessions.add_message(
             session_id=session_id,
             role="user",
             kind="user",
             content=content,
-            payload=payload,
+            attachments=attachments,
         )
 
     def record_assistant_message(
@@ -90,14 +90,14 @@ class MemoryManager:
         session_id: str,
         content: str,
         llm: Any | None = None,
-        payload: dict | None = None,
+        event_ids: list[str] | None = None,
     ) -> int:
         return self.store.sessions.add_message(
             session_id=session_id,
             role="assistant",
             kind="assistant",
             content=content,
-            payload=payload,
+            event_ids=event_ids,
         )
 
     def record_thinking(
@@ -186,7 +186,8 @@ class MemoryManager:
         llm: Any | None = None,
         tool_call_id: str | None = None,
         sub_session_id: str | None = None,
-        payload: dict | None = None,
+        code: str = "OK",
+        attachments: list[dict[str, Any]] | None = None,
     ) -> int:
         content = self.format_large_tool_result(session_id, tool_call_id, result)
         message_id = self.store.sessions.add_message(
@@ -197,7 +198,8 @@ class MemoryManager:
             tool_name=name,
             tool_call_id=tool_call_id,
             sub_session_id=sub_session_id,
-            payload=payload,
+            code=code,
+            attachments=attachments,
         )
         return message_id
 
@@ -567,7 +569,7 @@ class MemoryManager:
             else:
                 prefix = "用户" if m.get("role") == "user" else "助手"
                 lines.append(f"{prefix}: {m['content']}")
-            for part in m.get("payload", {}).get("parts", []):
+            for part in m.get("attachments") or []:
                 lines.append(f"附件引用（{part['type']}）：{part['path']}")
         dialogue_text = "\n\n".join(lines)
 

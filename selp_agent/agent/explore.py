@@ -7,6 +7,7 @@ from typing import Any, Callable
 from ..logging_utils import get_logger
 from ..memory.sub_manager import SubMemory
 from ..tools.base import ToolResult
+from ..tools.status import CODE_CANCELLED, CODE_OK
 from .loop import run_agent_sync
 
 logger = get_logger("selp_agent.agent.explore")
@@ -77,7 +78,9 @@ def run_explore_agent(
             "text_end": lambda: emit({"type": "text_end"}),
             "tool_call_start": lambda name, tcid: emit({"type": "tool_call_start", "name": name, "tool_call_id": tcid}),
             "tool_call": lambda name, args, tcid: emit({"type": "tool_call", "name": name, "args_json": args, "tool_call_id": tcid}),
-            "tool_result": lambda name, result, tcid: emit({"type": "tool_result", "name": name, "result": result, "tool_call_id": tcid}),
+            "tool_result": lambda name, result, tcid, code, attachments: emit(
+                {"type": "tool_result", "name": name, "result": result, "tool_call_id": tcid,
+                 "code": code, "attachments": attachments}),
             "finished": lambda text: result_buffer.append(text),
             "error": on_error,
         }
@@ -114,4 +117,4 @@ def run_explore_agent(
     })
 
     return ToolResult(final_text or "探索未返回结果",
-                      status="cancelled" if stopped else "error" if status == "error" else "ok")
+                      code=CODE_CANCELLED if stopped else "AGENT_FAILED" if status == "error" else CODE_OK)

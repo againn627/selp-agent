@@ -27,6 +27,7 @@ from ..logging_utils import get_logger
 from ..llm.provider import ModelProvider
 from ..memory.citation import MemoryCitationStream, citation_ids, existing_event_ids
 from ..tools.base import ToolRegistry, ToolResult
+from ..tools.status import CODE_CANCELLED
 from ..tools.agent import runs_in_parallel
 
 
@@ -255,10 +256,7 @@ def _execute_turn(
     def _persist_assistant(text: str) -> None:
         if text:
             try:
-                if used_event_ids:
-                    memory.record_assistant_message(session_id, text, payload={"event_ids": used_event_ids})
-                else:
-                    memory.record_assistant_message(session_id, text)
+                memory.record_assistant_message(session_id, text, event_ids=used_event_ids or None)
             except Exception:
                 logger.exception("持久化 assistant 消息失败")
 
@@ -427,7 +425,7 @@ def _execute_turn(
                     if call["error"]:
                         return ToolResult.error(call["error"], "INVALID_ARGUMENT"), None
                     if cancelled["value"]:
-                        return ToolResult("任务已取消", status="cancelled"), None
+                        return ToolResult("任务已取消", code=CODE_CANCELLED), None
                     try:
                         tool_context: dict[str, Any] = {
                             "session_id": session_id,
@@ -475,12 +473,13 @@ def _execute_turn(
                         logger.exception("工具结果格式化失败，使用原始结果: name=%s tool_call_id=%s", name, tool_call_id)
                         display_result = raw_result
                     logger.info("Agent 工具执行完成: name=%s tool_call_id=%s", name, tool_call_id)
-                    payload = result.payload()
-                    if payload and (raw_cb := cb.get("_raw")):
-                        raw_cb({"type": "tool_payload", "tool_call_id": tool_call_id, "payload": payload})
-                    _emit(cb.get("tool_result"), name, raw_result, tool_call_id)
+                    _emit(cb.get("tool_result"), name, raw_result, tool_call_id, result.code, result.attachments)
                     try:
-                        result_kwargs: dict[str, Any] = {"tool_call_id": tool_call_id, "payload": payload}
+                        result_kwargs: dict[str, Any] = {
+                            "tool_call_id": tool_call_id,
+                            "code": result.code,
+                            "attachments": result.attachments,
+                        }
                         if name == "call_agent" and sub_session_id:
                             result_kwargs["sub_session_id"] = sub_session_id
                         memory.record_tool_result(session_id, name, raw_result, **result_kwargs)
@@ -488,7 +487,8 @@ def _execute_turn(
                         logger.exception("持久化 tool_result 失败")
                     messages.append({
                         "role": "tool", "tool_call_id": tool_call_id,
-                        "content": ToolResult(display_result, parts=result.parts).model_content(),
+                        "content": result.model_content() if display_result == raw_result
+                        else ToolResult(display_result, attachments=result.attachments).model_content(),
                     })
 
                 # 相邻的只读探索 Agent 并行；其他工具是顺序屏障。

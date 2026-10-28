@@ -28,6 +28,6 @@ export function isPastedImagePath(value: string): boolean {
   return /^pasted-\d+-[a-z0-9]+\.[^.]+$/i.test(filename)
 }
 
-export function parseMessageAttachments(content: string, payload?: import('@/types').ContentPayload): { text: string; attachments: PathAttachment[] } {
-  return { text: content, attachments: (payload?.parts || []).map(part => ({kind: part.type, path: part.path, name: part.name})) }
+export function parseMessageAttachments(content: string, attachments?: import('@/types').ContentPart[]): { text: string; attachments: PathAttachment[] } {
+  return { text: content, attachments: (attachments || []).map(part => ({kind: part.type, path: part.path, name: part.name})) }
 }

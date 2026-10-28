@@ -149,7 +149,8 @@ class _TaskMemory:
 
     def record_tool_result(self, session_id: str, name: str, result: str, tool_call_id: str | None = None, **kwargs: Any) -> None:
         self.messages.append({"role": "tool", "kind": "tool_result", "content": self.format_large_tool_result(session_id, tool_call_id, result),
-                              "tool_name": name, "tool_call_id": tool_call_id, "payload": kwargs.get("payload", {})})
+                              "tool_name": name, "tool_call_id": tool_call_id,
+                              "attachments": kwargs.get("attachments") or []})
         self._record_step("tool_result", result, tool_name=name, tool_call_id=tool_call_id)
 
     def _record_step(self, kind: str, content: str = "", *, tool_name: str = "",

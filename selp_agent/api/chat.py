@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 from pathlib import Path
-from ..config import USER_DATA_DIR
-from ..llm.vision import IMAGE_EXTENSIONS, MAX_IMAGE_BYTES
+from ..attachments import AttachmentError, store_image
+from ..llm.vision import IMAGE_EXTENSIONS
 import json
 import queue
 import threading
@@ -65,8 +64,9 @@ class _EventBridge:
         self._put({"type": "tool_call_start", "name": name, "tool_call_id": tool_call_id})
     def cb_tool_call(self, name, args_json, tool_call_id):
         self._put({"type": "tool_call", "name": name, "args_json": args_json, "tool_call_id": tool_call_id})
-    def cb_tool_result(self, name, result, tool_call_id):
-        self._put({"type": "tool_result", "name": name, "result": result, "tool_call_id": tool_call_id})
+    def cb_tool_result(self, name, result, tool_call_id, code="OK", attachments=None):
+        self._put({"type": "tool_result", "name": name, "result": result, "tool_call_id": tool_call_id,
+                   "code": code, "attachments": attachments or []})
     def cb_compact_start(self): self._put({"type": "compact_start"})
     def cb_compact_end(self): self._put({"type": "compact_end"})
 
@@ -121,16 +121,12 @@ async def send_message(session_id: str, req: SendMessageReq) -> StreamingRespons
             raise HTTPException(400, f"附件不存在：{source.name}")
         item.name = item.name or source.name
         if source.suffix.lower() in IMAGE_EXTENSIONS and source.is_file():
-            if source.stat().st_size > MAX_IMAGE_BYTES:
-                raise HTTPException(400, "图片不能超过20MB")
-            image = source.read_bytes()
-            directory = USER_DATA_DIR / "attachments"
-            directory.mkdir(parents=True, exist_ok=True)
-            target = directory / f"{hashlib.sha256(image).hexdigest()}{source.suffix.lower()}"
-            if not target.exists():
-                target.write_bytes(image)
-            item.path, item.type = str(target), "image"
+            try:
+                item.path, item.type = str(store_image(source)), "image"
+            except AttachmentError as exc:
+                raise HTTPException(400, str(exc)) from exc
     text = req.text.strip()
+    attachments = [item.model_dump() for item in req.attachments]
     if not text and not req.attachments:
         raise HTTPException(400, "消息内容不能为空")
     try:
@@ -139,8 +135,7 @@ async def send_message(session_id: str, req: SendMessageReq) -> StreamingRespons
         raise HTTPException(409 if "正在运行" in str(exc) else 400, str(exc)) from exc
 
     try:
-        payload = {"parts": [item.model_dump() for item in req.attachments]}
-        message_id = run.memory.record_user_message(session_id, text, payload)
+        message_id = run.memory.record_user_message(session_id, text, attachments)
         # 新一轮请求开始后，旧上下文值只保留在前端暂时展示；完成后由实际 usage 或估算值覆盖。
         run.memory.store.sessions.invalidate_context_tokens(session_id)
     except Exception:
@@ -149,7 +144,7 @@ async def send_message(session_id: str, req: SendMessageReq) -> StreamingRespons
 
     event_queue: queue.Queue = queue.Queue()
     bridge = _EventBridge(event_queue, run.run_id, run.project.project_id, session_id)
-    bridge._put({"type": "user_message", "message_id": message_id, "text": text, "payload": payload})
+    bridge._put({"type": "user_message", "message_id": message_id, "text": text, "attachments": attachments})
 
     def start_agent() -> None:
         runner: AgentRunner | None = None

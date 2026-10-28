@@ -9,8 +9,9 @@ import tempfile
 from pathlib import Path
 
 from .base import ToolDef, ToolRegistry, ToolResult
+from .status import CODE_CANCELLED
+from ..attachments import AttachmentError, store_image
 from ..config import resolve_project_path
-from ..llm.vision import IMAGE_EXTENSIONS, MAX_IMAGE_BYTES, image_data_url
 from ..memory.file_memory import RULES_PATH
 from ..text_edit import compare_text, replace_text
 
@@ -68,8 +69,7 @@ def _read_file(path: str, lines: int = 200, offset: int = 1, column: int = 1, co
         # 模型常用 read_file 试探目录；直接回目录清单，省一次 list_files 调用。
         names = sorted(os.listdir(p))[:50]
         listing = "\n".join(f"  {name}{'/' if (p / name).is_dir() else ''}" for name in names)
-        return ToolResult(f"{p} 是目录，不是文件。以下为目录内容（最多 50 项）：\n{listing}\n改用 read_file 读取具体文件，或用 list_files/glob_files 浏览。",
-                          data={"path": str(p), "is_directory": True})
+        return ToolResult(f"{p} 是目录，不是文件。以下为目录内容（最多 50 项）：\n{listing}\n改用 read_file 读取具体文件，或用 list_files/glob_files 浏览。")
     try:
         with open(p, encoding="utf-8-sig") as f:
             all_lines = f.read().splitlines()
@@ -114,7 +114,7 @@ def _read_file(path: str, lines: int = 200, offset: int = 1, column: int = 1, co
         }
         data = {**metadata, "content": "\n".join(content),
                 "note": "行号和列位置前缀仅供定位，不属于源码；edit_file 的 old_string 不要包含这些前缀。"}
-        return ToolResult(json.dumps(data, ensure_ascii=False, indent=2), data=metadata)
+        return ToolResult(json.dumps(data, ensure_ascii=False, indent=2))
     except UnicodeDecodeError:
         return ToolResult.error(f"无法以文本方式读取: {p}")
     except Exception as e:
@@ -128,19 +128,11 @@ def _read_image(path: str, context=None) -> str | ToolResult:
         return ToolResult.error(str(exc))
     if _is_restricted_path(p):
         return ToolResult.error(f"不允许访问 selp-agent 项目目录: {p}")
-    if not p.is_file():
-        return ToolResult.error(f"图片文件不存在: {p}")
-    if p.suffix.lower() not in IMAGE_EXTENSIONS:
-        return ToolResult.error(f"不支持的图片格式: {p.suffix}")
     try:
-        if p.stat().st_size > MAX_IMAGE_BYTES:
-            return ToolResult.error(f"图片超过 {MAX_IMAGE_BYTES // 1024 // 1024} MB 限制: {p}")
-    except OSError as exc:
-        return ToolResult.error(f"读取图片失败: {exc}")
-    image_url = image_data_url(str(p))
-    if image_url is None:
-        return ToolResult.error(f"读取图片失败: {p}")
-    return ToolResult(f"已读取图片：{p}", parts=[{"type": "image", "path": str(p)}])
+        stored = store_image(p)
+    except AttachmentError as exc:
+        return ToolResult.error(str(exc))
+    return ToolResult(f"已读取图片：{p}", attachments=[{"type": "image", "path": str(stored), "name": p.name}])
 
 
 def _write_text(path: Path, content: str, recorder) -> None:
@@ -191,7 +183,7 @@ def _write_file(path: str, content: str, context=None) -> str | ToolResult:
         _write_text(p, content, recorder)
         change = {"path": str(p), "status": "modified" if existed else "added",
                   **_change_statistics(original, content.encode("utf-8"))}
-        return ToolResult("已更新以下文件：\n" + _change_line(change), data={"changes": [change]})
+        return ToolResult("已更新以下文件：\n" + _change_line(change))
     except Exception as e:
         return ToolResult.error(f"写入失败: {e}")
 
@@ -270,7 +262,7 @@ def _edit_file(edits: list[dict], context=None) -> ToolResult:
     context = context or {}
     cancelled = context.get("cancelled") or {}
     if cancelled.get("value"):
-        return ToolResult("编辑已取消，未修改任何文件。", status="cancelled")
+        return ToolResult("编辑已取消，未修改任何文件。", code=CODE_CANCELLED)
     try:
         if not edits:
             raise ValueError("edits 不能为空")
@@ -283,7 +275,7 @@ def _edit_file(edits: list[dict], context=None) -> ToolResult:
         for path, content in after.items() if content != before[path]
     ]
     if not changes:
-        return ToolResult("无需修改。", data={"changes": []})
+        return ToolResult("无需修改。")
     applied: list[dict] = []
     recorder = context.get("change_recorder")
 
@@ -294,7 +286,7 @@ def _edit_file(edits: list[dict], context=None) -> ToolResult:
         path = Path(change["path"])
         if cancelled.get("value"):
             text = "编辑已取消。" + ("\n已完成以下文件：\n" + summary() if applied else "未修改任何文件。")
-            return ToolResult(text, status="cancelled", data={"changes": applied})
+            return ToolResult(text, code=CODE_CANCELLED)
         try:
             current = path.read_bytes() if path.exists() else None
             if current != before[path]:
@@ -309,8 +301,8 @@ def _edit_file(edits: list[dict], context=None) -> ToolResult:
         except (ValueError, OSError) as exc:
             text = f"写入失败：{path}：{exc}"
             text += "\n已完成以下文件：\n" + summary() if applied else "\n未修改任何文件。"
-            return ToolResult.error(text, "EDIT_APPLY_FAILED", changes=applied, failed_path=str(path))
-    return ToolResult("已更新以下文件：\n" + summary(), data={"changes": applied})
+            return ToolResult.error(text, "EDIT_APPLY_FAILED")
+    return ToolResult("已更新以下文件：\n" + summary())
 
 
 def _list_files(path: str = ".", context=None) -> str | ToolResult:

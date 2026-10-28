@@ -33,20 +33,19 @@ class ExtensionRegistry:
         item = self.extensions.get(extension)
         target = item["tools"].get(tool) if item else None
         if not target:
-            return ToolResult("扩展或工具不存在，请通过 extension_tools 查询。", status="error", data={"code": "UNKNOWN_TOOL"})
+            return ToolResult("扩展或工具不存在，请通过 extension_tools 查询。", code="UNKNOWN_TOOL")
         # 扩展工具与普通工具是两套校验入口，归一化必须在这里也做一次，
         # 否则浏览器工具的兼容处理（如 tabs 缺省 action）永远不会生效。
         arguments, normalize_error, _notes = normalize_extension_arguments(extension, tool, arguments, context)
         if normalize_error:
-            return ToolResult(normalize_error, status="error", data={"code": "INVALID_ARGUMENT", "field": "arguments"})
+            return ToolResult(normalize_error, code="INVALID_ARGUMENT")
         errors = sorted(Draft202012Validator(target.parameters).iter_errors(arguments), key=lambda e: str(list(e.path)))
         if errors:
             error = errors[0]
-            return ToolResult(error.message, status="error", data={"code": "INVALID_ARGUMENT", "field": ".".join(map(str, error.path))})
+            location = ".".join(map(str, error.path))
+            return ToolResult(f"{error.message}（参数: {location}）" if location else error.message, code="INVALID_ARGUMENT")
         result = target.handler(context=context, **arguments)
-        result = result if isinstance(result, ToolResult) else ToolResult(str(result))
-        result.data["operation"] = f"{extension}.{tool}"
-        return result
+        return result if isinstance(result, ToolResult) else ToolResult(str(result))
 
     def register_tools(self, registry):
         registry.register(ToolDef("extension_tools", (

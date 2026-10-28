@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from .base import ToolDef, ToolRegistry, ToolResult
+from .status import CODE_CANCELLED, CODE_COMMAND_FAILED, CODE_OK, derive_status
 from ..config import USER_DATA_DIR, get_work_dir
 from ..logging_utils import (
     BACKGROUND_LOG_BACKUPS,
@@ -45,7 +46,7 @@ RUN_SHELL_DESCRIPTION = """\
 返回简洁文本：执行状态、退出码，以及非空的标准输出和标准错误；失败时附错误码和必要说明。
 移除终端颜色控制码；stdout/stderr 各最多返回 12000 字符，发生截断时明确提示。
 需要确认退出码的命令单独执行，避免后续命令掩盖失败。
-命令跑完但退出码非零（测试未通过、git 冲突、rg 无匹配等）属于命令结果，不是工具故障：status 仍为 ok，data.command_failed=true 且 data.exit_code 为真实退出码，请读 stdout/stderr 判断下一步。
+命令跑完但退出码非零（测试未通过、git 冲突、rg 无匹配等）属于命令结果，不是工具故障：code=COMMAND_FAILED，正文首行写着退出码，请读 stdout/stderr 判断下一步。
 """
 
 BACKGROUND_PROCESS_DESCRIPTION = """\
@@ -169,38 +170,33 @@ _ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|
 
 
 def _shell_result(environment: dict[str, str], exit_code: int | None, stdout: bytes = b"", stderr: bytes = b"",
-                  *, status: str = "ok", message: str = "", code: str = "", command_failed: bool = False) -> ToolResult:
+                  *, code: str = CODE_OK, message: str = "") -> ToolResult:
+    """组装前台命令结果；正文一次拼好，不再另存一份结构化副本。"""
     stdout_text = _ANSI_ESCAPE_RE.sub("", _safe_decode(stdout))
     stderr_text = _ANSI_ESCAPE_RE.sub("", _safe_decode(stderr))
-    metadata = {
-        **environment, "exit_code": exit_code,
-        "stdout_truncated": len(stdout_text) > 12_000,
-        "stderr_truncated": len(stderr_text) > 12_000,
-        "stdout": stdout_text[:12_000], "stderr": stderr_text[:12_000],
-    }
+    stdout_truncated = len(stdout_text) > 12_000
+    stderr_truncated = len(stderr_text) > 12_000
+    stdout_text, stderr_text = stdout_text[:12_000], stderr_text[:12_000]
+    command_failed = code == CODE_COMMAND_FAILED
+    state = {"ok": "执行成功", "error": "执行失败", "cancelled": "已取消"}.get(derive_status(code), "执行成功")
     if command_failed:
         # 命令跑完了但退出码非零：这是命令自身的结果，不是工具故障。
-        # 状态保持 ok（不计入工具失败），退出码与失败标记进 data，界面单独展示。
-        metadata["command_failed"] = True
-    if code:
-        metadata["code"] = code
-    if message:
-        metadata["message"] = message
-    state = {"ok": "执行成功", "error": "执行失败", "cancelled": "已取消"}.get(status, status)
-    if command_failed:
         state = "命令已执行，退出码非零"
-    details = ([f"退出码: {exit_code}"] if exit_code is not None else []) + ([code] if code else [])
-    sections = [state + (f"（{'；'.join(details)}）" if details else "")]
+    details = ([f"退出码: {exit_code}"] if exit_code is not None else []) + ([code] if code and code != CODE_OK else [])
+    sections = [state + (f"（{'；'.join(details)}）" if details else ""),
+                f"工作目录: {environment['cwd']}",
+                f"shell: {environment['shell']}"]
     if message:
         sections.append(message)
-    for label, field in (("标准输出", "stdout"), ("标准错误", "stderr")):
-        if metadata[field]:
-            sections.append(f"{label}:\n{metadata[field]}")
-        if metadata[f"{field}_truncated"]:
+    for label, field, truncated in (("标准输出", stdout_text, stdout_truncated),
+                                    ("标准错误", stderr_text, stderr_truncated)):
+        if field:
+            sections.append(f"{label}:\n{field}")
+        if truncated:
             sections.append(f"[{label}已截断，仅显示前 12000 字符]")
-    if not stdout_text and not stderr_text and not message and status == "ok" and not command_failed:
+    if not stdout_text and not stderr_text and not message and derive_status(code) == "ok" and not command_failed:
         sections.append("无输出。")
-    return ToolResult("\n".join(sections), status=status, data=metadata)
+    return ToolResult("\n".join(sections), code=code)
 
 
 def _run_shell(
@@ -211,10 +207,10 @@ def _run_shell(
     """Run a foreground command that is expected to exit."""
     environment = shared_runtime.shell.environment(get_work_dir((context or {}).get("project")))
     if not command.strip():
-        return _shell_result(environment, None, status="error", message="command 不能为空。", code="INVALID_ARGUMENT")
+        return _shell_result(environment, None, code="INVALID_ARGUMENT", message="command 不能为空。")
     cancelled = (context or {}).get("cancelled") or {}
     if cancelled.get("value"):
-        return _shell_result(environment, None, status="cancelled", message="命令已取消，未启动进程。")
+        return _shell_result(environment, None, code=CODE_CANCELLED, message="命令已取消，未启动进程。")
     # Only guard high-confidence package-manager service scripts. Build/test/lint
     # scripts remain valid foreground commands and are intentionally untouched.
     long_running_script = re.search(
@@ -224,7 +220,7 @@ def _run_shell(
         command,
     )
     if long_running_script:
-        return _shell_result(environment, None, status="error", code="BACKGROUND_COMMAND",
+        return _shell_result(environment, None, code="BACKGROUND_COMMAND",
                              message="检测到常驻型启动命令，请用 manage_background_process(action=\"start\")，并保存 process_id。")
     tmp_path = None
     process: subprocess.Popen | None = None
@@ -232,10 +228,10 @@ def _run_shell(
         try:
             command, tmp_path = _prepare_command(command)
         except Exception as exc:
-            return _shell_result(environment, None, status="error", message=f"运行环境准备失败: {exc}", code="RUNTIME_ERROR")
+            return _shell_result(environment, None, code="RUNTIME_ERROR", message=f"运行环境准备失败: {exc}")
 
         if cancelled.get("value"):
-            return _shell_result(environment, None, status="cancelled", message="命令已取消，未启动进程。")
+            return _shell_result(environment, None, code=CODE_CANCELLED, message="命令已取消，未启动进程。")
         timeout = max(1, int(timeout))
         process = subprocess.Popen(
             shared_runtime.shell.argv(command),
@@ -254,14 +250,14 @@ def _run_shell(
                 _terminate_process_tree(process)
                 stdout, stderr = _communicate_after_stop(process)
                 return _shell_result(environment, process.returncode, stdout, stderr,
-                                     status="cancelled", message="命令已停止。")
+                                     code=CODE_CANCELLED, message="命令已停止。")
 
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 _terminate_process_tree(process)
                 stdout, stderr = _communicate_after_stop(process)
                 return _shell_result(environment, process.returncode, stdout, stderr,
-                                     status="error", message=f"命令超时 ({timeout}s)，已终止进程树。", code="TIMEOUT")
+                                     code="TIMEOUT", message=f"命令超时 ({timeout}s)，已终止进程树。")
 
             try:
                 stdout, stderr = process.communicate(timeout=min(0.25, remaining))
@@ -270,14 +266,12 @@ def _run_shell(
                 continue
 
         return _shell_result(environment, process.returncode, stdout, stderr,
-                             status="ok",
-                             code="" if process.returncode == 0 else "COMMAND_FAILED",
-                             command_failed=process.returncode != 0)
+                             code=CODE_OK if process.returncode == 0 else CODE_COMMAND_FAILED)
     except Exception as exc:
         if process is not None and process.poll() is None:
             _terminate_process_tree(process)
         return _shell_result(environment, process.returncode if process is not None else None,
-                             status="error", message=f"执行失败: {exc}", code="EXECUTION_ERROR")
+                             code="EXECUTION_ERROR", message=f"执行失败: {exc}")
     finally:
         if tmp_path:
             try:
@@ -528,10 +522,9 @@ def _manage_background_process(
         else:
             return ToolResult.error(f"不支持的 action: {action}", "INVALID_ARGUMENT")
         text = json.dumps(result, ensure_ascii=False, indent=2)
-        if result.get("status") == "exited" and result.get("exit_code") != 0:
-            # 进程正常跑完但退出码非零，与前台命令同类：保留输出，不当作工具故障
-            return ToolResult(text, data={**result, "command_failed": True, "code": "COMMAND_FAILED"})
-        return ToolResult(text, data=result)
+        command_failed = result.get("status") == "exited" and result.get("exit_code") != 0
+        # 进程正常跑完但退出码非零，与前台命令同类：保留输出，不当作工具故障。
+        return ToolResult(text, code=CODE_COMMAND_FAILED if command_failed else CODE_OK)
     except Exception as exc:
         return ToolResult.error(f"后台进程管理失败: {exc}", "EXECUTION_ERROR")
 

@@ -123,7 +123,7 @@ export default function InputBar() {
 
   useEffect(() => {
     if (!editingMessage || editingMessage.sessionId !== currentSessionId) return
-    const parsed = parseMessageAttachments(editingMessage.content, editingMessage.payload)
+    const parsed = parseMessageAttachments(editingMessage.content, editingMessage.attachments)
     setAttachments(parsed.attachments)
     if (textareaRef.current) {
       textareaRef.current.value = parsed.text

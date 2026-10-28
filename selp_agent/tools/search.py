@@ -129,7 +129,7 @@ def _result_page(entries: Iterable[dict], *, root: Path, pattern: str, mode: str
             data["note"] = "部分超长行仅显示前 4000 字符；请按 path 和 line 调用 read_file 查看原文。"
         text = json.dumps(data, ensure_ascii=False, indent=2)
         if len(text) <= _MAX_PAGE_CHARS:
-            return ToolResult(text, data=metadata)
+            return ToolResult(text)
         if len(shown) <= 1:
             return ToolResult.error("单条搜索结果超过输出预算，请缩小搜索模式或目标路径。", "OUTPUT_LIMIT")
         shown.pop()
