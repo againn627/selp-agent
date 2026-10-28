@@ -22,6 +22,9 @@ const RETRYABLE_TOOLS = new Set([
   'ask_memory',
   'read_skill',
   'call_agent',
+  'history_search',
+  'read_conversation_turns',
+  'read_tool_result',
 ])
 
 interface ChatTurn {
@@ -71,6 +74,9 @@ const TOOL_SUMMARIES: Record<string, string> = {
   save_memory: '保存记忆',
   remember_memory: '提交记忆',
   ask_memory: '查询记忆',
+  history_search: '检索历史',
+  read_conversation_turns: '读取历史轮次',
+  read_tool_result: '读取工具结果',
   plan: '管理计划',
   extension_tools: '查询工具',
   wait: '等待',

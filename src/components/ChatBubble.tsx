@@ -233,6 +233,9 @@ const TOOL_DISPLAY: Record<string, ToolDisplayConfig> = {
   save_memory: { label: '保存记忆', icon: Save },
   ask_memory: { label: '查询记忆', icon: BookOpen },
   remember_memory: { label: '提交记忆', icon: Save },
+  history_search: { label: '检索历史', icon: Search },
+  read_conversation_turns: { label: '读取历史轮次', icon: BookOpen },
+  read_tool_result: { label: '读取工具结果', icon: FileText },
   plan: { label: '更新计划', icon: Wrench },
 }
 

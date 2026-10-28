@@ -60,6 +60,12 @@ SYSTEM_PROMPT_TEMPLATE = """\
 - 用户要求将流程保存为 Skill 时，使用 save_as_skill。
 - 大范围代码探索可以使用 call_agent(agent_type="explore") 委托独立的只读任务。提供明确问题和范围，采纳结果前核对关键代码。
 
+## 会话历史
+- 会话摘要只是提纲。回答“之前改了什么、当时怎么定的、具体报错是什么”这类问题时，先 history_search 定位轮次，再用 read_conversation_turns 读原文，不要只凭摘要作答。
+- 需要命令、参数或工具输出细节时，用 mode="full" 或 read_tool_result 取原文。
+- 结论中引用具体 message_id 或 turn_id，便于核对。
+- 一次提问内不做无目的的反复翻页，同一段内容不重复读取。
+
 {memory_policy}
 {memory_files}
 
@@ -141,6 +147,7 @@ def build_context(
     system_prompt: str,
     user_input: str,
     session_summary: str = "",
+    summary_scope_end: int = 0,
     global_memory: str = "",
     project_memory: str = "",
     skills: list[dict] | None = None,
@@ -171,12 +178,16 @@ def build_context(
     messages = [{"role": "system", "content": "\n\n".join(system_sections)}]
 
     if session_summary:
-        messages.append(
-            {
-                "role": "system",
-                "content": f"【当前会话摘要】\n{session_summary}",
-            }
+        # 摘要必须写明覆盖范围，模型才知道哪些原文可以检索、搜到哪儿为止
+        scope_hint = (
+            f"本摘要覆盖消息 #1–#{summary_scope_end}。需要原文细节（具体改动、命令、报错、"
+            "当时的结论）用 history_search 和 read_conversation_turns 检索，不要只凭摘要作答。"
+            if summary_scope_end > 0 else ""
         )
+        content = f"【当前会话摘要】\n{scope_hint}\n{session_summary}" if scope_hint else (
+            f"【当前会话摘要】\n{session_summary}"
+        )
+        messages.append({"role": "system", "content": content})
     # 按 kind 正确组装 OpenAI 格式的消息
     i = 0
     while i < len(recent_messages or []):

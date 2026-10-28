@@ -25,6 +25,7 @@ from .memory.jobs import MemoryJobs
 from .tools.agent import register_agent_tools
 from .tools.base import ToolRegistry
 from .tools.file import register_file_tools
+from .tools.history import register_history_tools
 from .tools.memory import register_memory_tools
 from .tools.memory_agent import register_memory_agent_tools
 from .tools.plan import register_plan_tools
@@ -136,6 +137,8 @@ class BackendApp:
         register_plan_tools(tools)
         register_agent_tools(tools)
         register_skill_tools(tools, memory)
+        # 本会话历史检索与会话能力相关，不随自动记忆开关变化
+        register_history_tools(tools, memory)
         if memory.automatic_memory:
             register_memory_agent_tools(tools, self, memory)
         else:

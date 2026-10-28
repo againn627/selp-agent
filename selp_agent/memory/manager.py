@@ -35,6 +35,10 @@ DEDUP_TOOLS = {
     "read_file",
     "read_skill",
     "list_files",
+    # 同参数重读同一段历史内容完全相同，只保留最后一次
+    "read_conversation_turns",
+    "history_search",
+    "read_tool_result",
 }
 
 
@@ -359,6 +363,7 @@ class MemoryManager:
             system_prompt=system_prompt,
             user_input=user_input,
             session_summary=latest_summary["summary_text"] if latest_summary else "",
+            summary_scope_end=latest_summary["source_until_message_id"] if latest_summary else 0,
             global_memory=self.file_store.read("global"),
             project_memory=self.file_store.read("project"),
             skills=skills,
@@ -382,6 +387,7 @@ class MemoryManager:
         latest_summary = self.store.summaries.get_latest_summary(session_id)
         after_message_id = latest_summary["source_until_message_id"] if latest_summary else 0
         combined_summary_text = latest_summary["summary_text"] if latest_summary else ""
+        summary_scope_end = latest_summary["source_until_message_id"] if latest_summary else 0
 
         # 取所有消息（包括 tool_call/tool_result/thinking）
         recent_dialogue = self.store.sessions.get_messages_since(
@@ -402,6 +408,7 @@ class MemoryManager:
             latest_summary = self.store.summaries.get_latest_summary(session_id)
             after_message_id = latest_summary["source_until_message_id"] if latest_summary else 0
             combined_summary_text = latest_summary["summary_text"] if latest_summary else ""
+            summary_scope_end = latest_summary["source_until_message_id"] if latest_summary else 0
             recent_dialogue = self.store.sessions.get_messages_since(
                 session_id=session_id,
                 after_message_id=after_message_id,
@@ -430,6 +437,7 @@ class MemoryManager:
             system_prompt=system_prompt,
             user_input="",
             session_summary=combined_summary_text,
+            summary_scope_end=summary_scope_end,
             global_memory=global_memory,
             project_memory=project_memory,
             skills=skills,
