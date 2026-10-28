@@ -180,8 +180,9 @@ def build_context(
     if session_summary:
         # 摘要必须写明覆盖范围，模型才知道哪些原文可以检索、搜到哪儿为止
         scope_hint = (
-            f"本摘要覆盖消息 #1–#{summary_scope_end}。需要原文细节（具体改动、命令、报错、"
-            "当时的结论）用 history_search 和 read_conversation_turns 检索，不要只凭摘要作答。"
+            f"本摘要覆盖消息 #1–#{summary_scope_end}。摘要只记录对话正文，工具调用与工具输出不在摘要内；"
+            "需要具体细节（改动内容、命令、报错、当时的结论）时用 history_search、"
+            "read_conversation_turns 和 read_tool_result 检索原文，不要只凭摘要作答。"
             if summary_scope_end > 0 else ""
         )
         content = f"【当前会话摘要】\n{scope_hint}\n{session_summary}" if scope_hint else (

@@ -4,7 +4,6 @@ import json
 import os
 import re
 import stat
-import sys
 import tempfile
 from pathlib import Path
 
@@ -13,36 +12,11 @@ from .status import CODE_CANCELLED
 from ..attachments import AttachmentError, store_image
 from ..config import resolve_project_path
 from ..memory.file_memory import RULES_PATH
+from ..path_guard import is_restricted_path
 from ..text_edit import compare_text, replace_text
 
 
-_APP_ROOT: Path | None = None
 _MAX_READ_CHARS = 20_000
-
-
-def _get_app_root() -> Path:
-    """获取 selp-agent 项目/安装根目录（禁止 AI 访问自身代码）。"""
-    global _APP_ROOT
-    if _APP_ROOT is not None:
-        return _APP_ROOT
-    if getattr(sys, "frozen", False):
-        # 打包模式：优先限制 exe 同目录下的 selp_agent/ 子目录，没有则限制整个安装目录
-        exe_dir = Path(sys.executable).parent.resolve()
-        selp_agent_dir = exe_dir / "selp_agent"
-        _APP_ROOT = selp_agent_dir if selp_agent_dir.is_dir() else exe_dir
-    else:
-        # 开发模式：file.py -> tools/ -> selp_agent/ -> 项目根
-        _APP_ROOT = Path(__file__).parent.parent.parent.resolve()
-    return _APP_ROOT
-
-
-def _is_restricted_path(p: Path) -> bool:
-    """检查路径是否在 selp-agent 项目/安装目录内（禁止访问）。"""
-    try:
-        p.resolve().relative_to(_get_app_root())
-        return True
-    except ValueError:
-        return False
 
 
 def _is_memory_rules_path(p: Path) -> bool:
@@ -61,7 +35,7 @@ def _read_file(path: str, lines: int = 200, offset: int = 1, column: int = 1, co
             p = resolve_project_path(path, (context or {}).get("project"))
         except ValueError as exc:
             return ToolResult.error(str(exc))
-    if _is_restricted_path(p):
+    if is_restricted_path(p):
         return ToolResult.error(f"不允许访问 selp-agent 项目目录: {p}")
     if not p.exists():
         return ToolResult.error(f"文件不存在: {p}")
@@ -126,7 +100,7 @@ def _read_image(path: str, context=None) -> str | ToolResult:
         p = resolve_project_path(path, (context or {}).get("project"))
     except ValueError as exc:
         return ToolResult.error(str(exc))
-    if _is_restricted_path(p):
+    if is_restricted_path(p):
         return ToolResult.error(f"不允许访问 selp-agent 项目目录: {p}")
     try:
         stored = store_image(p)
@@ -171,7 +145,7 @@ def _write_file(path: str, content: str, context=None) -> str | ToolResult:
         p = resolve_project_path(path, (context or {}).get("project"))
     except ValueError as exc:
         return ToolResult.error(str(exc))
-    if _is_restricted_path(p):
+    if is_restricted_path(p):
         return ToolResult.error(f"不允许访问 selp-agent 项目目录: {p}")
     if _is_memory_rules_path(p):
         return ToolResult.error(f"不允许修改记忆维护规范文件: {p}")
@@ -211,7 +185,7 @@ def _prepare_file_edits(edits: list[dict], project) -> tuple[dict[Path, bytes | 
             if label == "未指定文件":
                 raise ValueError("path 不能为空")
             path = resolve_project_path(label, project)
-            if _is_restricted_path(path):
+            if is_restricted_path(path):
                 raise ValueError(f"不允许修改 selp-agent 项目目录: {path}")
             if _is_memory_rules_path(path):
                 raise ValueError(f"不允许修改记忆维护规范文件: {path}")
@@ -310,7 +284,7 @@ def _list_files(path: str = ".", context=None) -> str | ToolResult:
         p = resolve_project_path(path, (context or {}).get("project"))
     except ValueError as exc:
         return ToolResult.error(str(exc))
-    if _is_restricted_path(p):
+    if is_restricted_path(p):
         return ToolResult.error(f"不允许访问 selp-agent 项目目录: {p}")
     if not p.is_dir():
         return ToolResult.error(f"不是目录: {p}")
@@ -348,6 +322,7 @@ def register_file_tools(registry: ToolRegistry) -> None:
             "type": "object",
             "properties": {"path": {"type": "string", "description": "图片路径"}},
             "required": ["path"],
+            "additionalProperties": False,
         },
         handler=_read_image,
     ))
@@ -361,6 +336,7 @@ def register_file_tools(registry: ToolRegistry) -> None:
                 "content": {"type": "string", "description": "文件内容"},
             },
             "required": ["path", "content"],
+            "additionalProperties": False,
         },
         handler=_write_file,
     ))
@@ -417,6 +393,7 @@ def register_file_tools(registry: ToolRegistry) -> None:
                 "path": {"type": "string", "description": "目录路径"},
             },
             "required": [],
+            "additionalProperties": False,
         },
         handler=_list_files,
     ))

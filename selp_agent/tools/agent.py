@@ -88,6 +88,7 @@ def register_agent_tools(registry: ToolRegistry) -> None:
                 },
             },
             "required": ["agent_type", "task"],
+            "additionalProperties": False,
         },
         handler=_call_agent,
     ))

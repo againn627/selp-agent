@@ -16,6 +16,7 @@ from ..logging_utils import get_logger
 from .file_memory import MemoryFileStore
 from .skill_store import SkillFileStore
 from .store import MemoryStore
+from .tool_names import MEMORY_TOOLS
 
 _tiktoken_enc = tiktoken.get_encoding("cl100k_base")
 
@@ -40,6 +41,28 @@ DEDUP_TOOLS = {
     "history_search",
     "read_tool_result",
 }
+
+# 会话摘要只复述对话正文。工具调用参数和工具输出属于过程痕迹，原文仍完整保存在
+# messages 表里，需要细节时用 history_search / read_conversation_turns /
+# read_tool_result 检索，不必让摘要承载。
+SUMMARY_RULES = """\
+材料范围：
+- 只依据下面给出的对话正文（用户消息和助手回复），不要引入记忆内容、系统配置或工具输出；
+- 用户消息与助手回复严格区分，不得把助手自己的做法写成用户要求。
+
+归属规则：
+- “用户明确要求”只写用户自己说出或确认的内容，尽量保留原话和关键数字；
+- 助手自行决定的处理方式（工具选型、目录、参数、格式、阈值等）不是用户要求，最多在“处理方式”里写“助手选择……”，没有重要信息就整条省略；
+- 环境事实（操作系统、路径、代理端口、运行时等）写进“关键文件与配置”并以“环境：”开头，不要写成“需…”“必须…”。
+
+内容要求：
+1) 按“任务目标、用户明确要求、已完成、进行中、待办、处理方式、关键文件与配置、错误与失败原因”组织，没有内容的条目直接省略；
+2) 保留用户的主要意图和关键决策，保留助手已经给出的结论、结果和未完成事项；
+3) 保留关键文件路径、命令、配置名和关键数字，但不要抄写工具调用参数或工具输出正文；
+4) 去除重复、啰嗦或已确认的内容，无意义的内容不记录；
+5) 不得猜测或添加给定文本中不存在的信息；
+6) 摘要正文最多12000字（含标点），超出时优先删除重复和次要细节；不要添加格式标记。
+"""
 
 
 class MemoryManager:
@@ -119,13 +142,12 @@ class MemoryManager:
         args: dict[str, Any],
         tool_call_id: str | None = None,
     ) -> int:
-        args_preview = json.dumps(args, ensure_ascii=False)
-        content = f"调用工具 {name}({args_preview})"
+        # 参数只存 tool_args_json；正文留空，避免与参数 JSON 重复存一份。
         return self.store.sessions.add_message(
             session_id=session_id,
             role="assistant",
             kind="tool_call",
-            content=content,
+            content="",
             tool_name=name,
             tool_args=args,
             tool_call_id=tool_call_id,
@@ -461,7 +483,11 @@ class MemoryManager:
         # thinking 不会注入后续模型上下文，也不应触发历史压缩。
         if msg.get("kind") == "thinking":
             return 0
-        content = msg.get("content", "") or ""
+        # tool_call 的正文是空的，实际发给模型的是 tool_args_json。
+        if msg.get("kind") == "tool_call":
+            content = json.dumps(msg.get("tool_args", {}), ensure_ascii=False)
+        else:
+            content = msg.get("content", "") or ""
         return max(1, len(_tiktoken_enc.encode(content)))
 
     def _clear_old_tool_results(
@@ -549,65 +575,77 @@ class MemoryManager:
             self.events.remove_session_sources(session_id)
         return deleted
 
+    @staticmethod
+    def _summary_dialogue(
+        messages: list[dict[str, Any]],
+    ) -> str:
+        """把待压缩区间还原成纯对话正文，供摘要使用。
+
+        只保留用户消息和助手回复的正文及附件路径；thinking 是推理过程，
+        tool_call / tool_result 是过程痕迹，memory 类工具更与会话无关，
+        它们都不进入摘要（原文仍在 messages 表中可检索）。
+        """
+        lines: list[str] = []
+        for m in messages:
+            kind = m.get("kind")
+            if kind in {"tool_call", "tool_result"} and m.get("tool_name") in MEMORY_TOOLS:
+                # 记忆是独立存储、每次请求单独注入，不属于会话内容；这层判断在
+                # 将来恢复“工具摘要”时仍要保证记忆工具整类跳过。
+                continue
+            if kind not in {"user", "assistant"}:
+                # 其余工具参数、工具输出和 thinking 都是过程痕迹，原文仍可检索。
+                continue
+            content = (m.get("content") or "").strip()
+            parts = [
+                part for part in (m.get("attachments") or [])
+                if isinstance(part, dict) and part.get("path")
+            ]
+            if not content and not parts:
+                continue
+            prefix = "用户" if m.get("role") == "user" else "助手"
+            lines.append(f"{prefix}: {content}" if content else f"{prefix}:（仅附件）")
+            for part in parts:
+                lines.append(f"附件引用（{part.get('type', 'file')}）：{part['path']}")
+        return "\n\n".join(lines)
+
     def _summarize_messages(
         self,
         messages: list[dict[str, Any]],
         llm: Any,
         existing_summary: str = "",
     ) -> str:
-        # 过滤掉 thinking 消息，thinking 是推理过程，对摘要不产生价值
-        filtered = [m for m in messages if m.get("kind") != "thinking"]
-        # 把 tool_call / tool_result 也纳入压缩，格式与对话上下文保持一致
-        lines: list[str] = []
-        for m in filtered:
-            kind = m.get("kind")
-            if kind == "tool_call":
-                args = json.dumps(m.get("tool_args", {}), ensure_ascii=False)
-                lines.append(f"助手[调用 {m.get('tool_name', '')}]: {args}")
-            elif kind == "tool_result":
-                lines.append(f"工具[{m.get('tool_name', '')}]返回: {m['content']}")
-            else:
-                prefix = "用户" if m.get("role") == "user" else "助手"
-                lines.append(f"{prefix}: {m['content']}")
-            for part in m.get("attachments") or []:
-                lines.append(f"附件引用（{part['type']}）：{part['path']}")
-        dialogue_text = "\n\n".join(lines)
+        dialogue_text = self._summary_dialogue(messages)
+        if not dialogue_text:
+            # 该区间只有工具调用、记忆查询或思考，没有可复述的对话正文。
+            # 有旧摘要就沿用；没有则写一条明说“无正文”的占位，避免边界推进后
+            # 该段上下文彻底消失（原文仍可用检索工具取回）。
+            self.logger.info("压缩区间没有对话正文: has_existing=%s", bool(existing_summary))
+            if existing_summary and existing_summary.strip():
+                return existing_summary.strip()
+            return (
+                "（本段历史只有工具调用、记忆查询和推理过程，没有用户提问或助手答复正文；"
+                "需要细节时用 history_search、read_conversation_turns 和 read_tool_result 检索原文。）"
+            )
 
         if existing_summary and existing_summary.strip():
             merge_hint = (
                 "你是一位对话摘要专家。以下分为两部分：\n"
                 "【第一部分】是之前已经压缩好的历史总摘要；\n"
-                "【第二部分】是从上次压缩结束后到现在的新对话内容。\n"
+                "【第二部分】是从上次压缩结束后到现在的新对话正文。\n"
                 "请将两部分合并，生成一份信息完整、时序连续的新总摘要。\n\n"
-                "要求：\n"
-                "1)保留用户的主要意图、需求和关键决策；\n"
-                "2)保留助手的关键回复、结论或执行结果；\n"
-                "3)保留重要的背景信息、参数和文件路径；\n"
-                "4)去除重复、啰嗦或已确认的内容，避免信息冗余；\n"
-                "5)无意义的内容，不需要记录；\n"
-                "6)不得猜测或添加原对话中不存在的信息；\n"
-                "7)保留未完成任务、错误原因、下一步行动、文件路径、命令、配置名和关键数字；\n"
-                "8)按‘任务目标、约束与偏好、已完成、进行中、待办、关键文件与配置、错误与失败原因’组织；\n"
-                "9)如果新对话与旧摘要冲突，以新对话中明确出现的信息为准；\n"
-                "10)摘要正文最多12000字（含标点），超出时优先删除重复和次要细节；不要添加格式标记。\n\n"
+                f"{SUMMARY_RULES}"
+                "合并规则：\n"
+                "- 旧摘要里来源不明、明显来自工具输出或环境约定的内容，按上面的归属规则改写为环境事实或删除；\n"
+                "- 如果新对话与旧摘要冲突，以新对话中明确出现的信息为准。\n\n"
                 f"【第一部分：旧总摘要】\n{existing_summary.strip()}\n\n"
                 f"【第二部分：新对话】\n{dialogue_text}"
             )
             prompt_content = f"请合并生成新的总摘要：\n\n{merge_hint}"
         else:
             prompt_content = (
-                f"你是一位对话摘要专家。请将以下对话历史总结成一段信息完整的摘要。\n"
-                f"要求：\n"
-                f"1)保留用户的主要意图、需求和关键决策；\n"
-                f"2)保留助手的关键回复、结论或执行结果；\n"
-                f"3)保留重要的背景信息、参数和文件路径；\n"
-                f"4)去除重复、啰嗦或已确认的内容，避免信息冗余。\n"
-                f"5)无意义的内容，不需要记录；\n"
-                f"6)不得猜测或添加原对话中不存在的信息；\n"
-                f"7)保留未完成任务、错误原因、下一步行动、文件路径、命令、配置名和关键数字；\n"
-                f"8)按‘任务目标、约束与偏好、已完成、进行中、待办、关键文件与配置、错误与失败原因’组织；\n"
-                f"9)摘要正文最多12000字（含标点），超出时优先删除重复和次要细节；不要添加格式标记。\n\n"
-                f"请总结以下对话：\n\n{dialogue_text}"
+                "你是一位对话摘要专家。请将以下对话历史总结成一份信息完整的摘要。\n\n"
+                f"{SUMMARY_RULES}"
+                f"\n请总结以下对话：\n\n{dialogue_text}"
             )
 
         prompt_messages = [
@@ -625,5 +663,13 @@ class MemoryManager:
             temperature=0.3,
         )
         self.logger.info("LLM 生成会话摘要: length=%s", len(summary))
-        result = f"以下是当前会话较早阶段的压缩摘要，请后续基于该摘要继续对话：\n{summary.strip()}"
-        return result
+        cleaned = (summary or "").strip()
+        if not cleaned:
+            # 模型返回空正文时不能把空摘要写库，否则摘要注入直接失效、旧摘要也丢了。
+            self.logger.warning("摘要模型返回空正文，沿用原摘要")
+            return (existing_summary or "").strip() or (
+                "（本段历史的摘要生成失败，仅有工具调用和推理过程；需要细节时用 history_search、"
+                "read_conversation_turns 和 read_tool_result 检索原文。）"
+            )
+        # 只存正文；展示时的【当前会话摘要】标题与检索提示由 build_context 统一添加。
+        return cleaned

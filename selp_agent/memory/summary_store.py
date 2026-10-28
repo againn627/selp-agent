@@ -8,9 +8,28 @@ from typing import Any
 
 
 class SummaryStore:
+    # 旧版摘要把展示用的包装语一起存进了 summary_text，与 build_context 的标题叠加；
+    # 读取时统一剥掉，新写入的摘要只存正文。
+    LEGACY_PREFIXES = (
+        "以下是当前会话较早阶段的压缩摘要，请后续基于该摘要继续对话：",
+        "【当前会话摘要】",
+    )
+
     def __init__(self, db):
         self.db = db
         self.logger = db.logger.getChild("summary")
+
+    @classmethod
+    def strip_legacy_prefix(cls, text: str) -> str:
+        result = (text or "").strip()
+        changed = True
+        while changed:
+            changed = False
+            for prefix in cls.LEGACY_PREFIXES:
+                if result.startswith(prefix):
+                    result = result[len(prefix):].lstrip("\n")
+                    changed = True
+        return result
 
     def get_latest_summary(self, session_id: str) -> dict[str, Any] | None:
         row = self.db.fetchone(
@@ -28,7 +47,7 @@ class SummaryStore:
         return {
             "id": row["id"],
             "session_id": row["session_id"],
-            "summary_text": row["summary_text"] or "",
+            "summary_text": self.strip_legacy_prefix(row["summary_text"] or ""),
             "open_tasks": json.loads(row["open_tasks_json"] or "[]"),
             "source_until_message_id": row["source_until_message_id"] or 0,
             "created_at": row["created_at"],
@@ -42,6 +61,7 @@ class SummaryStore:
         source_until_message_id: int,
     ) -> int:
         """替换该 session 所有摘要为一条新摘要（同一事务内删旧插新）。"""
+        summary_text = self.strip_legacy_prefix(summary_text)
         now = time.time()
         with self.db._lock:
             self.db._conn.execute(

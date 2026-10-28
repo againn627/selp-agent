@@ -44,6 +44,7 @@ def register_memory_tools(registry: ToolRegistry, memory_manager) -> None:
                     },
                 },
                 "required": ["scope"],
+                "additionalProperties": False,
             },
             handler=read_memory,
         )

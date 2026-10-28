@@ -344,6 +344,7 @@ def register_web_tools(registry: ToolRegistry) -> None:
                 "raw_html": {"type": "boolean", "description": "content 字段返回原始 HTML，同时填充 images 列表；默认 false，HTML 正文转为 Markdown。", "default": False},
             },
             "required": ["url"],
+            "additionalProperties": False,
         },
         handler=_web_fetch_sync,
     ))

@@ -12,6 +12,7 @@ from typing import Any
 from ..logging_utils import get_logger
 from .agent import MemoryAgent
 from .file_memory import MemoryFileStore
+from .summary_store import SummaryStore
 
 
 IDLE_SECONDS = 60 * 60
@@ -63,7 +64,8 @@ class MemoryJobs:
             conn.execute(
                 """INSERT OR IGNORE INTO memory_job_summaries(job_id, summary_text, source_until_message_id)
                    VALUES (?, ?, ?)""",
-                (job_id, summary["summary_text"], summary["source_until_message_id"]),
+                (job_id, SummaryStore.strip_legacy_prefix(summary["summary_text"]),
+                 summary["source_until_message_id"]),
             )
 
     def enqueue_extract(self, session_id: str, until_message_id: int, kind: str = "extract",
@@ -368,7 +370,13 @@ class MemoryJobs:
         snapshot = self.backend.store.fetchone(
             "SELECT summary_text, source_until_message_id FROM memory_job_summaries WHERE job_id = ?", (job["id"],),
         )
-        summary_snapshot = dict(snapshot) if snapshot else None
+        summary_snapshot = None
+        if snapshot:
+            # 旧快照可能带着展示用包装语，进记忆 Agent 前与展示口径保持一致
+            summary_snapshot = {
+                "summary_text": SummaryStore.strip_legacy_prefix(snapshot["summary_text"]),
+                "source_until_message_id": snapshot["source_until_message_id"],
+            }
         if kind == "extract":
             row = self.backend.store.fetchone("SELECT last_extracted_message_id FROM memory_extraction_state WHERE session_id = ?", (session_id,))
             previous = int(row["last_extracted_message_id"]) if row else 0

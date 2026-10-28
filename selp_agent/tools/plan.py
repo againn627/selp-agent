@@ -89,10 +89,12 @@ def register_plan_tools(registry: ToolRegistry) -> None:
                                 "description": "步骤状态",
                             },
                         },
+                        "additionalProperties": False,
                     },
                 },
             },
             "required": ["action"],
+            "additionalProperties": False,
         },
         handler=_plan,
     ))

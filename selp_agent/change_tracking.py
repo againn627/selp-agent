@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from .tools.file import _is_restricted_path
+from .path_guard import is_restricted_path
 from .text_edit import compare_text
 
 
@@ -23,7 +23,7 @@ class FileState:
 
 def _read_state(path: Path) -> FileState | None:
     try:
-        if path.is_symlink() or not path.is_file() or _is_restricted_path(path):
+        if path.is_symlink() or not path.is_file() or is_restricted_path(path):
             return None
         stat = path.stat()
         data = None

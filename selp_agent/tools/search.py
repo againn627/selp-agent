@@ -3,13 +3,13 @@
 import base64
 import json
 import subprocess
-import sys
 import tempfile
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from .base import ToolDef, ToolRegistry, ToolResult
 from ..config import resolve_project_path
+from ..path_guard import is_restricted_path
 
 # ripgrep 二进制路径（项目自带，无需用户安装）
 _VENDOR_DIR = Path(__file__).parent.parent / "vendor"
@@ -18,30 +18,6 @@ _SUBPROCESS_CREATION_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _MAX_PAGE_CHARS = 20_000
 _MAX_LINE_CHARS = 4_000
 _MAX_PAGE_SIZE = 500
-
-# selp-agent 自身代码目录（禁止搜索）
-_APP_ROOT = None
-
-
-def _get_app_root() -> Path:
-    global _APP_ROOT
-    if _APP_ROOT is not None:
-        return _APP_ROOT
-    if getattr(sys, "frozen", False):
-        exe_dir = Path(sys.executable).parent.resolve()
-        selp_agent_dir = exe_dir / "selp_agent"
-        _APP_ROOT = selp_agent_dir if selp_agent_dir.is_dir() else exe_dir
-    else:
-        _APP_ROOT = Path(__file__).parent.parent.parent.resolve()
-    return _APP_ROOT
-
-
-def _is_restricted_path(p: Path) -> bool:
-    try:
-        p.resolve().relative_to(_get_app_root())
-        return True
-    except ValueError:
-        return False
 
 
 def _rg_bin() -> str:
@@ -159,8 +135,8 @@ def _run_search(args: list[str], root: Path, *, pattern: str, mode: str,
             if result.returncode not in (0, 1):
                 errors.seek(0)
                 detail = errors.read(8000).decode("utf-8", errors="replace").strip()
-                return ToolResult.error(f"搜索失败: {detail or f'退出码 {result.returncode}'}",
-                                        "SEARCH_ERROR", exit_code=result.returncode)
+                return ToolResult.error(f"搜索失败（退出码 {result.returncode}）: {detail or '无错误输出'}",
+                                        "SEARCH_ERROR")
             output.seek(0)
             return _result_page(_entries(output, root, mode), root=root, pattern=pattern, mode=mode,
                                 offset=offset, head_limit=head_limit,
@@ -179,7 +155,7 @@ def _glob_files(pattern: str, path: str = ".", offset: int = 0, head_limit: int 
         p = resolve_project_path(path, (context or {}).get("project"))
     except ValueError as exc:
         return ToolResult.error(str(exc))
-    if _is_restricted_path(p):
+    if is_restricted_path(p):
         return ToolResult.error(f"不允许搜索 selp-agent 项目目录: {p}")
     if not p.is_dir():
         return ToolResult.error(f"不是目录: {p}")
@@ -210,7 +186,7 @@ def _grep_files(
         p = resolve_project_path(path, (context or {}).get("project"))
     except ValueError as exc:
         return ToolResult.error(str(exc))
-    if _is_restricted_path(p):
+    if is_restricted_path(p):
         return ToolResult.error(f"不允许搜索 selp-agent 项目目录: {p}")
     if not p.exists():
         return ToolResult.error(f"路径不存在: {p}")

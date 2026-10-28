@@ -28,12 +28,12 @@ def register_memory_agent_tools(registry: ToolRegistry, backend, memory) -> None
     registry.register(ToolDef(
         name="remember_memory",
         description="异步请专职记忆 Agent 提取、整合或修正长期记忆；立即返回任务 ID，不等待写入。",
-        parameters={"type": "object", "properties": {"task": {"type": "string", "description": "要记住或整理的具体事实及原因"}}, "required": ["task"]},
+        parameters={"type": "object", "properties": {"task": {"type": "string", "description": "要记住或整理的具体事实及原因"}}, "required": ["task"], "additionalProperties": False},
         handler=remember_memory,
     ))
     registry.register(ToolDef(
         name="ask_memory",
         description="按需询问专职记忆 Agent，通过关键词查找相关事件及必要的来源证据。",
-        parameters={"type": "object", "properties": {"query": {"type": "string", "description": "补全当前对话指代后的明确记忆查询主题；记忆 Agent 不读取当前会话"}}, "required": ["query"]},
+        parameters={"type": "object", "properties": {"query": {"type": "string", "description": "补全当前对话指代后的明确记忆查询主题；记忆 Agent 不读取当前会话"}}, "required": ["query"], "additionalProperties": False},
         handler=ask_memory,
     ))

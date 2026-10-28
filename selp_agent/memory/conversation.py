@@ -108,6 +108,8 @@ class ConversationHistory:
             item = {key: row[key] for key in ("id", "role", "kind", "created_at", "content", "code")}
             item["attachments"] = json.loads(row["attachments"] or "[]")
             if row["kind"] == "tool_call":
+                # 正文是空串（参数全在 tool_args_json），不输出空字段占位
+                item.pop("content", None)
                 item.update(tool_name=row["tool_name"], arguments=json.loads(row["tool_args_json"] or "{}"))
             elif row["kind"] == "tool_result":
                 path = self._result_path(session_id, row["tool_call_id"] or "")

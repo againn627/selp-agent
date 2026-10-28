@@ -57,9 +57,9 @@ class SubMemory:
         args: dict[str, Any],
         tool_call_id: str | None = None,
     ) -> int:
-        content = f"调用工具 {name}({json.dumps(args, ensure_ascii=False)[:1000]})"
+        # 参数只存 tool_args_json；正文留空，与主会话保持一致。
         return self._add_message(
-            session_id, "assistant", "tool_call", content,
+            session_id, "assistant", "tool_call", "",
             tool_name=name, tool_args=args, tool_call_id=tool_call_id,
         )
 

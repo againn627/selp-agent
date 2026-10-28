@@ -12,7 +12,7 @@ import uuid
 from starlette.websockets import WebSocketDisconnect
 from .config import USER_DATA_DIR
 from .tools.base import ToolDef, ToolResult
-from .tools.status import CODE_CANCELLED
+from .tools.status import CODE_BROWSER_BUSY, CODE_CANCELLED, CODE_RESULT_UNKNOWN, CODE_USER_HANDOFF
 
 
 def object_schema(properties, required=()):
@@ -82,11 +82,11 @@ class BrowserBridge:
                 return ToolResult("浏览器操作已取消", code=CODE_CANCELLED)
             time.sleep(0.1)
         if waited:
-            return ToolResult("用户已交还浏览器。页面可能已变化，请先调用 read 重新观察，不要重复之前的点击。", code="USER_HANDOFF")
+            return ToolResult("用户已交还浏览器。页面可能已变化，请先调用 read 重新观察，不要重复之前的点击。", code=CODE_USER_HANDOFF)
         session_id = context["session_id"]
         with self.lock:
             if self.owner and self.owner != session_id:
-                return ToolResult("浏览器正在被其他会话使用。", code="BROWSER_BUSY")
+                return ToolResult("浏览器正在被其他会话使用。", code=CODE_BROWSER_BUSY)
             self.owner = session_id
             request_id = uuid.uuid4().hex
             future = concurrent.futures.Future()
@@ -102,7 +102,7 @@ class BrowserBridge:
                     return ToolResult("浏览器操作已取消", code=CODE_CANCELLED)
                 if time.monotonic() >= deadline:
                     self.release(session_id)
-                    return ToolResult("浏览器操作超时，结果未知。请重新读取页面确认状态后再操作。", code="RESULT_UNKNOWN")
+                    return ToolResult("浏览器操作超时，结果未知。请重新读取页面确认状态后再操作。", code=CODE_RESULT_UNKNOWN)
                 try:
                     response = future.result(timeout=0.1)
                     break
