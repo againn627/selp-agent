@@ -19,6 +19,7 @@ from .status import CODE_OK
 MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 MAX_TEXT_CHARS = 40_000
 MAX_IMAGES = 100
+IMAGE_EXTENSIONS = re.compile(r"\.(?:jpe?g|png|webp|gif|svg|avif|bmp|ico|tiff?)$", re.I)
 MAX_ATTEMPTS = 3
 FETCH_DEADLINE = 60
 RETRY_STATUSES = {408, 429, 500, 502, 503, 504}
@@ -41,18 +42,38 @@ def _srcset_urls(value: str):
             remaining = remaining.partition(",")[2]
 
 
+def _image_identity(url: str) -> str:
+    """判定两张图是不是同一张。
+
+    图片文件靠路径区分，query 多是宽高、质量、裁切参数，翻页或缩略图会给出同一文件的
+    多个尺寸。但只在路径本身是图片文件时才敢忽略 query：像 /_image?href=xxx 这种接口
+    形态，query 就是资源标识，忽略会把不同的图合并掉。
+    """
+    parts = urlsplit(url)
+    if IMAGE_EXTENSIONS.search(parts.path):
+        return f"{parts.netloc}{parts.path}"
+    return url
+
+
 class _PageImages(HTMLParser):
+    """按元素收集图片，每个 img/picture 只算一张。
+
+    <picture> 里的多个 source 和 img 按规范就是同一张图的格式与尺寸变体，浏览器只渲染其中
+    一个，这里也只取一个代表（优先 img 的 src，它是兼容性兜底）。og:image 放最后，与正文
+    主图重复时自然并进去，不抢占正文的 alt。
+    """
+
     def __init__(self, page_url: str):
         super().__init__(convert_charrefs=True)
         self.page_url = page_url
         self.base_url: str | None = None
         self.picture_depth = 0
-        self.candidates: list[tuple[str, str]] = []
+        self.groups: list[dict] = []
+        self.current: dict | None = None
+        self.covers: list[str] = []
 
     def handle_starttag(self, tag: str, attributes: list[tuple[str, str | None]]) -> None:
         attrs = dict(attributes)
-        if tag == "picture":
-            self.picture_depth += 1
         if tag == "base" and self.base_url is None and attrs.get("href"):
             try:
                 base = urljoin(self.page_url, attrs["href"].strip())
@@ -60,41 +81,74 @@ class _PageImages(HTMLParser):
                     self.base_url = base
             except ValueError:
                 pass
-        if tag == "img" or tag == "source" and (self.picture_depth or (attrs.get("type") or "").startswith("image/")):
+        if tag == "picture":
+            self.picture_depth += 1
+            self.current = {"alt": "", "img": [], "sources": []}
+            self.groups.append(self.current)
+            return
+        if tag == "img":
             alt = (attrs.get("alt") or attrs.get("title") or "").strip()[:200]
+            group = self.current if self.picture_depth else {"alt": alt, "img": [], "sources": []}
+            if not self.picture_depth:
+                self.groups.append(group)
+            group["alt"] = group["alt"] or alt
             for key in ("data-src", "data-original", "data-lazy-src", "src"):
                 if attrs.get(key):
-                    self.candidates.append((attrs[key], alt))
+                    group["img"].append(attrs[key])
             for key in ("data-srcset", "srcset"):
-                for url in _srcset_urls(attrs.get(key) or ""):
-                    self.candidates.append((url, alt))
+                group["img"].extend(_srcset_urls(attrs.get(key) or ""))
+            return
+        if tag == "source" and (self.picture_depth or (attrs.get("type") or "").startswith("image/")):
+            if self.current is not None:
+                for key in ("data-srcset", "srcset"):
+                    self.current["sources"].extend(_srcset_urls(attrs.get(key) or ""))
+                for key in ("data-src", "src"):
+                    if attrs.get(key):
+                        self.current["sources"].append(attrs[key])
         if tag == "meta":
             key = (attrs.get("property") or attrs.get("name") or "").lower()
             if key in {"og:image", "og:image:url", "og:image:secure_url", "twitter:image", "twitter:image:src"}:
                 if attrs.get("content"):
-                    self.candidates.append((attrs["content"], "页面封面"))
+                    self.covers.append(attrs["content"])
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "picture":
             self.picture_depth = max(0, self.picture_depth - 1)
+            self.current = None
+
+    def _absolute(self, candidate: str) -> str | None:
+        candidate = candidate.strip()
+        if not candidate or candidate.startswith("#"):
+            return None
+        try:
+            url = urljoin(self.base_url or self.page_url, candidate)
+            parsed = urlsplit(url)
+        except ValueError:
+            return None
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            return None
+        return url
 
     def images(self) -> list[dict[str, str]]:
+        ordered: list[tuple[str, str]] = []
+        for group in self.groups:
+            for candidate in [*group["img"], *group["sources"]]:
+                url = self._absolute(candidate)
+                if url:
+                    ordered.append((url, group["alt"]))
+                    break
+        for candidate in self.covers:
+            url = self._absolute(candidate)
+            if url:
+                ordered.append((url, "页面封面"))
         images: dict[str, dict[str, str]] = {}
-        for candidate, alt in self.candidates:
-            candidate = candidate.strip()
-            if not candidate or candidate.startswith("#"):
+        for url, alt in ordered:
+            key = _image_identity(url)
+            if key in images:
+                if alt and not images[key]["alt"]:
+                    images[key]["alt"] = alt
                 continue
-            try:
-                url = urljoin(self.base_url or self.page_url, candidate)
-                parsed = urlsplit(url)
-                if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-                    continue
-            except ValueError:
-                continue
-            if url not in images:
-                images[url] = {"url": url, "alt": alt}
-            elif not images[url]["alt"]:
-                images[url]["alt"] = alt
+            images[key] = {"url": url, "alt": alt}
         return list(images.values())
 
 
@@ -129,7 +183,22 @@ def _structured_result(data: dict, *, code: str = CODE_OK) -> ToolResult:
     return ToolResult(text, code=code)
 
 
-def _render_response(response: httpx.Response, raw_html: bool) -> ToolResult:
+def _same_url(left, right) -> bool:
+    """判断请求地址与最终地址是否指向同一资源，忽略大小写、默认端口和空路径差异。"""
+    try:
+        a, b = httpx.URL(left), httpx.URL(right)
+    except (TypeError, ValueError):
+        return False
+    return (
+        a.scheme == b.scheme
+        and a.host == b.host
+        and (a.port or (443 if a.scheme == "https" else 80)) == (b.port or (443 if b.scheme == "https" else 80))
+        and (a.path or "/") == (b.path or "/")
+        and a.query == b.query
+    )
+
+
+def _render_response(response: httpx.Response, raw_html: bool, requested_url: str) -> ToolResult:
     content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     text = _decode_response(response)
     is_html = content_type in {"text/html", "application/xhtml+xml"} or not content_type and bool(
@@ -146,22 +215,44 @@ def _render_response(response: httpx.Response, raw_html: bool) -> ToolResult:
     truncated = len(text) > MAX_TEXT_CHARS
     if truncated:
         text = text[:MAX_TEXT_CHARS]
-    return _structured_result({
-        "url": str(response.url), "status_code": response.status_code,
-        "format": "html" if raw_html and is_html else "markdown" if is_html else "text",
-        "images": images[:MAX_IMAGES], "image_count": len(images),
-        "images_truncated": len(images) > MAX_IMAGES, "truncated": truncated,
-        "content": text,
-    })
+    # 默认值不占字段：只有跳转到别的地址、非 Markdown 输出、被截断时才额外说明。
+    data: dict = {}
+    if not _same_url(requested_url, response.url):
+        data["url"] = str(response.url)
+    output_format = "html" if raw_html and is_html else "markdown" if is_html else "text"
+    if output_format != "markdown":
+        data["format"] = output_format
+    if images:
+        data["images"] = images[:MAX_IMAGES]
+        if len(images) > MAX_IMAGES:
+            data["images_total"] = len(images)
+    if truncated:
+        data["truncated"] = True
+    data["content"] = text
+    return _structured_result(data)
+
+
+def _root_cause(error: BaseException) -> str:
+    """沿异常链找第一条非空说明。httpx 的流式请求常在最外层给出空字符串。"""
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        message = str(current).strip()
+        if message:
+            return message
+        current = current.__cause__ or current.__context__
+    return ""
 
 
 def _fetch_error(error: Exception, url: str, attempts: int) -> ToolResult:
     code = type(error).__name__
-    detail = str(error).strip() or "未提供额外错误信息"
+    detail = str(error).strip() or _root_cause(error) or "未提供额外错误信息"
+    final_url = None
     if isinstance(error, httpx.HTTPStatusError):
         status = error.response.status_code
         code = f"HTTP_{status}"
-        url = str(error.response.url)
+        final_url = str(error.response.url)
         detail = {
             401: "接口要求认证；请使用已授权的访问方式，或切换到已登录的浏览器。",
             403: "网站拒绝访问，可能有反爬或权限限制；请使用浏览器查看，勿反复请求同一地址。",
@@ -178,11 +269,14 @@ def _fetch_error(error: Exception, url: str, attempts: int) -> ToolResult:
         detail = f"代理连接失败：{detail}。请检查代理配置。"
     elif isinstance(error, httpx.NetworkError):
         detail = f"网络连接或传输失败：{detail}。请检查网络、代理或证书配置。"
+    if attempts > 1:
+        detail = f"{detail}（已尝试 {attempts} 次）"
     logger.warning("web_fetch failed: code=%s attempts=%s", code, attempts)
-    return _structured_result({
-        "url": url, "status_code": error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None,
-        "content": "", "images": [], "error": detail, "attempts": attempts,
-    }, code=code)
+    data: dict = {}
+    if final_url and not _same_url(url, final_url):
+        data["url"] = final_url
+    data["error"] = detail
+    return _structured_result(data, code=code)
 
 
 async def _web_fetch(url: str, raw_html: bool = False) -> ToolResult:
@@ -205,12 +299,11 @@ async def _web_fetch(url: str, raw_html: bool = False) -> ToolResult:
                         content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
                         if content_type and not (content_type.startswith("text/") or "json" in content_type or "xml" in content_type
                                                  or content_type == "application/javascript"):
-                            return _structured_result({
-                                "url": str(response.url), "status_code": response.status_code,
-                                "content": "", "images": [],
-                                "error": f"该地址返回 {content_type}，不是网页文本。请使用浏览器查看或下载文件。",
-                                "content_type": content_type, "attempts": attempts,
-                            }, code="UNSUPPORTED_CONTENT_TYPE")
+                            data: dict = {}
+                            if not _same_url(url, response.url):
+                                data["url"] = str(response.url)
+                            data["error"] = f"该地址返回 {content_type}，不是网页文本。请使用浏览器查看或下载文件。"
+                            return _structured_result(data, code="UNSUPPORTED_CONTENT_TYPE")
                         body = bytearray()
                         async for chunk in response.aiter_bytes():
                             body.extend(chunk)
@@ -219,7 +312,7 @@ async def _web_fetch(url: str, raw_html: bool = False) -> ToolResult:
                         # Preserve the final URL/headers while providing the bounded, decoded body.
                         downloaded = httpx.Response(response.status_code, headers={"content-type": response.headers.get("content-type", "")},
                                                     content=bytes(body), request=response.request)
-                        return _render_response(downloaded, raw_html)
+                        return _render_response(downloaded, raw_html, url)
                 except (httpx.HTTPStatusError, *RETRY_ERRORS) as error:
                     retryable = isinstance(error, RETRY_ERRORS) or error.response.status_code in RETRY_STATUSES
                     if not retryable or attempts == MAX_ATTEMPTS:
@@ -243,7 +336,7 @@ def _web_fetch_sync(url: str, raw_html: bool = False) -> ToolResult:
 def register_web_tools(registry: ToolRegistry) -> None:
     registry.register(ToolDef(
         name="web_fetch",
-        description="通过 HTTP 抓取网页，返回 JSON：content 为正文，images 为图片列表（每项含绝对地址 url 和说明 alt，不下载图片），并附最终 url、HTTP 状态、format 及截断标记。正文最多 40000 字符，图片最多 100 个。支持文本、JSON、XML；不执行 JavaScript、不共享浏览器登录态。动态页面或 401/403 请使用浏览器；404 请检查地址。临时网络/服务器错误自动有限重试。",
+        description="通过 HTTP 抓取网页，返回 JSON：content 为正文（HTML 转 Markdown），images 为页面图片列表（每项含绝对地址 url 和说明 alt，同一张图的不同尺寸只保留一条，不下载图片）。仅在发生跳转时给 url（真实地址），非 Markdown 时给 format，被截断时给 truncated，图片超过 100 张时给 images_total。正文最多 40000 字符。支持文本、JSON、XML；不执行 JavaScript、不共享浏览器登录态。动态页面或 401/403 请使用浏览器；404 请检查地址。临时网络/服务器错误自动有限重试。",
         parameters={
             "type": "object",
             "properties": {

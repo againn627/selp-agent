@@ -531,11 +531,6 @@ export const useChatStore = create<ChatState>((set, get) => {
           chat.bubbles.push({ id, role: 'tool', content: '', loading: true, tool_name: event.name, tool_call_id: event.tool_call_id })
           break
         }
-        case 'tool_call':
-        case 'tool_result': {
-          chat.bubbles = applyToolEvent(chat.bubbles, chat.toolIds, event)
-          break
-        }
         case 'compact_start': chat.statusText = '上下文压缩中'; break
         case 'compact_end': chat.statusText = '思考中...'; break
         case 'finished': {
