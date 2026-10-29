@@ -215,8 +215,7 @@ def fork_session(session_id: str, req: ForkSessionReq) -> dict[str, Any]:
     backend = get_backend()
     if not backend.store.sessions.get_session(session_id):
         raise HTTPException(404, "会话不存在")
-    if backend.run_manager.is_running(session_id):
-        raise HTTPException(409, "任务运行中，完成后再分支")
+    # 分支点是已落库的消息，运行中也能安全快照；正在跑的内容不在分支范围内。
     try:
         return backend.store.sessions.fork_session(session_id, req.message_id)
     except ValueError as exc:

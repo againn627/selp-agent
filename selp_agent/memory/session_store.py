@@ -106,8 +106,9 @@ class SessionStore:
         code: str = "OK",
         attachments: list[dict[str, Any]] | None = None,
         event_ids: list[str] | None = None,
+        created_at: float | None = None,
     ) -> int:
-        now = time.time()
+        now = time.time() if created_at is None else float(created_at)
         args_json = json.dumps(tool_args or {}, ensure_ascii=False)
         cursor = self.db.execute(
             """

@@ -110,6 +110,7 @@ class MemoryManager:
         content: str,
         attachments: list[dict[str, Any]] | None = None,
         kind: str = "user",
+        created_at: float | None = None,
     ) -> int:
         return self.store.sessions.add_message(
             session_id=session_id,
@@ -117,6 +118,7 @@ class MemoryManager:
             kind=kind,
             content=content,
             attachments=attachments,
+            created_at=created_at,
         )
 
     def record_assistant_message(

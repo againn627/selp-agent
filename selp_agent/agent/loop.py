@@ -26,6 +26,7 @@ from typing import Any, Callable
 from ..logging_utils import get_logger
 from ..llm.provider import ModelProvider
 from ..llm.vision import render_content
+from ..timefmt import with_timestamp
 from ..memory.citation import MemoryCitationStream, citation_ids, existing_event_ids
 from ..tools.base import ToolRegistry, ToolResult
 from ..tools.status import CODE_CANCELLED
@@ -83,7 +84,10 @@ def _supplement_messages(items: list[dict]) -> list[dict]:
     return [
         {
             "role": "user",
-            "content": render_content(format_supplement_text(item["text"]), item.get("attachments")),
+            "content": with_timestamp(
+                render_content(format_supplement_text(item["text"]), item.get("attachments")),
+                item.get("created_at"),
+            ),
         }
         for item in items
     ]

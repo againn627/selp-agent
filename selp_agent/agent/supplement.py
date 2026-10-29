@@ -42,14 +42,14 @@ class SupplementInbox:
     """一次 run 内的补充队列。
 
     emit   : 向当前 SSE 流推送事件
-    record : 落库回调，签名 (text, attachments) -> message_id
+    record : 落库回调，签名 (text, attachments, created_at) -> message_id
     """
 
     def __init__(
         self,
         session_id: str,
         emit: Callable[[dict[str, Any]], None] | None = None,
-        record: Callable[[str, list[dict[str, Any]]], int] | None = None,
+        record: Callable[[str, list[dict[str, Any]], float], int] | None = None,
     ) -> None:
         self.session_id = session_id
         self._emit = emit
@@ -64,7 +64,7 @@ class SupplementInbox:
     def configure(
         self,
         emit: Callable[[dict[str, Any]], None] | None,
-        record: Callable[[str, list[dict[str, Any]]], int] | None,
+        record: Callable[[str, list[dict[str, Any]], float], int] | None,
     ) -> None:
         """接入 SSE 推送与落库回调；run 创建时还不知道这两者。"""
         self._emit = emit
@@ -80,6 +80,8 @@ class SupplementInbox:
             "text": text,
             "attachments": attachments or [],
             "message_id": None,
+            # 用户实际发送时刻；落库可能晚到下一轮请求之前，不能用落库时间代替。
+            "created_at": time.time(),
         }
         with self._lock:
             if self._closed:
@@ -135,7 +137,7 @@ class SupplementInbox:
         for item in items:
             if self._record is not None:
                 try:
-                    item["message_id"] = self._record(item["text"], item["attachments"])
+                    item["message_id"] = self._record(item["text"], item["attachments"], item["created_at"])
                 except Exception:
                     get_logger("selp_agent.agent.supplement").exception(
                         "持久化补充消息失败: session_id=%s", self.session_id,

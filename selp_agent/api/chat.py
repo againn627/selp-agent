@@ -160,8 +160,8 @@ async def send_message(session_id: str, req: SendMessageReq) -> StreamingRespons
     # 等于模型实际看到的顺序。
     run.supplements.configure(
         emit=bridge.cb_raw,
-        record=lambda supplement_text, supplement_attachments: run.memory.record_user_message(
-            session_id, supplement_text, supplement_attachments, kind="supplement",
+        record=lambda supplement_text, supplement_attachments, created_at: run.memory.record_user_message(
+            session_id, supplement_text, supplement_attachments, kind="supplement", created_at=created_at,
         ),
     )
 

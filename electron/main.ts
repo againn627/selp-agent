@@ -343,6 +343,21 @@ function setupIPC(): void {
     }
   })
   ipcMain.handle('window:minimize', () => mainWindow?.minimize())
+  ipcMain.handle('window:set-badge', (event, payload: { count?: unknown; image?: unknown } | null) => {
+    const window = mainWindow
+    if (!window || window.isDestroyed() || event.sender !== window.webContents) return
+    // 任务栏角标是 Windows 专有；其它平台不处理，不留无意义调用。
+    if (process.platform !== 'win32' || typeof window.setOverlayIcon !== 'function') return
+    const count = typeof payload?.count === 'number' && Number.isFinite(payload.count) ? Math.floor(payload.count) : 0
+    const image = count > 0 && typeof payload?.image === 'string'
+      ? nativeImage.createFromDataURL(payload.image)
+      : null
+    if (!image || image.isEmpty()) {
+      window.setOverlayIcon(null, '')
+      return
+    }
+    window.setOverlayIcon(image, `${count} 个任务已完成`)
+  })
   ipcMain.handle('window:maximize', () => {
     if (mainWindow?.isMaximized()) mainWindow.unmaximize()
     else mainWindow?.maximize()

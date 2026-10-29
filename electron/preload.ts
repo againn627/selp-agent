@@ -45,6 +45,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
   maximizeWindow: () => ipcRenderer.invoke('window:maximize'),
   closeWindow: () => ipcRenderer.invoke('window:close'),
+  setTaskBadge: (payload: { count: number; image: string } | null) => ipcRenderer.invoke('window:set-badge', payload),
   selectDirectory: () => ipcRenderer.invoke('dialog:select-directory'),
   selectAttachments: (kind: 'file' | 'directory' | 'image', defaultPath?: string) => (
     ipcRenderer.invoke('dialog:select-attachments', kind, defaultPath)

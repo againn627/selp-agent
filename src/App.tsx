@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import * as api from '@/services/api'
-import { useSessionStore } from '@/stores/sessionStore'
+import { isSessionWatched, useSessionStore } from '@/stores/sessionStore'
+import { useUIStore } from '@/stores/uiStore'
 import { useChatStore } from '@/stores/chatStore'
 import { useAppStore } from '@/stores/appStore'
 import TitleBar from '@/components/TitleBar'
@@ -15,6 +16,7 @@ import CopyContextMenu from '@/components/CopyContextMenu'
 import { useBrowserStore } from '@/stores/browserStore'
 import WorkspacePanel from '@/components/WorkspacePanel'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
+import { applyTaskBadge } from '@/utils/taskBadge'
 
 export default function App() {
   const [ready, setReady] = useState(false)
@@ -29,6 +31,38 @@ export default function App() {
   }, [currentSessionId])
 
   useEffect(() => window.electronAPI?.onWorkspaceLink((url) => useWorkspaceStore.getState().open(url)), [])
+
+  // 任务栏角标：只数“已完成且没看”的任务，切进会话后由 store 清掉条目，数字随之回落。
+  useEffect(() => {
+    const sync = () => {
+      const notices = useSessionStore.getState().sessionNotices
+      applyTaskBadge(Object.values(notices).filter((outcome) => outcome === 'completed').length)
+    }
+    sync()
+    return useSessionStore.subscribe((state, previous) => {
+      if (state.sessionNotices !== previous.sessionNotices) sync()
+    })
+  }, [])
+
+  // 一旦用户真的在看当前会话（窗口回到前台、关掉设置或弹窗），就把它的未查看标记收掉。
+  // 这里不查 DOM：订阅回调里 React 还没重新渲染，只看 store 状态；
+  // 并先确认确实有标记再清，否则清除本身会再触发一次订阅。
+  useEffect(() => {
+    const dismissIfWatched = () => {
+      const session = useSessionStore.getState()
+      const current = session.currentSessionId
+      if (!current || !session.sessionNotices[current]) return
+      if (isSessionWatched(current, false)) session.dismissCurrentNotice()
+    }
+    const offSession = useSessionStore.subscribe(dismissIfWatched)
+    const offUI = useUIStore.subscribe(dismissIfWatched)
+    window.addEventListener('focus', dismissIfWatched)
+    return () => {
+      offSession()
+      offUI()
+      window.removeEventListener('focus', dismissIfWatched)
+    }
+  }, [])
 
   useEffect(() => {
     async function init() {

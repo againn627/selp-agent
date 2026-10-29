@@ -435,7 +435,7 @@ export default function SessionSidebar() {
                     >
                       {session.running
                         ? <LoaderCircle className="sidebar__running" size={13} aria-label="正在运行" />
-                        : session.id !== currentSessionId && sessionNotices[session.id]
+                        : sessionNotices[session.id]
                           ? <span
                               className={`sidebar__notice sidebar__notice--${sessionNotices[session.id]}`}
                               title={{ completed: '已完成，未查看', stopped: '已停止，未查看', error: '运行出错，未查看' }[sessionNotices[session.id]]}

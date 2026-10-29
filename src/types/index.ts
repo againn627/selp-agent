@@ -36,6 +36,7 @@ interface ElectronAPI {
   minimizeWindow: () => Promise<void>
   maximizeWindow: () => Promise<void>
   closeWindow: () => Promise<void>
+  setTaskBadge: (payload: { count: number; image: string } | null) => Promise<void>
   selectDirectory: () => Promise<string | null>
   selectAttachments: (kind: 'file' | 'directory' | 'image', defaultPath?: string) => Promise<string[]>
   saveClipboardImage: (data: ArrayBuffer, mimeType: string) => Promise<string>

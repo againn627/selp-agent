@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import date
 from ..logging_utils import get_logger
 from ..llm.vision import render_content
+from ..timefmt import with_timestamp
 from .supplement import format_supplement_text
 
 logger = get_logger("selp_agent.agent.context")
@@ -160,11 +160,8 @@ def build_context(
     """组装模型输入上下文。"""
     system_sections = [system_prompt.strip()]
 
-    # 注入当前日期
-    today = date.today()
-    weekday_names = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
-    weekday = weekday_names[today.weekday()]
-    system_sections.append(f"当前环境: {'Windows' if os.name == 'nt' else 'POSIX'}\n当前日期: {today.isoformat()} {weekday}")
+    # 环境信息只放不随时间变化的值；当前时间由每条用户消息的发送时刻提供。
+    system_sections.append(f"当前环境: {'Windows' if os.name == 'nt' else 'POSIX'}")
 
     if global_memory.strip():
         system_sections.append(f"【全局记忆】\n{global_memory.strip()}")
@@ -204,9 +201,11 @@ def build_context(
             if kind == "supplement":
                 # 补充是当前任务的约束变更，用固定标记与原始用户输入区分。
                 content = format_supplement_text(content)
+            # 发送时刻取自该条消息的 created_at，不随渲染时刻变化；
+            # 没有时间戳的消息（如子 Agent 临时拼接的输入）不加前缀。
             messages.append({
                 "role": "user",
-                "content": render_content(content, item.get("attachments")),
+                "content": with_timestamp(render_content(content, item.get("attachments")), item.get("created_at")),
             })
 
         elif kind == "assistant":

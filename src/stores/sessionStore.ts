@@ -3,6 +3,7 @@ import { create } from 'zustand'
 import type { Session } from '@/types'
 import * as api from '@/services/api'
 import { useNewSessionDraftStore } from './newSessionDraftStore'
+import { useUIStore } from './uiStore'
 
 export type SessionOutcome = 'completed' | 'stopped' | 'error'
 
@@ -23,6 +24,7 @@ interface SessionState {
   moveSession: (id: string, projectId: string) => Promise<void>
   updateSessionTitle: (id: string, title: string) => void
   setSessionRunning: (id: string, running: boolean, outcome?: SessionOutcome) => void
+  dismissCurrentNotice: () => void
   setSessions: (sessions: Session[], currentId: string) => void
 }
 
@@ -34,6 +36,28 @@ function withoutNotice(ids: Record<string, SessionOutcome>, id: string) {
   const next = { ...ids }
   delete next[id]
   return next
+}
+
+/** 当前会话、窗口在前台、没被设置面板或弹窗开关遮住。 */
+function baseWatching(id: string, currentSessionId: string): boolean {
+  if (currentSessionId !== id || !document.hasFocus()) return false
+  const ui = useUIStore.getState()
+  return !ui.settingsOpen && !ui.providerDialogOpen && !ui.projectDialogOpen && !ui.confirmDialog
+}
+
+/**
+ * 用户是否正看着这个会话。
+ * checkDom 为 true 时额外排除会话重命名等不经过 uiStore 的临时弹窗；
+ * 在 store 订阅回调里调用要传 false，那时 React 还没重新渲染，DOM 类是旧的。
+ */
+export function isSessionWatched(id: string, checkDom = true): boolean {
+  if (!baseWatching(id, useSessionStore.getState().currentSessionId)) return false
+  return checkDom ? !document.querySelector('.dialog-overlay') : true
+}
+
+/** 任务完成时要不要记“未查看”：临时弹窗（如重命名）盖住时也当没看见。 */
+function isWatching(id: string, currentSessionId: string): boolean {
+  return baseWatching(id, currentSessionId) && !document.querySelector('.dialog-overlay')
 }
 
 export const useSessionStore = create<SessionState>((set, get) => ({
@@ -59,7 +83,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const existingIds = new Set(sessions.map(session => session.id))
     for (const id of runningOverrides.keys()) if (!existingIds.has(id)) runningOverrides.delete(id)
     const sessionNotices = Object.fromEntries(Object.entries(get().sessionNotices)
-      .filter(([id]) => existingIds.has(id) && id !== currentSessionId))
+      .filter(([id]) => existingIds.has(id) && !baseWatching(id, currentSessionId)))
     set({ sessions, currentSessionId, sessionNotices })
   },
 
@@ -117,7 +141,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   setSessionRunning: (id, running, outcome) => {
     runningOverrides.set(id, running)
     set(state => {
-      const sessionNotices = running || state.currentSessionId === id
+      const sessionNotices = running || isWatching(id, state.currentSessionId)
         ? withoutNotice(state.sessionNotices, id)
         : outcome ? { ...state.sessionNotices, [id]: outcome } : state.sessionNotices
       return {
@@ -126,6 +150,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       }
     })
   },
+
+  dismissCurrentNotice: () => set(state => ({
+    sessionNotices: withoutNotice(state.sessionNotices, state.currentSessionId),
+  })),
 
   setSessions: (sessions, currentId) => {
     const currentSessionId = useNewSessionDraftStore.getState().active ? '' : currentId

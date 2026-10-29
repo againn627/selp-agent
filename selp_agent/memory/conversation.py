@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from bisect import bisect_right
-from datetime import datetime
 import json
 import re
 from typing import Any
 
 from ..config import USER_DATA_DIR
+from ..timefmt import format_timestamp
 
 
 LARGE_RESULT_CHARS = 4000
@@ -267,10 +267,7 @@ class ConversationHistory:
     @staticmethod
     def _timestamp(value: Any) -> str:
         """把 REAL 时间戳转成可读的本地时间，避免模型看到浮点数。"""
-        try:
-            return datetime.fromtimestamp(float(value)).strftime("%Y-%m-%d %H:%M")
-        except (TypeError, ValueError, OSError):
-            return ""
+        return format_timestamp(value)
 
     def _history_index(self, session_id: str, scope_end: int, limit: int, offset: int) -> dict[str, Any]:
         """无关键词时返回已压缩区间的用户轮次索引，最近的在前。"""

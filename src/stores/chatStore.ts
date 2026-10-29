@@ -2,7 +2,7 @@ import { useComposerDraftStore } from './composerDraftStore'
 import { create } from 'zustand'
 import type { ChatBubble, Message, SSEEvent, ContentPart } from '@/types'
 import * as api from '@/services/api'
-import { useSessionStore } from '@/stores/sessionStore'
+import { isSessionWatched, useSessionStore } from '@/stores/sessionStore'
 import { useUIStore } from '@/stores/uiStore'
 import { mergeHistory, reconcileHistory } from '@/utils/historyMerge'
 import { deriveStatus } from '@/utils/toolStatus'
@@ -734,11 +734,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           void get().refreshContextTokens(sessionId)
           if (wasRunning) {
             const sessionState = useSessionStore.getState()
-            const ui = useUIStore.getState()
-            const currentTaskVisible = sessionState.currentSessionId === sessionId
-              && !ui.settingsOpen && !ui.providerDialogOpen
-              && !ui.projectDialogOpen && !ui.confirmDialog
-              && !document.querySelector('.dialog-overlay')
+            const currentTaskVisible = isSessionWatched(sessionId)
             const title = sessionState.sessions.find((session) => session.id === sessionId)?.title || '会话任务已完成'
             window.electronAPI?.notifyTaskCompleted(sessionId, title, currentTaskVisible)
           }
