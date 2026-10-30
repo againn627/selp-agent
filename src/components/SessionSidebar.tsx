@@ -467,10 +467,12 @@ export default function SessionSidebar() {
                 return (
                   <div
                     key={session.id}
-                    className={`sidebar__item sidebar-recent__item ${isCurrent ? 'sidebar__item--active' : ''}`}
+                    className={`sidebar__item sidebar-recent__item ${isCurrent ? 'sidebar__item--active' : ''} ${menu?.kind === 'session' && menu.id === session.id ? 'sidebar__item--menu-open' : ''}`}
                     onClick={() => { if (!isCurrent) void handleSelect(session.id) }}
                     onMouseEnter={(event) => showSessionPreview(session, event.currentTarget)}
                     onMouseLeave={() => setHoveredSession(null)}
+                    onFocus={(event) => showSessionPreview(session, event.currentTarget)}
+                    onBlur={() => setHoveredSession(null)}
                   >
                     <span className="sidebar-recent__status">
                       {session.running
@@ -482,8 +484,13 @@ export default function SessionSidebar() {
                     <div className="sidebar__item-info">
                       <div className="sidebar__item-title">{session.title}</div>
                     </div>
-                    {/* 右侧只显示时间；所属项目放到悬停提示框里，避免两处提示重叠。 */}
-                    <span className="sidebar-recent__time">{formatCompactTime(lastTalkAt(session))}</span>
+                    {/* 与项目内会话行同一套：时间与悬停才出现的“更多”共用一个槽位。 */}
+                    <span className="sidebar__item-meta">
+                      <span className="sidebar__item-time">{formatCompactTime(lastTalkAt(session))}</span>
+                      <span className="sidebar__item-actions">
+                        <button className="sidebar-action" onClick={(event) => openMenu(event, 'session', session.id)} title="更多会话操作" aria-label={`${session.title} 的更多操作`} aria-haspopup="menu" aria-expanded={menu?.kind === 'session' && menu.id === session.id}><MoreHorizontal size={16} /></button>
+                      </span>
+                    </span>
                   </div>
                 )
               })}
