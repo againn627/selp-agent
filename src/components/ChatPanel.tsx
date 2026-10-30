@@ -218,6 +218,8 @@ interface TurnUnit {
   supplement?: ChatBubbleType
   process?: ChatBubbleType[]
   answer?: ChatBubbleType
+  /** 这一轮执行失败的原因（已落库的 kind='error' 消息）。 */
+  errorText?: string
   /** 这一段发生在补充之后，用小字标一句，避免误读成新的一轮。 */
   afterSupplement: boolean
 }
@@ -231,7 +233,10 @@ function buildTurnUnits(segments: TurnSegment[], active: boolean): TurnUnit[] {
       seenSupplement = true
       return
     }
-    const items = withoutAgentCalls(segment.items || [])
+    // 失败原因不是助手答复：单独作为错误提示，也不计步骤、不参与“最后一段是否答案”。
+    const raw = withoutAgentCalls(segment.items || [])
+    const errorText = raw.filter((item) => item.error).map((item) => item.content).join('\n').trim()
+    const items = raw.filter((item) => !item.error)
     const isLast = index === segments.length - 1
     const last = items[items.length - 1]
     // 补充前的助手正文已经是完整回应，照常当答案显示；
@@ -241,6 +246,7 @@ function buildTurnUnits(segments: TurnSegment[], active: boolean): TurnUnit[] {
       id: segment.id,
       process: answer ? items.slice(0, -1) : items,
       answer,
+      errorText: errorText || undefined,
       afterSupplement: seenSupplement,
     })
   })
@@ -275,6 +281,9 @@ function TurnProcess({ segments, active, paused, stopped, failed, startedAt, com
   const processItems = units.flatMap((unit) => unit.process || [])
   const steps = countSteps(processItems)
   const failures = countToolFailures(processItems)
+  // 失败原因已落库，重载会话后也照样能标出“执行失败”。
+  const rawErrors = units.map((unit) => unit.errorText || '').filter(Boolean)
+  const errorText = rawErrors.join('\n')
   // 补充属于这一轮的过程：折叠时跟步骤一起收起，标题上只留条数。
   const supplements = units.filter((unit) => unit.supplement).length
   const elapsed = startedAt && (active || completedAt)
@@ -283,12 +292,12 @@ function TurnProcess({ segments, active, paused, stopped, failed, startedAt, com
   // 暂停只等用户给方向，整轮仍在运行；停止才是真的结束，两者都不该显示“处理中”。
   const stateLabel = active ? (paused ? '已暂停' : '处理中')
     : stopped ? '已停止'
-    : failed ? '执行失败'
+    : failed || errorText ? '执行失败'
     : '已完成'
 
   return (
     <>
-      {steps > 0 && (
+      {(steps > 0 || errorText) && (
         <div className="process-group">
           <button className="process-group__summary" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
             <span className="process-group__state">{stateLabel}</span>
@@ -334,6 +343,9 @@ function TurnProcess({ segments, active, paused, stopped, failed, startedAt, com
           </Fragment>
         )
       })}
+      {errorText && !active && (
+        <div className="turn-error" role="status">{errorText}</div>
+      )}
     </>
   )
 }
@@ -669,7 +681,7 @@ export default function ChatPanel() {
               // 被停止的一轮：当场看 statusText；事后重载会话时 statusText 已回到“就绪”，
               // 还靠落库工具结果里的 CANCELLED 兜住（仅限没有最终回答的轮次，
               // 避免把“中途取消某个工具、后来又答完”的正常轮次误标成已停止）。
-              const noAnswer = !turn.items.some((item) => item.role === 'assistant' && item.content.trim())
+              const noAnswer = !turn.items.some((item) => item.role === 'assistant' && !item.error && item.content.trim())
               const lastTurn = index === turns.length - 1
               const stopped = !active
                 && ((lastTurn && statusText === '已停止')
@@ -693,7 +705,7 @@ export default function ChatPanel() {
                   )}
                   {(() => {
                     const turnSegments = segmentTurn(turn.items)
-                    const lastAnswer = [...turn.items].reverse().find((item) => item.role === 'assistant' && item.content.trim())
+                    const lastAnswer = [...turn.items].reverse().find((item) => item.role === 'assistant' && !item.error && item.content.trim())
                     return (
                       <TurnProcess
                         segments={turnSegments}

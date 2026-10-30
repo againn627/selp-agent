@@ -499,6 +499,20 @@
   font-size: var(--font-xs);
 }
 
+/* 失败原因：已落库，重载会话后仍显示在这一轮末尾。 */
+.turn-error {
+  margin: 2px 0 0;
+  padding: 9px 12px;
+  border: 1px solid #f1cdd1;
+  border-radius: 8px;
+  background: #fff7f8;
+  color: var(--red);
+  font-size: var(--font-sm);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .process-step-group__summary {
   display: flex;
   align-items: center;

@@ -65,6 +65,11 @@ def _format_error(e: Exception) -> str:
         return f"API 服务异常: {e}"
     if "InternalServerError" in name:
         return "API 服务器内部错误，请稍后重试。"
+    if "CodeBuddyError" in name:
+        # CodeBuddy 客户端已在异常里写清根因（读超时、登录失效、HTTP 码等），
+        # 这里原样透出，不要退化成统一的“连接失败”。
+        detail = str(e).strip()
+        return detail or "CodeBuddy 请求失败，请稍后重试。"
 
     return f"执行异常 ({name}): {e}"
 
@@ -436,6 +441,13 @@ def _execute_turn(
                     assistant_message["reasoning_content"] = reasoning_content
                 messages.append(assistant_message)
 
+                # 工具批次是串行边界：暂停时在这里等，已开跑的批次整批执行完，
+                # 下一批不再开始；恢复、提交补充或任务收口都会唤醒。
+                # 必须挡在推送和落库之前：否则暂停期间前端已经冒出整批“运行中”
+                # 的工具气泡，实际却在等用户，看起来像工具还在跑。
+                if supplements is not None and supplements.wait_batch(cancelled) == WAIT_ABORT:
+                    return None
+
                 # 先记录整批调用，再记录结果，保证历史上下文仍是一组完整的工具调用。
                 # 同一批工具的 tool_call_start 先全推完，再推 tool_call：前端一次收齐，
                 # 整批一起出现，不会看着像在陆续冒新工具。
@@ -539,10 +551,6 @@ def _execute_turn(
                         else ToolResult(display_result, attachments=result.attachments).model_content(),
                     })
 
-                # 工具批次是串行边界：暂停时在这里等，已开跑的批次整批执行完，
-                # 下一批不再开始；恢复、提交补充或任务收口都会唤醒。
-                if supplements is not None and supplements.wait_batch(cancelled) == WAIT_ABORT:
-                    return None
                 # 相邻的只读探索 Agent 并行；其他工具是顺序屏障。
                 with ThreadPoolExecutor(max_workers=3, thread_name_prefix="explore-agent") as pool:
                     pending = []

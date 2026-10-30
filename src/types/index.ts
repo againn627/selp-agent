@@ -157,6 +157,8 @@ export interface ChatBubble {
   children?: ChatBubble[]
   created_at?: number
   supplement?: boolean
+  /** 这一轮执行失败的原因气泡（持久化在 messages.kind='error'）。 */
+  error?: boolean
 }
 
 // ─── 模型提供商 ───────────────────────────────

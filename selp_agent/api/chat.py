@@ -217,6 +217,12 @@ async def send_message(session_id: str, req: SendMessageReq) -> StreamingRespons
                 bridge._put({"type": "changes_updated"})
             except Exception:
                 backend.logger.exception("文件变更记录失败: run_id=%s", run.run_id)
+            # 失败原因落库：会话重载、轮询刷新后界面仍能显示，而不是只剩“执行失败”。
+            if status == "error" and error:
+                try:
+                    run.memory.record_error_message(session_id, error)
+                except Exception:
+                    backend.logger.exception("保存失败原因失败: run_id=%s", run.run_id)
             backend.browser.release(session_id)
             # run 结束后未交付的补充一律丢弃并通知前端；reason 让前端区分
             # “已完成，补充未生效”和“已停止/出错，补充被丢弃”。必须先于 finish，

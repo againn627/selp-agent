@@ -66,7 +66,12 @@ class ConversationHistory:
             if not visible:
                 continue
             user, last = group[0], visible[-1]
-            terminal = last["kind"] == "assistant" and last["id"] == group[-1]["id"]
+            # kind='error' 是失败原因，不是助手答复：它不参与“是否已答复”的判断，
+            # 但要跟着这一轮一起读出来，否则历史里只剩“那轮失败了”。
+            failed = last["kind"] == "error"
+            answered = [row for row in visible if row["kind"] != "error"]
+            last_answer = answered[-1] if answered else last
+            terminal = last_answer["kind"] == "assistant" and last_answer["id"] == group[-1]["id"]
             status = "completed" if terminal else "incomplete"
             run_index = bisect_right(run_starts, user["created_at"]) - 1
             if run_index >= 0:
@@ -78,7 +83,8 @@ class ConversationHistory:
             turns.append({
                 "turn_id": visible[0]["id"], "start_message_id": visible[0]["id"],
                 "end_message_id": last["id"], "message_count": len(visible), "status": status,
-                "final_message_id": last["id"] if terminal and status == "completed" else None,
+                "final_message_id": last_answer["id"] if terminal and status == "completed" else None,
+                "error_message_id": last["id"] if failed else None,
                 **({"truncated_start": True} if visible[0]["id"] != user["id"] else {}),
             })
         return turns
@@ -86,13 +92,18 @@ class ConversationHistory:
     def render(self, session_id: str, turn: dict[str, Any], mode: str = "io") -> dict[str, Any]:
         if mode not in {"io", "full"}:
             raise ValueError("mode 必须是 io 或 full")
-        if mode == "io" and turn.get("truncated_start"):
-            # A compaction may split a turn. Its old user input is covered by
-            # the summary; only the remaining final answer is readable in io.
-            condition, params = "id = ?", (turn["final_message_id"] or 0,)
-        elif mode == "io":
-            ids = [turn["turn_id"], turn["final_message_id"] or turn["turn_id"]]
-            condition, params = "id IN (?, ?)", tuple(ids)
+        if mode == "io":
+            ids = []
+            if not turn.get("truncated_start"):
+                # 开头被压缩切开时，原用户输入已由摘要覆盖，只剩结尾可读。
+                ids.append(turn["turn_id"])
+            # 失败原因同样是这一轮的结尾，跟着最终答复一起读。
+            ids.extend(
+                item for item in (turn.get("final_message_id"), turn.get("error_message_id")) if item
+            )
+            ids = list(dict.fromkeys(ids)) or [0]
+            condition = f"id IN ({', '.join('?' * len(ids))})" if len(ids) > 1 else "id = ?"
+            params = tuple(ids)
         else:
             condition = "id >= ? AND id <= ? AND kind != 'thinking'"
             params = (turn["start_message_id"], turn["end_message_id"])

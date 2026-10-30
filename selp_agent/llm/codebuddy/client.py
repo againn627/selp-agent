@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from typing import Any, Iterator
 
 import httpx
@@ -11,6 +12,22 @@ import httpx
 from ...logging_utils import get_logger
 from ..provider import DEFAULT_MAX_TOKENS, cached_prompt_tokens
 from .session import CodeBuddyError, IDE_USER_AGENT, SITES, session
+
+
+# 读超时 300 秒：长思考 + 大批工具调用时模型可能很久才吐第一段，
+# 但真的卡住时要能在界面看到具体是“读超时”而不是笼统的“连接失败”。
+READ_TIMEOUT_SECONDS = 300
+CONNECT_TIMEOUT_SECONDS = 20
+HTTP_TIMEOUT = httpx.Timeout(READ_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS)
+
+# 长轮次里一次网络抖动不该废掉整轮工作：还没吐出任何内容时重试，
+# 与 LLMClient 的“未产出即可重试”保持一致。
+MAX_RETRIES = 2
+RETRY_BACKOFF_SECONDS = 2.0
+
+
+class _TransientError(CodeBuddyError):
+    """传输层抖动（超时、连接中断、服务端 5xx）：尚未产出内容时可以重试。"""
 
 
 def _events(response: httpx.Response) -> Iterator[str]:
@@ -88,6 +105,38 @@ class CodeBuddyClient:
         temperature: float,
         max_tokens: int,
     ) -> Iterator[dict]:
+        """网络抖动时重试；已经吐出内容就绝不重放，避免前端收到重复文本。"""
+        for attempt in range(MAX_RETRIES + 1):
+            produced = False
+            try:
+                for event in self._stream_once(messages, tools, temperature, max_tokens):
+                    produced = True
+                    yield event
+                return
+            except _TransientError as exc:
+                with self._stream_lock:
+                    if self._cancel_requested:
+                        return
+                if produced or attempt >= MAX_RETRIES:
+                    # 对外仍是 CodeBuddyError，文案保持原样，界面照样显示根因。
+                    raise CodeBuddyError(str(exc)) from exc
+                delay = RETRY_BACKOFF_SECONDS * (2 ** attempt)
+                self.logger.warning(
+                    "CodeBuddy 请求失败，%.0f 秒后重试 (%s/%s): %s",
+                    delay, attempt + 1, MAX_RETRIES, exc,
+                )
+                time.sleep(delay)
+                with self._stream_lock:
+                    if self._cancel_requested:
+                        return
+
+    def _stream_once(
+        self,
+        messages: list[dict],
+        tools: list[dict] | None,
+        temperature: float,
+        max_tokens: int,
+    ) -> Iterator[dict]:
         identity = session.identity()
         headers = session._headers(identity)
         headers.update({
@@ -115,14 +164,19 @@ class CodeBuddyClient:
         usage: int | None = None
         cached: int | None = None
         try:
-            with httpx.Client(timeout=httpx.Timeout(300, connect=20)) as client:
+            with httpx.Client(timeout=HTTP_TIMEOUT) as client:
                 with client.stream(
                     "POST", f"{SITES[identity['site']]}/v2/chat/completions",
                     headers=headers, json=payload,
                 ) as response:
                     if response.status_code >= 400:
                         response.read()
-                        raise _message_error(response)
+                        error = _message_error(response)
+                        if response.status_code >= 500:
+                            raise _TransientError(
+                                f"CodeBuddy 服务异常（HTTP {response.status_code}）：{error}"
+                            ) from error
+                        raise error
                     with self._stream_lock:
                         self._current_response = response
                     for record in _events(response):
@@ -182,11 +236,24 @@ class CodeBuddyClient:
             if finish not in {"stop", "tool_calls", "length"}:
                 raise CodeBuddyError(f"CodeBuddy 结束原因不受支持：{finish}")
             yield {"type": "finish", "reason": finish, "tool_calls": [tool_calls[i] for i in sorted(tool_calls)]}
+        except httpx.TimeoutException as exc:
+            with self._stream_lock:
+                if self._cancel_requested:
+                    return
+            if isinstance(exc, httpx.ReadTimeout):
+                raise _TransientError(
+                    f"CodeBuddy 响应超时（等待 {READ_TIMEOUT_SECONDS} 秒未收到数据），请稍后重试"
+                ) from exc
+            raise _TransientError(
+                f"CodeBuddy 连接超时（{CONNECT_TIMEOUT_SECONDS} 秒内未建立连接），请检查网络后重试"
+            ) from exc
         except httpx.HTTPError as exc:
             with self._stream_lock:
                 if self._cancel_requested:
                     return
-            raise CodeBuddyError("CodeBuddy 连接失败，请检查网络后重试") from exc
+            raise _TransientError(
+                f"CodeBuddy 请求失败（{type(exc).__name__}），请检查网络后重试"
+            ) from exc
         finally:
             with self._stream_lock:
                 self._current_response = None

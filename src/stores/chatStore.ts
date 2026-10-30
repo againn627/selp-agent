@@ -119,15 +119,16 @@ function messagesToBubbles(messages: Message[]): ChatBubble[] {
       })
       continue
     }
-    if (kind === 'user' || kind === 'thinking' || kind === 'assistant') {
+    if (kind === 'user' || kind === 'thinking' || kind === 'assistant' || kind === 'error') {
       bubbles.push({
         id: nextId(),
-        role: kind as 'user' | 'thinking' | 'assistant',
+        role: kind === 'error' ? 'assistant' : kind as 'user' | 'thinking' | 'assistant',
         content: message.content,
         attachments: message.attachments,
         event_ids: message.event_ids,
         message_id: message.id,
         created_at: message.created_at,
+        error: kind === 'error' ? true : undefined,
       })
       continue
     }
@@ -780,7 +781,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           chat.pendingSupplements = []
           chat.bubbles = chat.bubbles.map(stopBubble)
           chat.subAgents.clear()
-          if (event.error) chat.bubbles.push({ id: nextId(), role: 'assistant', content: `错误：${event.error}` })
+          if (event.error) chat.bubbles.push({ id: nextId(), role: 'assistant', error: true, content: event.error, created_at: Date.now() / 1000 })
           useSessionStore.getState().setSessionRunning(sessionId, false, 'error')
           void get().refreshContextTokens(sessionId)
           break
