@@ -22,6 +22,7 @@ def _tidy(result: dict[str, Any]) -> dict[str, Any]:
         turn.pop("start_message_id", None)
         turn.pop("end_message_id", None)
         turn.pop("final_message_id", None)
+        turn.pop("error_message_id", None)
         if turn.get("status") == "completed":
             turn.pop("status", None)
         for message in turn.get("messages", []):
@@ -146,12 +147,13 @@ def register_history_tools(registry: ToolRegistry, memory) -> None:
     registry.register(ToolDef(
         name="history_search",
         description=(
-            "在本会话已被摘要压缩的历史里检索用户输入和助手答复，定位早期轮次。"
-            "只覆盖摘要之前的区间；摘要之后的消息已在上下文中，无需检索。"
+            "在本会话已被压缩的历史里检索助手当时的结论、改动和排查过程，定位早期轮次。"
+            "用户的原始要求已随压缩说明原文附上，不需要用本工具重复查找。"
+            "只覆盖压缩区；其后消息已在上下文中，无需检索。"
             "多个关键词用空格分隔，按重要性从高到低排列（靠前的词权重更高），全部按 OR 匹配。"
             "结果按关键词优先级排序，返回 turn_id、message_id、角色、时间和片段。"
             "不搜工具调用和工具结果，需要过程细节时用 read_conversation_turns(mode=\"full\")。"
-            "不传 query 时返回已压缩区间的用户轮次索引（最近在前），用于先了解聊过哪些事。"
+            "不传 query 时返回压缩区间的轮次索引（最近在前）。"
         ),
         parameters={
             "type": "object",

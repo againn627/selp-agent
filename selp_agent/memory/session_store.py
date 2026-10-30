@@ -397,7 +397,7 @@ class SessionStore:
 
                 summary = conn.execute(
                     """
-                    SELECT summary_text, open_tasks_json, source_until_message_id
+                    SELECT summary_text, source_until_message_id
                     FROM session_summaries
                     WHERE session_id = ?
                     ORDER BY id DESC
@@ -414,10 +414,10 @@ class SessionStore:
                         conn.execute(
                             """
                             INSERT INTO session_summaries
-                                (session_id, summary_text, open_tasks_json, source_until_message_id, created_at)
-                            VALUES (?, ?, ?, ?, ?)
+                                (session_id, summary_text, source_until_message_id, created_at)
+                            VALUES (?, ?, ?, ?)
                             """,
-                            (new_session_id, summary["summary_text"], summary["open_tasks_json"], boundary, now),
+                            (new_session_id, summary["summary_text"], boundary, now),
                         )
 
                 # 复制范围内的历史已经由原会话提取过，新会话从末尾继续，避免重复提取。
@@ -526,6 +526,29 @@ class SessionStore:
             sql += " LIMIT ?"
             params = (session_id, after_message_id, limit)
         rows = self.db.fetchall(sql, params)
+        return [self._row_to_message(row) for row in rows]
+
+    def get_user_messages(
+        self,
+        session_id: str,
+        until_message_id: int = 0,
+    ) -> list[dict[str, Any]]:
+        """取会话内全部用户原话（含补充），用于压缩后原文回放。
+
+        until_message_id 为 0 表示不限；否则只取该消息及之前的。
+        只要用户亲手输入的内容，不含 thinking、工具调用和工具输出。
+        """
+        sql = """
+            SELECT id, role, kind, content, code, attachments, event_ids, tool_name, tool_args_json, tool_call_id, sub_session_id, created_at
+            FROM messages
+            WHERE session_id = ? AND role = 'user' AND kind IN ('user', 'supplement')
+        """
+        params: list[Any] = [session_id]
+        if until_message_id > 0:
+            sql += " AND id <= ?"
+            params.append(until_message_id)
+        sql += " ORDER BY id ASC"
+        rows = self.db.fetchall(sql, tuple(params))
         return [self._row_to_message(row) for row in rows]
 
     def list_sessions(self, limit: int = 100, project_id: str | None = None, archived: bool | None = False) -> list[dict[str, Any]]:

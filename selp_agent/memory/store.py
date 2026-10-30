@@ -136,7 +136,6 @@ class MemoryStore:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     session_id TEXT NOT NULL,
                     summary_text TEXT NOT NULL,
-                    open_tasks_json TEXT,
                     source_until_message_id INTEGER NOT NULL DEFAULT 0,
                     created_at REAL NOT NULL,
                     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE

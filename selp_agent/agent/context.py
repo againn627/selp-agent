@@ -6,7 +6,7 @@ import json
 import os
 from ..logging_utils import get_logger
 from ..llm.vision import render_content
-from ..timefmt import with_timestamp
+from ..timefmt import format_timestamp, with_timestamp
 from .supplement import format_supplement_text
 
 logger = get_logger("selp_agent.agent.context")
@@ -14,7 +14,7 @@ logger = get_logger("selp_agent.agent.context")
 
 # 主 Agent 的完整正文模板；只有记忆策略和工作区信息随配置变化。
 # build_context 还会依次附加环境/日期、全局记忆、项目记忆和 Skill 列表。
-# 会话摘要作为另一条 system 消息发送；工具说明通过 tools 参数单独发送。
+# 会话压缩区回放（用户原话 + 交接说明）作为一条 user 消息发送；工具说明通过 tools 参数单独发送。
 SYSTEM_PROMPT_TEMPLATE = """\
 你是 Selp Agent，协助用户分析问题并完成开发和日常任务。默认使用中文，表达清楚、准确；先说明结果，再给出必要依据。
 
@@ -147,6 +147,89 @@ def build_system_prompt(
     ).strip()
 
 
+def _render_compacted_user_messages(
+    messages: list[dict],
+    dropped: int,
+) -> str:
+    """把压缩区内的用户原话排成原文块：带发出时刻、按时间顺序、一字不改。"""
+    lines: list[str] = []
+    for message in messages:
+        body = (message.get("content") or "").strip()
+        attachments = [
+            part for part in (message.get("attachments") or [])
+            if isinstance(part, dict) and part.get("path")
+        ]
+        if attachments:
+            attach_text = "\n".join(
+                f"附件（{part.get('type', 'file')}）：{part['path']}" for part in attachments
+            )
+            body = f"{body}\n{attach_text}" if body else attach_text
+        if not body:
+            continue
+        stamp = format_timestamp(message.get("created_at"))
+        label = "（补充）" if message.get("kind") == "supplement" else ""
+        head = f"[{stamp}]{label}" if stamp else label
+        lines.append(f"{head}\n{body}" if head else body)
+
+    if not lines:
+        return ""
+    body = "\n\n".join(lines)
+    if dropped > 0:
+        body += (
+            f"\n\n（还有更早的 {dropped} 条原话因长度预算未列出；"
+            "需要时用 history_search 检索。）"
+        )
+    return body
+
+
+def _build_compaction_notice(
+    compacted_user_messages: list[dict],
+    compacted_dropped: int,
+    session_summary: str,
+    summary_scope_end: int,
+) -> str:
+    """拼接压缩区回放：用户原话在前（原文），交接摘要在后（转述）。
+
+    两部分可信度不同，各自在段首交代来源，不写“冲突以谁为准”这类裁决句式——
+    原话本来就是原文，不需要和任何东西比可信度。
+    """
+    scope = f"消息 #1–#{summary_scope_end} " if summary_scope_end > 0 else "此前消息 "
+    user_block = _render_compacted_user_messages(compacted_user_messages, compacted_dropped)
+    has_summary = bool(session_summary.strip())
+    if not user_block and not has_summary:
+        # 两边都空时不能注入一条空说明。
+        return ""
+
+    parts = []
+    if user_block:
+        parts.append("第一部分是用户在这段区间说过的原话，原文照录")
+    if has_summary:
+        parts.append("第二部分是压缩时留下的交接说明，由助手整理" if user_block else "内容是压缩时留下的交接说明，由助手整理")
+    intro = f"本任务上下文已达上限，{scope}已压缩进本条消息；本条之后是完整原文。"
+    if len(parts) > 1:
+        intro += "本条分两部分：" + "；".join(parts) + "。"
+    elif parts:
+        intro += parts[0] + "。"
+    blocks = ["【历史压缩说明】", intro]
+
+    if user_block:
+        blocks.append(f"=== 一、用户原话（原文照录，共 {len(compacted_user_messages)} 条） ===")
+        blocks.append(user_block)
+
+    if has_summary:
+        blocks.append("=== 二、交接说明（助手整理） ===" if user_block else "=== 交接说明（助手整理） ===")
+        if user_block:
+            blocks.append("以下内容是压缩时对过程的转述，不是用户的原话；涉及用户要求时看上面第一部分。")
+        blocks.append(session_summary.strip())
+        if summary_scope_end > 0:
+            blocks.append(
+                "压缩区内的工具调用与工具输出未进摘要：需要改动内容、命令、报错或当时的结论时，"
+                "用 history_search、read_conversation_turns 和 read_tool_result 检索原文，不要只凭交接说明作答。"
+            )
+
+    return "\n\n".join(blocks)
+
+
 def build_context(
     system_prompt: str,
     user_input: str,
@@ -156,6 +239,8 @@ def build_context(
     project_memory: str = "",
     skills: list[dict] | None = None,
     recent_messages: list[dict] | None = None,
+    compacted_user_messages: list[dict] | None = None,
+    compacted_dropped: int = 0,
 ) -> list[dict]:
     """组装模型输入上下文。"""
     system_sections = [system_prompt.strip()]
@@ -178,18 +263,16 @@ def build_context(
 
     messages = [{"role": "system", "content": "\n\n".join(system_sections)}]
 
-    if session_summary:
-        # 摘要必须写明覆盖范围，模型才知道哪些原文可以检索、搜到哪儿为止
-        scope_hint = (
-            f"本摘要覆盖消息 #1–#{summary_scope_end}。摘要只记录对话正文，工具调用与工具输出不在摘要内；"
-            "需要具体细节（改动内容、命令、报错、当时的结论）时用 history_search、"
-            "read_conversation_turns 和 read_tool_result 检索原文，不要只凭摘要作答。"
-            if summary_scope_end > 0 else ""
-        )
-        content = f"【当前会话摘要】\n{scope_hint}\n{session_summary}" if scope_hint else (
-            f"【当前会话摘要】\n{session_summary}"
-        )
-        messages.append({"role": "system", "content": content})
+    notice = _build_compaction_notice(
+        compacted_user_messages or [],
+        compacted_dropped,
+        session_summary,
+        summary_scope_end,
+    )
+    if notice:
+        # 压缩区回放用 user 身份：它的内容是“历史上发生过什么”，不是系统指令。
+        # 放在 system 里会得到高于用户陈述的权重，摘要写错时反而压过后续真实用户消息。
+        messages.append({"role": "user", "content": notice})
     # 按 kind 正确组装 OpenAI 格式的消息
     i = 0
     while i < len(recent_messages or []):

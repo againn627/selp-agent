@@ -47,27 +47,46 @@ DEDUP_TOOLS = {
     "read_tool_result",
 }
 
-# 会话摘要只复述对话正文。工具调用参数和工具输出属于过程痕迹，原文仍完整保存在
-# messages 表里，需要细节时用 history_search / read_conversation_turns /
-# read_tool_result 检索，不必让摘要承载。
+# 会话摘要是写给"接手同一个任务的另一个模型"的交接说明，不是给用户看的报告。
+# 用户原话会在压缩后作为原文另行注入，所以摘要不复述用户要求——转述必错，且与原文重复。
+# 工具调用参数和工具输出属于过程痕迹，原文完整保存在 messages 表里，需要时用
+# history_search / read_conversation_turns / read_tool_result 检索，不必让摘要承载。
 SUMMARY_RULES = """\
 材料范围：
 - 只依据下面给出的对话正文（用户消息和助手回复），不要引入记忆内容、系统配置或工具输出；
 - 用户消息与助手回复严格区分，不得把助手自己的做法写成用户要求。
 
-归属规则：
-- “用户明确要求”只写用户自己说出或确认的内容，尽量保留原话和关键数字；
-- 助手自行决定的处理方式（工具选型、目录、参数、格式、阈值等）不是用户要求，最多在“处理方式”里写“助手选择……”，没有重要信息就整条省略；
-- 环境事实（操作系统、路径、代理端口、运行时等）写进“关键文件与配置”并以“环境：”开头，不要写成“需…”“必须…”。
+写作要求：
+- 这是给另一个模型看的交接说明，目的是让它能直接接着干活，不需要重复已完成的工作；
+- 不复述用户的要求和偏好：用户原话会另外以原文形式提供，你只需要写清发生了什么、结论是什么；
+- 同一件事只保留最后一版结论。旧方案被否定时只留一行“旧方案名——被否决原因”，不展开旧方案；
+- “下一步”只写还没做的事；旧摘要里的待办状态一律视为过期，除非本次对话里出现了明确的完成或取消证据；
+- 保留关键文件路径、命令、配置名和关键数字，但不要抄写工具调用参数或工具输出正文；
+- 不得猜测或添加给定文本中不存在的信息；
+- 不要添加体裁标记（如“摘要”“以下是”），直接写正文。
 
-内容要求：
-1) 按“任务目标、用户明确要求、已完成、进行中、待办、处理方式、关键文件与配置、错误与失败原因”组织，没有内容的条目直接省略；
-2) 保留用户的主要意图和关键决策，保留助手已经给出的结论、结果和未完成事项；
-3) 保留关键文件路径、命令、配置名和关键数字，但不要抄写工具调用参数或工具输出正文；
-4) 去除重复、啰嗦或已确认的内容，无意义的内容不记录；
-5) 不得猜测或添加给定文本中不存在的信息；
-6) 摘要正文最多12000字（含标点），超出时优先删除重复和次要细节；不要添加格式标记。
+输出结构（四块，没有内容的块直接省略）：
+一、任务目标
+    2–3 句，能直接引用用户原句就不改写。
+二、当前进度与最终决定
+    - 已完成的改动：文件、函数、配置项，一行一条；
+    - 当前方案：一句话结论；
+    - 被否决的方案：方案名 + 一行原因；
+    - 当前卡点：阻塞在哪、报什么错、谁的原因。
+三、下一步
+    只写还没做的，按执行顺序排列。
+四、关键路径、数字、命令
+    仓库/分支/文件路径、环境事实、实测数字、可重跑的命令。
+
+长度：常规任务 3000–6000 字；信息量大时可到 10000 字。宁可短、每条都有用，不要为了“完整”罗列所有版本和过程。
 """
+
+
+# 压缩区回放的 token 预算：常规会话的用户原话远小于此值，等于全留；
+# 只有贴长文本的长会话才会触顶，触顶后从最旧的开始丢。
+COMPACTED_USER_MAX_TOKENS = 20_000
+# 单条用户原话回放上限，超过只截断该条并注明完整原文可检索。
+COMPACTED_USER_MESSAGE_MAX_TOKENS = 4_000
 
 
 class MemoryManager:
@@ -134,6 +153,19 @@ class MemoryManager:
             kind="assistant",
             content=content,
             event_ids=event_ids,
+        )
+
+    def record_error_message(self, session_id: str, content: str) -> int:
+        """把失败原因落库：会话重载、轮询刷新后仍能在界面上显示。
+
+        kind='error' 的消息不参与模型上下文（build_context 未匹配即跳过），
+        也不进摘要，只是这一轮失败的事实记录。
+        """
+        return self.store.sessions.add_message(
+            session_id=session_id,
+            role="assistant",
+            kind="error",
+            content=content,
         )
 
     def record_thinking(
@@ -291,7 +323,6 @@ class MemoryManager:
                 self.store.summaries.replace_summary(
                     session_id=session_id,
                     summary_text=summary_text,
-                    open_tasks=None,
                     source_until_message_id=source_until_message_id,
                 )
                 if self.on_compact_saved:
@@ -377,6 +408,65 @@ class MemoryManager:
             total += len(_tiktoken_enc.encode(json.dumps(normalized, ensure_ascii=False)))
         return total + image_count * IMAGE_TOKEN_ESTIMATE
 
+    @staticmethod
+    def _truncate_text_tokens(text: str, limit: int) -> str:
+        """按 token 截断正文，用于单条超长的用户原话回放。"""
+        tokens = _tiktoken_enc.encode(text)
+        if len(tokens) <= limit:
+            return text
+        return _tiktoken_enc.decode(tokens[:limit]).rstrip() + "……（此条过长已截断，原文用 read_conversation_turns 检索）"
+
+    def collect_compacted_user_messages(
+        self,
+        session_id: str,
+        until_message_id: int,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """取压缩区间内的用户原话，供压缩后原文回放。
+
+        从最新往回选，总预算 COMPACTED_USER_MAX_TOKENS；单条超限只截断该条。
+        超预算时丢弃最旧的若干条，返回丢弃条数，由调用方在提示里明说。
+        """
+        if until_message_id <= 0:
+            return [], 0
+        rows = self.store.sessions.get_user_messages(session_id, until_message_id=until_message_id)
+
+        selected: list[dict[str, Any]] = []
+        used = 0
+        dropped = 0
+        for message in reversed(rows):
+            text = (message.get("content") or "").strip()
+            parts = [
+                part for part in (message.get("attachments") or [])
+                if isinstance(part, dict) and part.get("path")
+            ]
+            if not text and not parts:
+                continue
+            text = self._truncate_text_tokens(text, COMPACTED_USER_MESSAGE_MAX_TOKENS)
+            tokens = len(_tiktoken_enc.encode(text))
+            if used + tokens > COMPACTED_USER_MAX_TOKENS:
+                dropped += 1
+                continue
+            used += tokens
+            selected.append({
+                "content": text,
+                "kind": message.get("kind") or "user",
+                "created_at": message.get("created_at"),
+                "attachments": [
+                    {"type": part.get("type", "file"), "path": part["path"]}
+                    for part in parts
+                ],
+            })
+
+        selected.reverse()
+        self.logger.info(
+            "压缩区用户原话回放: session_id=%s kept=%s dropped=%s est_tokens=%s",
+            session_id,
+            len(selected),
+            dropped,
+            used,
+        )
+        return selected, dropped
+
     def estimate_context_tokens(
         self,
         session_id: str,
@@ -392,6 +482,10 @@ class MemoryManager:
             after_message_id=after_message_id,
         )
         recent_dialogue = self._clear_old_tool_results(recent_dialogue)
+        compacted_user_messages, compacted_dropped = self.collect_compacted_user_messages(
+            session_id,
+            latest_summary["source_until_message_id"] if latest_summary else 0,
+        )
 
         skills = self.skill_store.list_enabled()
         skill_text = "\n".join(f"- {s['name']}：{s['description']}" for s in skills)
@@ -407,6 +501,8 @@ class MemoryManager:
             project_memory=self.file_store.read("project"),
             skills=skills,
             recent_messages=recent_dialogue,
+            compacted_user_messages=compacted_user_messages,
+            compacted_dropped=compacted_dropped,
         )
         total = self._estimate_prompt_tokens(messages)
         if self.tool_registry is not None:
@@ -454,6 +550,11 @@ class MemoryManager:
             )
             recent_dialogue = self._clear_old_tool_results(recent_dialogue)
 
+        # 压缩区用户原话回放：随摘要一起注入，写在压缩说明的第一部分。
+        compacted_user_messages, compacted_dropped = self.collect_compacted_user_messages(
+            session_id, summary_scope_end,
+        )
+
         # 读取文件化长期记忆
         global_memory = self.file_store.read("global")
         project_memory = self.file_store.read("project")
@@ -481,6 +582,8 @@ class MemoryManager:
             project_memory=project_memory,
             skills=skills,
             recent_messages=recent_dialogue,
+            compacted_user_messages=compacted_user_messages,
+            compacted_dropped=compacted_dropped,
         )
         self.logger.info(
             "构建上下文: session_id=%s summaries=%s recent_messages=%s global_chars=%s project_chars=%s skills=%s",
@@ -497,6 +600,9 @@ class MemoryManager:
     def _estimate_message_tokens(msg: dict[str, Any]) -> int:
         # thinking 不会注入后续模型上下文，也不应触发历史压缩。
         if msg.get("kind") == "thinking":
+            return 0
+        # 失败原因（kind='error'）只用于界面展示，同样不进上下文。
+        if msg.get("kind") == "error":
             return 0
         # tool_call 的正文是空的，实际发给模型的是 tool_args_json。
         if msg.get("kind") == "tool_call":
@@ -644,29 +750,31 @@ class MemoryManager:
 
         if existing_summary and existing_summary.strip():
             merge_hint = (
-                "你是一位对话摘要专家。以下分为两部分：\n"
-                "【第一部分】是之前已经压缩好的历史总摘要；\n"
-                "【第二部分】是从上次压缩结束后到现在的新对话正文。\n"
-                "请将两部分合并，生成一份信息完整、时序连续的新总摘要。\n\n"
+                "你在为一个长任务写交接说明。材料分两部分：\n"
+                "【第一部分】是上一次压缩时留下的旧交接说明；\n"
+                "【第二部分】是从上次压缩结束到现在的新对话。\n"
+                "请把两部分合并成一份新的交接说明，让下一个模型看完就能接着干。\n\n"
                 f"{SUMMARY_RULES}"
-                "合并规则：\n"
-                "- 旧摘要里来源不明、明显来自工具输出或环境约定的内容，按上面的归属规则改写为环境事实或删除；\n"
-                "- 如果新对话与旧摘要冲突，以新对话中明确出现的信息为准。\n\n"
-                f"【第一部分：旧总摘要】\n{existing_summary.strip()}\n\n"
+                "合并要求：\n"
+                "- 旧说明里的“用户明确要求”“用户要求”这类段落直接丢弃，不搬运：用户原话会另行以原文提供；\n"
+                "- 旧说明里的待办和“待确认”事项，只有在本次对话里能找到明确证据（已执行、已否决、用户已确认）时才更新状态，否则不写；\n"
+                "- 新对话推翻旧结论时，只保留新结论，并写明旧结论被否决（一行原因）；\n"
+                "- 同一件事在两部分里各说一遍时只留一版。\n\n"
+                f"【第一部分：旧交接说明】\n{existing_summary.strip()}\n\n"
                 f"【第二部分：新对话】\n{dialogue_text}"
             )
-            prompt_content = f"请合并生成新的总摘要：\n\n{merge_hint}"
+            prompt_content = f"请合并生成新的交接说明：\n\n{merge_hint}"
         else:
             prompt_content = (
-                "你是一位对话摘要专家。请将以下对话历史总结成一份信息完整的摘要。\n\n"
+                "你在为一个长任务写交接说明，目的是让下一个模型直接接着干活，不重复已完成的工作。\n\n"
                 f"{SUMMARY_RULES}"
-                f"\n请总结以下对话：\n\n{dialogue_text}"
+                f"\n对话正文：\n\n{dialogue_text}"
             )
 
         prompt_messages = [
             {
                 "role": "system",
-                "content": "你是一位严谨的中文摘要专家，始终输出信息完整、简洁不重复的摘要。",
+                "content": "你是严谨的中文技术交接作者，只写事实和结论，不堆砌过程。",
             },
             {
                 "role": "user",

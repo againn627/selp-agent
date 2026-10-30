@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import time
 from typing import Any
 
@@ -34,7 +33,7 @@ class SummaryStore:
     def get_latest_summary(self, session_id: str) -> dict[str, Any] | None:
         row = self.db.fetchone(
             """
-            SELECT id, session_id, summary_text, open_tasks_json, source_until_message_id, created_at
+            SELECT id, session_id, summary_text, source_until_message_id, created_at
             FROM session_summaries
             WHERE session_id = ?
             ORDER BY id DESC
@@ -48,7 +47,6 @@ class SummaryStore:
             "id": row["id"],
             "session_id": row["session_id"],
             "summary_text": self.strip_legacy_prefix(row["summary_text"] or ""),
-            "open_tasks": json.loads(row["open_tasks_json"] or "[]"),
             "source_until_message_id": row["source_until_message_id"] or 0,
             "created_at": row["created_at"],
         }
@@ -57,7 +55,6 @@ class SummaryStore:
         self,
         session_id: str,
         summary_text: str,
-        open_tasks: list[str] | None,
         source_until_message_id: int,
     ) -> int:
         """替换该 session 所有摘要为一条新摘要（同一事务内删旧插新）。"""
@@ -71,13 +68,12 @@ class SummaryStore:
             cursor = self.db._conn.execute(
                 """
                 INSERT INTO session_summaries (
-                    session_id, summary_text, open_tasks_json, source_until_message_id, created_at
-                ) VALUES (?, ?, ?, ?, ?)
+                    session_id, summary_text, source_until_message_id, created_at
+                ) VALUES (?, ?, ?, ?)
                 """,
                 (
                     session_id,
                     summary_text,
-                    json.dumps(open_tasks or [], ensure_ascii=False),
                     source_until_message_id,
                     now,
                 ),
