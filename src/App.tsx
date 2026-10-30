@@ -13,6 +13,7 @@ import ProjectDialog from '@/components/ProjectDialog'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import Toast from '@/components/Toast'
 import CopyContextMenu from '@/components/CopyContextMenu'
+import SessionSwitcher from '@/components/SessionSwitcher'
 import { useBrowserStore } from '@/stores/browserStore'
 import WorkspacePanel from '@/components/WorkspacePanel'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
@@ -113,6 +114,7 @@ export default function App() {
       <ConfirmDialog />
       <Toast />
       <CopyContextMenu />
+      <SessionSwitcher />
     </div>
   )
 }

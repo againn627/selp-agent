@@ -56,8 +56,9 @@ export interface Session {
   running?: boolean
   created_at?: number
   updated_at?: number
+  /** 最后一条消息的时间（秒），会话列表按它排序、按它显示时间。 */
+  last_message_at?: number
   archived_at?: number | null
-  session_time?: number
   preview?: string
 }
 

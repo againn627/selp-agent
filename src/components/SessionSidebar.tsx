@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Archive, ChevronRight, EyeOff, Folder, LoaderCircle, MoreHorizontal, Pencil, Trash2 } from 'lucide-react'
 import { useSessionStore } from '@/stores/sessionStore'
@@ -6,6 +6,10 @@ import { useAppStore } from '@/stores/appStore'
 import { useChatStore } from '@/stores/chatStore'
 import { useUIStore } from '@/stores/uiStore'
 import { useNewSessionDraftStore } from '@/stores/newSessionDraftStore'
+import { useSidebarSectionsStore } from '@/stores/sidebarSectionsStore'
+import { useRecentSessions, lastTalkAt } from '@/utils/recentSessions'
+import { activateSession } from '@/utils/openSession'
+import { formatCompactTime, formatFullTime } from '@/utils/timeLabel'
 import * as api from '@/services/api'
 import type { ProjectConfig, Session } from '@/types'
 
@@ -18,19 +22,23 @@ function formatRelativeTime(timestamp?: number): string {
   return `${Math.floor(seconds / 86400)} 天前`
 }
 
-function formatTime(timestamp?: number): string {
-  return timestamp ? new Date(timestamp * 1000).toLocaleString('zh-CN', { hour12: false }) : '时间未知'
-}
-
 type SidebarMenu = { kind: 'project' | 'session'; id: string; top: number; left: number }
 
 export default function SessionSidebar() {
-  const { sessions, currentSessionId, sessionNotices, startNewSession, switchSession, deleteSession, archiveSession, moveSession, updateSessionTitle } = useSessionStore()
+  const { sessions, currentSessionId, sessionNotices, startNewSession, deleteSession, archiveSession, moveSession, updateSessionTitle } = useSessionStore()
   const { projects, currentProjectHashId, selectProject, reorderProjects, fetchProjects, setProjectEnabled } = useAppStore()
   const { loadMessages, clearBubbles } = useChatStore()
   const { showConfirm, openProjectDialog, openSettings, showNotice } = useUIStore()
   const collapsed = useUIStore((state) => state.sidebarCollapsed)
   const visibleProjects = useMemo(() => projects.filter((project) => project.enabled), [projects])
+  const recentSessions = useRecentSessions()
+  const recentCollapsed = useSidebarSectionsStore((state) => state.recentCollapsed)
+  const setRecentCollapsed = useSidebarSectionsStore((state) => state.setRecentCollapsed)
+  const projectsCollapsed = useSidebarSectionsStore((state) => state.projectsCollapsed)
+  const setProjectsCollapsed = useSidebarSectionsStore((state) => state.setProjectsCollapsed)
+  const recentHeight = useSidebarSectionsStore((state) => state.recentHeight)
+  const setRecentHeight = useSidebarSectionsStore((state) => state.setRecentHeight)
+  const projectNames = useMemo(() => new Map(projects.map((project) => [project.hash_id, project.name])), [projects])
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [draggedProjectId, setDraggedProjectId] = useState<string | null>(null)
   const [dropTarget, setDropTarget] = useState<{ id: string; position: 'before' | 'after' } | null>(null)
@@ -42,6 +50,12 @@ export default function SessionSidebar() {
   const [editingSession, setEditingSession] = useState<{ id: string; title: string } | null>(null)
   const [savingTitleId, setSavingTitleId] = useState<string | null>(null)
   const projectPreviewTimer = useRef<number | null>(null)
+  const recentListRef = useRef<HTMLDivElement | null>(null)
+  /** 拖动中的临时高度；松开鼠标才写回 store。 */
+  const recentDrag = useRef<{ startY: number; startHeight: number; full: number; min: number; height: number } | null>(null)
+  const [dragHeight, setDragHeight] = useState<number | null>(null)
+  /** 没手动拖过时，量出刚好显示全部条目的高度，避免最后一条被切成半行。 */
+  const [recentFitHeight, setRecentFitHeight] = useState<number | null>(null)
   const projectActionPointerDown = useRef(false)
   // 点击项目标题时由 toggleProject 决定展开状态，避免选中后又被自动展开覆盖。
   const clickedProject = useRef<string | null>(null)
@@ -66,19 +80,13 @@ export default function SessionSidebar() {
     void (async () => {
       const session = useSessionStore.getState().sessions.find((item) => item.id === sessionId)
       if (!session) return
-      const app = useAppStore.getState()
-      if (app.projects.some((project) => project.hash_id === session.project_id && !project.enabled)) {
-        await app.setProjectEnabled(session.project_id, true)
-      }
       const ui = useUIStore.getState()
       ui.closeSettings()
       ui.closeProviderDialog()
       ui.closeProjectDialog()
       ui.closeConfirm()
-      useSessionStore.getState().switchSession(sessionId)
-      useAppStore.getState().selectProject(session.project_id)
       setExpanded((current) => new Set(current).add(session.project_id))
-      await useChatStore.getState().loadMessages(sessionId)
+      await activateSession(sessionId)
     })().catch((error) => {
       useUIStore.getState().showNotice(error instanceof Error ? error.message : '打开会话失败', 'error')
     })
@@ -116,6 +124,70 @@ export default function SessionSidebar() {
     if (projectPreviewTimer.current !== null) window.clearTimeout(projectPreviewTimer.current)
   }, [])
 
+  /**
+   * 量出内容真实高度（各条自身高度 + 行间距 + 顶部内边距），作为“向下拖到底”的上限：
+   * 拖到刚好露出全部条目就到底，不会拖出一片空白。
+   */
+  useEffect(() => {
+    if (recentCollapsed) return
+    const list = recentListRef.current
+    if (!list) return
+    const measure = () => {
+      const content = Array.from(list.children).reduce((sum, row) => {
+        const element = row as HTMLElement
+        return sum + element.offsetHeight + (Number.parseFloat(getComputedStyle(element).marginBottom) || 0)
+      }, 1)
+      setRecentFitHeight((current) => (content > 0 && content !== current ? content : current))
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    Array.from(list.children).forEach((row) => observer.observe(row))
+    return () => observer.disconnect()
+  }, [recentCollapsed, recentSessions])
+
+  // 优先用拖动中的值，其次存下的值（且不超过内容高度，会话变少时不留空白），都没有就刚好展开全部。
+  const recentListHeight = (() => {
+    const wanted = dragHeight ?? (recentHeight || undefined)
+    if (!wanted) return recentFitHeight ?? undefined
+    return recentFitHeight ? Math.min(wanted, recentFitHeight) : wanted
+  })()
+
+  /**
+   * 拖动“最近”与“项目”之间那条线：向上收缩，向下展开。
+   * 向下最多到刚好完整显示全部条目（当前最多 5 条），向上最少留一条。
+   */
+  const startRecentResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const list = recentListRef.current
+    if (!list) return
+    event.preventDefault()
+    const full = recentFitHeight || list.scrollHeight
+    const first = list.firstElementChild as HTMLElement | null
+    const min = first ? first.offsetHeight + 2 : 36
+    const startHeight = Math.round(list.getBoundingClientRect().height)
+    recentDrag.current = { startY: event.clientY, startHeight, full, min, height: startHeight }
+    setDragHeight(startHeight)
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const drag = recentDrag.current
+      if (!drag) return
+      const next = Math.min(drag.full, Math.max(drag.min, drag.startHeight + (moveEvent.clientY - drag.startY)))
+      drag.height = next
+      setDragHeight(next)
+    }
+    const finish = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', finish)
+      window.removeEventListener('pointercancel', finish)
+      const height = recentDrag.current?.height
+      recentDrag.current = null
+      setDragHeight(null)
+      if (height) setRecentHeight(Math.round(height))
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', finish)
+    window.addEventListener('pointercancel', finish)
+  }
+
   const targetProjectId = visibleProjects.some((project) => project.hash_id === currentProjectHashId)
     ? currentProjectHashId
     : visibleProjects[0]?.hash_id
@@ -134,11 +206,11 @@ export default function SessionSidebar() {
     window.requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.input-bar__textarea')?.focus())
   }
 
-  const handleSelect = async (sessionId: string, projectId: string) => {
+  const handleSelect = async (sessionId: string) => {
     if (sessionId === currentSessionId) return
-    switchSession(sessionId)
-    selectProject(projectId)
-    await loadMessages(sessionId)
+    const session = sessions.find((item) => item.id === sessionId)
+    await activateSession(sessionId)
+    if (session) setExpanded((current) => new Set(current).add(session.project_id))
   }
 
   const toggleProject = (projectId: string) => {
@@ -376,9 +448,62 @@ export default function SessionSidebar() {
         </button>
       </div>
 
+      {/* 最近对话：按最后一次对话时间排，只显示最近 5 条；不跟着项目列表滚动。 */}
+      {recentSessions.length > 1 && (
+        <div className="sidebar-recent">
+          <button className="sidebar-section-header" onClick={() => setRecentCollapsed(!recentCollapsed)} aria-expanded={!recentCollapsed}>
+            <ChevronRight className={`sidebar-project__chevron ${recentCollapsed ? '' : 'sidebar-project__chevron--open'}`} size={13} />
+            <span>最近</span>
+          </button>
+          {!recentCollapsed && (
+            <div className="sidebar-recent__list" ref={recentListRef} style={recentListHeight ? { height: recentListHeight } : undefined}>
+              {recentSessions.map((session) => {
+                const isCurrent = session.id === currentSessionId
+                const notice = sessionNotices[session.id]
+                return (
+                  <div
+                    key={session.id}
+                    className={`sidebar__item sidebar-recent__item ${isCurrent ? 'sidebar__item--active' : ''}`}
+                    onClick={() => { if (!isCurrent) void handleSelect(session.id) }}
+                    onMouseEnter={(event) => showSessionPreview(session, event.currentTarget)}
+                    onMouseLeave={() => setHoveredSession(null)}
+                  >
+                    <span className="sidebar-recent__status">
+                      {session.running
+                        ? <LoaderCircle className="sidebar__running" size={13} aria-label="正在运行" />
+                        : notice
+                          ? <span className={`sidebar__notice sidebar__notice--${notice}`} title={{ completed: '已完成，未查看', stopped: '已停止，未查看', error: '运行出错，未查看' }[notice]} />
+                          : null}
+                    </span>
+                    <div className="sidebar__item-info">
+                      <div className="sidebar__item-title">{session.title}</div>
+                    </div>
+                    {/* 右侧只显示时间；所属项目放到悬停提示框里，避免两处提示重叠。 */}
+                    <span className="sidebar-recent__time">{formatCompactTime(lastTalkAt(session))}</span>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+          {/* 拉这根线调整“最近”区高度：向上收、向下展，到底就刚好露出全部条目。 */}
+          <div
+            className="sidebar-recent__resize"
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="拖动调整最近对话区高度"
+            title="拖动调整高度"
+            onPointerDown={startRecentResize}
+          />
+        </div>
+      )}
+
       <div className="sidebar__list">
-        <div className="sidebar__section-title">项目</div>
-        {visibleProjects.map((project) => {
+        {/* 项目区头：一行 26px，点一下收起整片项目。 */}
+        <button className="sidebar-section-header" onClick={() => setProjectsCollapsed(!projectsCollapsed)} aria-expanded={!projectsCollapsed}>
+          <ChevronRight className={`sidebar-project__chevron ${projectsCollapsed ? '' : 'sidebar-project__chevron--open'}`} size={13} />
+          <span>项目</span>
+        </button>
+        {!projectsCollapsed && visibleProjects.map((project) => {
           const projectSessions = sessions.filter((session) => session.project_id === project.hash_id)
           const isExpanded = expanded.has(project.hash_id)
           const runningCount = projectSessions.filter((session) => session.running).length
@@ -405,7 +530,6 @@ export default function SessionSidebar() {
                 onDragStart={(event) => handleDragStart(event, project.hash_id)}
                 onDragEnd={handleDragEnd}
               >
-                <ChevronRight className={`sidebar-project__chevron ${isExpanded ? 'sidebar-project__chevron--open' : ''}`} size={13} />
                 <Folder size={15} />
                 <span className="sidebar-project__name">{project.name}</span>
                 {runningCount > 0 && (
@@ -424,7 +548,7 @@ export default function SessionSidebar() {
                     <div
                       key={session.id}
                       className={`sidebar__item ${session.id === currentSessionId ? 'sidebar__item--active' : ''} ${menu?.kind === 'session' && menu.id === session.id ? 'sidebar__item--menu-open' : ''}`}
-                      onClick={() => void handleSelect(session.id, project.hash_id)}
+                      onClick={() => void handleSelect(session.id)}
                       onMouseEnter={(event) => showSessionPreview(session, event.currentTarget)}
                       onMouseLeave={() => setHoveredSession(null)}
                       onFocus={(event) => showSessionPreview(session, event.currentTarget)}
@@ -445,8 +569,12 @@ export default function SessionSidebar() {
                       <div className="sidebar__item-info">
                         <div className="sidebar__item-title">{session.title}</div>
                       </div>
-                      <span className="sidebar__item-actions">
-                        <button className="sidebar-action" onClick={(event) => openMenu(event, 'session', session.id)} title="更多会话操作" aria-label={`${session.title} 的更多操作`} aria-haspopup="menu" aria-expanded={menu?.kind === 'session' && menu.id === session.id}><MoreHorizontal size={16} /></button>
+                      {/* 时间与悬停才出现的“更多”占同一个槽位：不占用行高，也不会撑动标题。 */}
+                      <span className="sidebar__item-meta">
+                        <span className="sidebar__item-time">{formatCompactTime(lastTalkAt(session))}</span>
+                        <span className="sidebar__item-actions">
+                          <button className="sidebar-action" onClick={(event) => openMenu(event, 'session', session.id)} title="更多会话操作" aria-label={`${session.title} 的更多操作`} aria-haspopup="menu" aria-expanded={menu?.kind === 'session' && menu.id === session.id}><MoreHorizontal size={16} /></button>
+                        </span>
                       </span>
                     </div>
                   ))}
@@ -456,7 +584,7 @@ export default function SessionSidebar() {
             </section>
           )
         })}
-        {visibleProjects.length === 0 && <div className="sidebar__empty">请在项目设置中启用项目</div>}
+        {!projectsCollapsed && visibleProjects.length === 0 && <div className="sidebar__empty">请在项目设置中启用项目</div>}
       </div>
 
       <div className="sidebar__footer">
@@ -523,9 +651,18 @@ export default function SessionSidebar() {
     )}
     {hoveredSession && !menu && createPortal(
       <div className="sidebar-preview" style={{ left: Math.max(8, hoveredSession.left), top: Math.max(8, hoveredSession.top) }} role="tooltip">
-        <div className="sidebar-preview__title">{hoveredSession.session.title}</div>
+        <div className="sidebar-preview__heading">
+          <span className="sidebar-preview__title">{hoveredSession.session.title}</span>
+          {/* 所属项目：标题右侧的小标签，带文件夹图标，一眼看出是哪个项目。 */}
+          {projectNames.get(hoveredSession.session.project_id) && (
+            <span className="sidebar-preview__project">
+              <Folder size={11} />
+              {projectNames.get(hoveredSession.session.project_id)}
+            </span>
+          )}
+        </div>
         {hoveredSession.session.preview && <div className="sidebar-preview__content">{hoveredSession.session.preview}</div>}
-        <div className="sidebar-preview__time">更新于 {formatTime(hoveredSession.session.updated_at || hoveredSession.session.created_at)} · {formatRelativeTime(hoveredSession.session.updated_at || hoveredSession.session.created_at)}</div>
+        <div className="sidebar-preview__time">最后对话 {formatFullTime(lastTalkAt(hoveredSession.session))} · {formatRelativeTime(lastTalkAt(hoveredSession.session))}</div>
       </div>, document.body,
     )}
     {previewProject && hoveredProject && !menu && createPortal(

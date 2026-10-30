@@ -478,7 +478,9 @@ class SessionStore:
             SELECT id, project_id, title, created_at, updated_at, context_tokens, context_tokens_estimated
             FROM sessions
             WHERE archived_at IS NULL
-            ORDER BY updated_at DESC
+            ORDER BY COALESCE((SELECT m.created_at FROM messages m
+                               WHERE m.session_id = sessions.id ORDER BY m.id DESC LIMIT 1),
+                              updated_at) DESC
             LIMIT 1
             """,
         )
@@ -540,12 +542,15 @@ class SessionStore:
             f"""
             SELECT s.id, s.project_id, s.title, s.created_at, s.updated_at, s.archived_at,
                    s.context_tokens, s.context_tokens_estimated,
+                   COALESCE((SELECT m.created_at FROM messages m
+                             WHERE m.session_id = s.id ORDER BY m.id DESC LIMIT 1), s.created_at)
+                   AS last_message_at,
                    (SELECT substr(content, 1, 500) FROM messages
                     WHERE session_id = s.id AND role = 'user' AND kind = 'user'
                     ORDER BY id ASC LIMIT 1) AS preview
             FROM sessions s
             {where}
-            ORDER BY {'s.archived_at' if archived else 's.updated_at'} DESC
+            ORDER BY {'s.archived_at' if archived else 'last_message_at'} DESC
             LIMIT ?
             """,
             tuple(params),
@@ -557,6 +562,7 @@ class SessionStore:
                 "title": row["title"],
                 "created_at": row["created_at"],
                 "updated_at": row["updated_at"],
+                "last_message_at": row["last_message_at"],
                 "archived_at": row["archived_at"],
                 "preview": row["preview"] or "",
                 "context_tokens": row["context_tokens"],
@@ -571,7 +577,7 @@ class SessionStore:
             SELECT s.id, s.project_id, s.title, s.created_at, s.updated_at, s.archived_at,
                    COALESCE((SELECT m.created_at FROM messages m
                              WHERE m.session_id = s.id ORDER BY m.id DESC LIMIT 1), s.created_at)
-                   AS session_time
+                   AS last_message_at
             FROM sessions s
             WHERE s.archived_at IS NOT NULL
             ORDER BY s.archived_at DESC

@@ -62,10 +62,10 @@ interface UIState {
 
 export const useUIStore = create<UIState>((set) => ({
   settingsOpen: false,
-  settingsTab: 'providers',
+  settingsTab: 'projects',
   memorySection: 'content',
   memoryActivityJobId: null,
-  openSettings: (tab) => set({ settingsOpen: true, settingsTab: tab || 'providers', memorySection: 'content', memoryActivityJobId: null }),
+  openSettings: (tab) => set({ settingsOpen: true, settingsTab: tab || 'projects', memorySection: 'content', memoryActivityJobId: null }),
   closeSettings: () => set({ settingsOpen: false }),
   setSettingsTab: (tab) => set({ settingsTab: tab, memorySection: 'content', memoryActivityJobId: null }),
   setMemorySection: (section) => set({ memorySection: section }),

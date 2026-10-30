@@ -42,15 +42,29 @@
 .sidebar__list {
   flex: 1;
   overflow-y: auto;
-  padding: 4px 10px;
+  padding: 0 10px 4px;
 }
 
-.sidebar__section-title {
-  padding: 13px 12px 6px;
+/* “最近”和“项目”共用的分区头：一行 26px，带箭头，点一下收起整片。 */
+.sidebar-section-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 26px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
   color: var(--text-dim);
   font-size: var(--font-xs);
   font-weight: 650;
+  text-align: left;
+  cursor: pointer;
 }
+.sidebar-section-header:hover { color: var(--text-sub); }
+.sidebar-section-header:focus-visible { outline: 2px solid var(--blue); }
+
+/* 分区头本身占 26px，项目区往下衔接不需要额外下边距，但保留 2px 视觉留白。 */
+.sidebar__list > .sidebar-section-header { margin-bottom: 2px; }
 
 .sidebar-project {
   position: relative;
@@ -81,7 +95,8 @@
 .sidebar-project__header {
   width: 100%;
   height: 34px;
-  padding: 0 10px;
+  /* 行内没有展开箭头，但保留它原来的 13px 槽 + 7px 间距，项目名仍与下方会话标题对齐。 */
+  padding: 0 10px 0 30px;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -170,6 +185,95 @@
   line-height: 1.3;
 }
 
+/* 时间与“更多”按钮共用一个槽位：平时显示时间，悬停换成按钮，不占两列也不撑行高。 */
+.sidebar__item-meta {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-shrink: 0;
+  min-width: 48px;
+  height: 22px;
+}
+
+.sidebar__item-time {
+  color: var(--text-placeholder);
+  font-size: var(--font-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition: opacity var(--transition);
+}
+
+.sidebar__item:hover .sidebar__item-time,
+.sidebar__item:focus-within .sidebar__item-time,
+.sidebar__item--menu-open .sidebar__item-time { opacity: 0; }
+
+.sidebar__item-meta .sidebar__item-actions { position: absolute; right: 0; top: 50%; transform: translateY(-50%); }
+
+/* ─── 最近对话（固定区，不跟项目列表滚动） ─── */
+.sidebar-recent {
+  flex-shrink: 0;
+  padding: 0 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+/* 高度由拖动控制；未拖过时由组件量出“刚好显示全部条目”的高度。 */
+.sidebar-recent__list {
+  padding-top: 1px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.sidebar-recent__list::-webkit-scrollbar { width: 5px; }
+.sidebar-recent__list::-webkit-scrollbar-track { background: transparent; }
+.sidebar-recent__list::-webkit-scrollbar-thumb { background: #dde2ea; border-radius: 3px; }
+.sidebar-recent__list:hover::-webkit-scrollbar-thumb { background: #c6cfdb; }
+
+/* 行里只有标题一行，高度回到固定 34px。 */
+.sidebar-recent__item {
+  padding: 0 12px 0 13px;
+}
+
+/* “最近”与“项目”之间那条拖动线：默认只一条细线，悬停/拖动时高亮加粗。 */
+.sidebar-recent__resize {
+  height: 7px;
+  margin: 1px -10px -4px;
+  cursor: row-resize;
+  position: relative;
+  touch-action: none;
+}
+.sidebar-recent__resize::after {
+  content: '';
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  top: 3px;
+  height: 1px;
+  background: var(--border);
+  transition: background var(--transition);
+}
+.sidebar-recent__resize:hover::after,
+.sidebar-recent__resize:active::after { background: var(--blue); height: 2px; top: 2px; }
+
+/* 状态位占 21px（13px 槽 + 8px 间距），缩进补回来，标题与项目内会话对齐。 */
+.sidebar-recent__item { padding-left: 13px; }
+
+/* 状态位固定宽度：运行/未读/无状态时标题都从同一处开始，不会左右跳。 */
+.sidebar-recent__status {
+  width: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.sidebar-recent__time {
+  color: var(--text-placeholder);
+  font-size: var(--font-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .sidebar-menu-backdrop { position: fixed; inset: 0; z-index: 260; }
 .sidebar-menu { position: fixed; z-index: 261; width: 200px; padding: 5px; background: var(--bg-base); border: 1px solid var(--border-light); border-radius: var(--radius-sm); box-shadow: var(--shadow); }
 .sidebar-menu button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 34px; padding: 0 10px; border-radius: 4px; color: var(--text); text-align: left; font-size: var(--font-sm); }
@@ -182,7 +286,28 @@
 .rename-session-dialog { width: min(440px, 92vw); }
 
 .sidebar-preview { position: fixed; z-index: 250; width: 310px; max-width: calc(100vw - 16px); padding: 12px 14px; background: var(--bg-base); border: 1px solid var(--border-light); border-radius: var(--radius-sm); box-shadow: var(--shadow); color: var(--text); pointer-events: none; }
-.sidebar-preview__title { font-size: var(--font-sm); font-weight: 600; overflow-wrap: anywhere; }
+/* 标题行：会话标题在左，所属项目靠右，同一行。 */
+.sidebar-preview__heading {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.sidebar-preview__title { flex: 1; min-width: 0; font-size: var(--font-sm); font-weight: 600; overflow-wrap: anywhere; }
+
+/* 悬停提示里的所属项目：右上角小标签，文件夹图标 + 项目名。 */
+.sidebar-preview__project {
+  flex-shrink: 0;
+  max-width: 50%;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+  color: var(--text-dim);
+  font-size: var(--font-xs);
+  font-weight: 400;
+}
+.sidebar-preview__project svg { flex-shrink: 0; }
 .sidebar-preview__content { margin-top: 7px; font-size: var(--font-sm); color: var(--text-sub); white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
 .sidebar-preview__time { margin-top: 9px; color: var(--text-dim); font-size: var(--font-xs); }
 

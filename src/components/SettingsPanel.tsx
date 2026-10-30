@@ -51,7 +51,7 @@ const RUNTIME_PHASE_LABELS: Record<NonNullable<RuntimeComponentStatus['phase']>,
 }
 
 function formatSessionTime(session: Session): string {
-  const timestamp = session.session_time || session.created_at
+  const timestamp = session.last_message_at || session.created_at
   return timestamp ? new Date(timestamp * 1000).toLocaleString('zh-CN', { hour12: false }) : '时间未知'
 }
 
@@ -417,7 +417,7 @@ export default function SettingsPanel() {
                           <div className="settings-list__info">
                             <div className="settings-list__title truncate" title={session.title}>{session.title}</div>
                             <div className="settings-list__description">
-                              项目：{projects.find((project) => project.hash_id === session.project_id)?.name || '未知项目'} · 会话时间：{formatSessionTime(session)}
+                              项目：{projects.find((project) => project.hash_id === session.project_id)?.name || '未知项目'} · 最后对话：{formatSessionTime(session)}
                             </div>
                           </div>
                           <button className="archived-session__restore" disabled={Boolean(restoringSessionId)} onClick={() => void handleRestoreSession(session)}>
