@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 
 contextBridge.exposeInMainWorld('electronAPI', {
   apiGet: (endpoint: string) => ipcRenderer.invoke('api:get', endpoint),
@@ -51,6 +51,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('dialog:select-attachments', kind, defaultPath)
   ),
   saveClipboardImage: (data: ArrayBuffer, mimeType: string) => ipcRenderer.invoke('dialog:save-clipboard-image', data, mimeType),
+  /** 剪贴板里的文件在磁盘上已有真实路径时直接用它，不复制一份。 */
+  getPathForFile: (file: File) => {
+    try {
+      return webUtils.getPathForFile(file)
+    } catch {
+      return ''
+    }
+  },
+  /** 没有真实路径（例如从压缩包、远程复制）时，把内容落盘成附件。 */
+  saveClipboardFile: (data: ArrayBuffer, name: string) => ipcRenderer.invoke('dialog:save-clipboard-file', data, name),
+  /** 剪贴板里粘进来的路径可能是目录，按实际类型标记，图标和给模型的说法才对。 */
+  pathKind: (path: string) => ipcRenderer.invoke('dialog:path-kind', path),
   readAttachmentPreview: (path: string, fullSize = false) => ipcRenderer.invoke('dialog:read-attachment-preview', path, fullSize),
   openDevTools: () => ipcRenderer.invoke('dev:open-tools'),
   reload: () => ipcRenderer.invoke('dev:reload'),

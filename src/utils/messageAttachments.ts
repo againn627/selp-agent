@@ -17,6 +17,13 @@ export function displayAttachmentName(value: string, occurrence = 1): string {
   const filename = normalized.split('/').pop() || value
   const pasted = filename.match(/^pasted-\d+-[a-z0-9]+(\.[^.]+)$/i)
   if (pasted) return `粘贴图片${occurrence > 1 ? ` ${occurrence}` : ''}${pasted[1]}`
+  // 从剪贴板落盘的文件带 pasted-时间-随机串- 前缀，展示时去掉，只看原名。
+  const renamed = filename.match(/^pasted-\d+-[a-z0-9]+-(.+)$/i)
+  if (renamed) return trimFileName(renamed[1])
+  return trimFileName(filename)
+}
+
+function trimFileName(filename: string): string {
   if (filename.length <= 24) return filename
   const extension = filename.includes('.') ? filename.slice(filename.lastIndexOf('.')) : ''
   const stem = extension ? filename.slice(0, -extension.length) : filename

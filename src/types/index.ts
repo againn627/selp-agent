@@ -40,6 +40,9 @@ interface ElectronAPI {
   selectDirectory: () => Promise<string | null>
   selectAttachments: (kind: 'file' | 'directory' | 'image', defaultPath?: string) => Promise<string[]>
   saveClipboardImage: (data: ArrayBuffer, mimeType: string) => Promise<string>
+  getPathForFile: (file: File) => string
+  saveClipboardFile: (data: ArrayBuffer, name: string) => Promise<string>
+  pathKind: (path: string) => Promise<'file' | 'directory' | null>
   readAttachmentPreview: (path: string, fullSize?: boolean) => Promise<string | null>
   openDevTools: () => Promise<void>
   reload: () => Promise<void>

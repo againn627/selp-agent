@@ -381,6 +381,29 @@ function setupIPC(): void {
     writeFileSync(filePath, bytes)
     return filePath
   })
+  ipcMain.handle('dialog:save-clipboard-file', async (_event, data: ArrayBuffer | Uint8Array, name: string) => {
+    const bytes = data instanceof ArrayBuffer
+      ? Buffer.from(data)
+      : Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+    if (bytes.byteLength > 50 * 1024 * 1024) throw new Error('文件不能超过 50 MB')
+    // 只取文件名，防止剪贴板里的名字带路径把内容写到别处。
+    const base = path.basename(String(name || 'pasted-file')).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(-120) || 'pasted-file'
+    // 落盘到用户目录：开发模式下数据目录在项目里（模型被禁止访问），放这里两个模式都能读。
+    const dir = path.join(app.getPath('home'), '.selp-agent', 'pasted')
+    mkdirSync(dir, { recursive: true })
+    const filePath = path.join(dir, `pasted-${Date.now()}-${randomUUID().slice(0, 8)}-${base}`)
+    writeFileSync(filePath, bytes)
+    return filePath
+  })
+  ipcMain.handle('dialog:path-kind', async (_event, filePath: string) => {
+    try {
+      // 邮箱附件、压缩包内文件这类“虚拟文件”给不出真实地址，返回 null 让前端落盘一份。
+      const stats = statSync(filePath)
+      return stats.isDirectory() ? 'directory' : 'file'
+    } catch {
+      return null
+    }
+  })
   ipcMain.handle('dialog:read-attachment-preview', async (_event, filePath: string, fullSize = false) => {
     const extension = path.extname(filePath).toLocaleLowerCase()
     const mime = extension === '.jpg' || extension === '.jpeg' ? 'image/jpeg'

@@ -19,6 +19,10 @@ import ProjectSelector from './ProjectSelector'
 import ReasoningControl from './ReasoningControl'
 import ComposerStats from './ComposerStats'
 
+/** 截图或图片文件能直接读预览的扩展名。 */
+const PASTED_IMAGE_EXTENSION = /\.(png|jpe?g|webp|gif)$/i
+const PASTED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+
 export default function InputBar() {
   const { loading, statusText, contextTokens, contextLimit, contextEstimated, cacheHitRate, turnSummaries, messageSessionId, editingMessage, sendMessage, sendSupplement, withdrawSupplement, pauseSupplements, resumeSupplements, stopMessage, rewindMessage, cancelEditing, pendingSupplements, rejectedSupplement, consumeRejectedSupplement } = useChatStore()
   const currentSessionId = useSessionStore((s) => s.currentSessionId)
@@ -310,19 +314,74 @@ export default function InputBar() {
   }
 
   const handlePaste = async (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const files = Array.from(event.clipboardData.items).filter(item => item.kind === 'file' && item.type.startsWith('image/')).map(item => item.getAsFile()).filter((file): file is File => !!file)
-    if (!files.length || !window.electronAPI) return
+    const api = window.electronAPI
+    if (!api) return
+    // 只处理文件类条目；纯文本、富文本走浏览器默认的粘贴行为。
+    const items = Array.from(event.clipboardData.items).filter((item) => item.kind === 'file')
+    const fromItems = items.map((item) => item.getAsFile()).filter((file): file is File => !!file)
+    // 个别应用只把文件放在 files 里，items 里没有。
+    const files = fromItems.length ? fromItems : Array.from(event.clipboardData.files || [])
+    // 先同步滤出一批真正能当附件处理的，都不行就交给浏览器默认粘贴（否则会把文本吞掉）。
+    const candidates = files.map((file) => ({
+      file,
+      path: api.getPathForFile(file),
+      image: PASTED_IMAGE_MIME.has(file.type),
+    })).filter(({ file, path, image }) => path || image || (file.name && /\.[a-z0-9]{1,8}$/i.test(file.name)))
+    if (!candidates.length) return
     event.preventDefault()
     setPendingAttachments(count => count + 1)
+    const added: PathAttachment[] = []
+    let failed = ''
     try {
-      const images = await Promise.all(files.map(async file => {
-        const path = await window.electronAPI!.saveClipboardImage(await file.arrayBuffer(), file.type)
-        const preview = await window.electronAPI!.readAttachmentPreview(path)
-        return { path, name: displayAttachmentName(path), kind: 'image' as const, preview: preview || undefined }
-      }))
-      if (composerIsCurrent()) updateAttachments(current => [...current, ...images])
-    } catch (error) {
-      showNotice(error instanceof Error ? error.message : '无法读取剪贴板图片', 'error')
+      for (const { file, path: clipboardPath, image } of candidates) {
+        try {
+          // 从资源管理器复制的文件在磁盘上有真实路径，直接用，不必复制一份；
+          // 邮箱附件、压缩包里的文件虽然报得出路径，但实际打不开，需要落盘。
+          const diskKind = clipboardPath ? await api.pathKind(clipboardPath).catch(() => null) : null
+          if (clipboardPath && diskKind) {
+            const isImage = image || PASTED_IMAGE_EXTENSION.test(clipboardPath)
+            added.push({
+              path: clipboardPath,
+              kind: isImage ? 'image' : diskKind,
+              preview: isImage ? await api.readAttachmentPreview(clipboardPath).catch(() => null) || undefined : undefined,
+            })
+            continue
+          }
+          // 剪贴板里只有内容没有路径（截图、远程、压缩包里的文件）：把内容落盘成附件。
+          const buffer = await file.arrayBuffer()
+          if (!buffer.byteLength) continue
+          const path = image
+            ? await api.saveClipboardImage(buffer, file.type)
+            : await api.saveClipboardFile(buffer, file.name || '粘贴文件')
+          const preview = image ? await api.readAttachmentPreview(path).catch(() => null) : null
+          added.push({
+            path,
+            kind: image ? 'image' : 'file',
+            // 落盘后的文件名带时间戳前缀，展示时用原始文件名。
+            name: image ? undefined : file.name || '粘贴文件',
+            preview: preview || undefined,
+          })
+        } catch (error) {
+          // 单个文件失败不影响其他文件，最后统一提示。
+          failed = error instanceof Error ? error.message : '无法读取剪贴板内容'
+        }
+      }
+      if (!composerIsCurrent()) return
+      if (added.length) {
+        updateAttachments((current) => {
+          const known = new Set(current.map((item) => normalizePath(item.path)))
+          return [
+            ...current,
+            ...added.filter((item) => {
+              const key = normalizePath(item.path)
+              if (known.has(key)) return false
+              known.add(key)
+              return true
+            }),
+          ]
+        })
+      }
+      if (failed) showNotice(failed, 'error')
     } finally { setPendingAttachments(count => count - 1) }
   }
 
@@ -402,7 +461,7 @@ export default function InputBar() {
         {attachments.length > 0 && (
           <div className="input-bar__attachments">
             {attachments.map((attachment, index) => {
-              const name = displayAttachmentName(
+              const name = attachment.name || displayAttachmentName(
                 attachment.path,
                 attachment.kind === 'image'
                   ? attachments.slice(0, index + 1).filter((item) => isPastedImagePath(item.path)).length
