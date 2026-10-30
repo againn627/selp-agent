@@ -474,7 +474,7 @@ export default function SessionSidebar() {
                     onFocus={(event) => showSessionPreview(session, event.currentTarget)}
                     onBlur={() => setHoveredSession(null)}
                   >
-                    <span className="sidebar-recent__status">
+                    <span className="sidebar__item-status">
                       {session.running
                         ? <LoaderCircle className="sidebar__running" size={13} aria-label="正在运行" />
                         : notice
@@ -508,94 +508,99 @@ export default function SessionSidebar() {
         </div>
       )}
 
-      <div className="sidebar__list">
-        {/* 项目区头：一行 26px，点一下收起整片项目。 */}
+      <div className="sidebar__projects">
+        {/* 项目区头：一行 26px，点一下收起整片项目。放在滚动容器外，滚动时不动。 */}
         <button className="sidebar-section-header" onClick={() => setProjectsCollapsed(!projectsCollapsed)} aria-expanded={!projectsCollapsed}>
           <ChevronRight className={`sidebar-project__chevron ${projectsCollapsed ? '' : 'sidebar-project__chevron--open'}`} size={13} />
           <span>项目</span>
         </button>
-        {!projectsCollapsed && visibleProjects.map((project) => {
-          const projectSessions = sessions.filter((session) => session.project_id === project.hash_id)
-          const isExpanded = expanded.has(project.hash_id)
-          const runningCount = projectSessions.filter((session) => session.running).length
-          return (
-            <section
-              className={`sidebar-project ${draggedProjectId === project.hash_id ? 'sidebar-project--dragging' : ''} ${dropTarget?.id === project.hash_id ? `sidebar-project--drop-${dropTarget.position}` : ''} ${sessionDropTarget === project.hash_id ? 'sidebar-project--session-drop' : ''}`}
-              key={project.hash_id}
-              onDragOver={(event) => { handleSessionDragOver(event, project.hash_id); handleDragOver(event, project.hash_id) }}
-              onDrop={(event) => void handleProjectDrop(event, project.hash_id)}
-            >
-              <div
-                className={`sidebar-project__header ${project.hash_id === currentProjectHashId ? 'sidebar-project__header--selected' : ''} ${menu?.kind === 'project' && menu.id === project.hash_id ? 'sidebar-project__header--menu-open' : ''}`}
-                role="button"
-                tabIndex={0}
-                draggable
-                aria-label={`${project.name}，点击展开或收起，拖动可调整顺序`}
-                onClick={() => selectSidebarProject(project.hash_id)}
-                onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); selectSidebarProject(project.hash_id) } }}
-                onPointerDown={(event) => { if (!(event.target instanceof Element && event.target.closest('.sidebar-project__actions'))) projectActionPointerDown.current = false }}
-                onMouseEnter={(event) => showProjectPreview(project, event.currentTarget)}
-                onMouseLeave={hideProjectPreviewSoon}
-                onFocus={(event) => showProjectPreview(project, event.currentTarget)}
-                onBlur={hideProjectPreviewSoon}
-                onDragStart={(event) => handleDragStart(event, project.hash_id)}
-                onDragEnd={handleDragEnd}
+        <div className="sidebar__list">
+          {!projectsCollapsed && visibleProjects.map((project) => {
+            const projectSessions = sessions.filter((session) => session.project_id === project.hash_id)
+            const isExpanded = expanded.has(project.hash_id)
+            const runningCount = projectSessions.filter((session) => session.running).length
+            return (
+              <section
+                className={`sidebar-project ${draggedProjectId === project.hash_id ? 'sidebar-project--dragging' : ''} ${dropTarget?.id === project.hash_id ? `sidebar-project--drop-${dropTarget.position}` : ''} ${sessionDropTarget === project.hash_id ? 'sidebar-project--session-drop' : ''}`}
+                key={project.hash_id}
+                onDragOver={(event) => { handleSessionDragOver(event, project.hash_id); handleDragOver(event, project.hash_id) }}
+                onDrop={(event) => void handleProjectDrop(event, project.hash_id)}
               >
-                <Folder size={15} />
-                <span className="sidebar-project__name">{project.name}</span>
-                {runningCount > 0 && (
-                  <span className="sidebar-project__count" title={`正在运行 ${runningCount} 个会话`}>
-                    <LoaderCircle size={11} />
-                    <span>{runningCount}</span>
+                <div
+                  className={`sidebar-project__header ${project.hash_id === currentProjectHashId ? 'sidebar-project__header--selected' : ''} ${menu?.kind === 'project' && menu.id === project.hash_id ? 'sidebar-project__header--menu-open' : ''}`}
+                  role="button"
+                  tabIndex={0}
+                  draggable
+                  aria-label={`${project.name}，点击展开或收起，拖动可调整顺序`}
+                  onClick={() => selectSidebarProject(project.hash_id)}
+                  onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); selectSidebarProject(project.hash_id) } }}
+                  onPointerDown={(event) => { if (!(event.target instanceof Element && event.target.closest('.sidebar-project__actions'))) projectActionPointerDown.current = false }}
+                  onMouseEnter={(event) => showProjectPreview(project, event.currentTarget)}
+                  onMouseLeave={hideProjectPreviewSoon}
+                  onFocus={(event) => showProjectPreview(project, event.currentTarget)}
+                  onBlur={hideProjectPreviewSoon}
+                  onDragStart={(event) => handleDragStart(event, project.hash_id)}
+                  onDragEnd={handleDragEnd}
+                >
+                  <Folder size={15} />
+                  <span className="sidebar-project__name">{project.name}</span>
+                  {runningCount > 0 && (
+                    <span className="sidebar-project__count" title={`正在运行 ${runningCount} 个会话`}>
+                      <LoaderCircle size={11} />
+                      <span>{runningCount}</span>
+                    </span>
+                  )}
+                  <span className="sidebar-project__actions">
+                    <button className="sidebar-action" onPointerDown={(event) => { event.stopPropagation(); projectActionPointerDown.current = true }} onPointerUp={() => { projectActionPointerDown.current = false }} onPointerCancel={() => { projectActionPointerDown.current = false }} onClick={(event) => openMenu(event, 'project', project.hash_id)} title="更多项目操作" aria-label={`${project.name} 的更多操作`} aria-haspopup="menu" aria-expanded={menu?.kind === 'project' && menu.id === project.hash_id}><MoreHorizontal size={16} /></button>
                   </span>
-                )}
-                <span className="sidebar-project__actions">
-                  <button className="sidebar-action" onPointerDown={(event) => { event.stopPropagation(); projectActionPointerDown.current = true }} onPointerUp={() => { projectActionPointerDown.current = false }} onPointerCancel={() => { projectActionPointerDown.current = false }} onClick={(event) => openMenu(event, 'project', project.hash_id)} title="更多项目操作" aria-label={`${project.name} 的更多操作`} aria-haspopup="menu" aria-expanded={menu?.kind === 'project' && menu.id === project.hash_id}><MoreHorizontal size={16} /></button>
-                </span>
-              </div>
-              {isExpanded && (
-                <div className="sidebar-project__sessions">
-                  {projectSessions.map((session) => (
-                    <div
-                      key={session.id}
-                      className={`sidebar__item ${session.id === currentSessionId ? 'sidebar__item--active' : ''} ${menu?.kind === 'session' && menu.id === session.id ? 'sidebar__item--menu-open' : ''}`}
-                      onClick={() => void handleSelect(session.id)}
-                      onMouseEnter={(event) => showSessionPreview(session, event.currentTarget)}
-                      onMouseLeave={() => setHoveredSession(null)}
-                      onFocus={(event) => showSessionPreview(session, event.currentTarget)}
-                      onBlur={() => setHoveredSession(null)}
-                      draggable={!session.running}
-                      onDragStart={(event) => handleSessionDragStart(event, session.id)}
-                      onDragEnd={handleSessionDragEnd}
-                    >
-                      {session.running
-                        ? <LoaderCircle className="sidebar__running" size={13} aria-label="正在运行" />
-                        : sessionNotices[session.id]
-                          ? <span
-                              className={`sidebar__notice sidebar__notice--${sessionNotices[session.id]}`}
-                              title={{ completed: '已完成，未查看', stopped: '已停止，未查看', error: '运行出错，未查看' }[sessionNotices[session.id]]}
-                              aria-label={{ completed: '已完成，未查看', stopped: '已停止，未查看', error: '运行出错，未查看' }[sessionNotices[session.id]]}
-                            />
-                          : null}
-                      <div className="sidebar__item-info">
-                        <div className="sidebar__item-title">{session.title}</div>
-                      </div>
-                      {/* 时间与悬停才出现的“更多”占同一个槽位：不占用行高，也不会撑动标题。 */}
-                      <span className="sidebar__item-meta">
-                        <span className="sidebar__item-time">{formatCompactTime(lastTalkAt(session))}</span>
-                        <span className="sidebar__item-actions">
-                          <button className="sidebar-action" onClick={(event) => openMenu(event, 'session', session.id)} title="更多会话操作" aria-label={`${session.title} 的更多操作`} aria-haspopup="menu" aria-expanded={menu?.kind === 'session' && menu.id === session.id}><MoreHorizontal size={16} /></button>
-                        </span>
-                      </span>
-                    </div>
-                  ))}
-                  {projectSessions.length === 0 && <div className="sidebar-project__empty">暂无会话</div>}
                 </div>
-              )}
-            </section>
-          )
-        })}
-        {!projectsCollapsed && visibleProjects.length === 0 && <div className="sidebar__empty">请在项目设置中启用项目</div>}
+                {isExpanded && (
+                  <div className="sidebar-project__sessions">
+                    {projectSessions.map((session) => (
+                      <div
+                        key={session.id}
+                        className={`sidebar__item ${session.id === currentSessionId ? 'sidebar__item--active' : ''} ${menu?.kind === 'session' && menu.id === session.id ? 'sidebar__item--menu-open' : ''}`}
+                        onClick={() => void handleSelect(session.id)}
+                        onMouseEnter={(event) => showSessionPreview(session, event.currentTarget)}
+                        onMouseLeave={() => setHoveredSession(null)}
+                        onFocus={(event) => showSessionPreview(session, event.currentTarget)}
+                        onBlur={() => setHoveredSession(null)}
+                        draggable={!session.running}
+                        onDragStart={(event) => handleSessionDragStart(event, session.id)}
+                        onDragEnd={handleSessionDragEnd}
+                      >
+                        {/* 状态槽固定宽度：与最近区同一套行布局，标题始终从同一处开始。 */}
+                        <span className="sidebar__item-status">
+                          {session.running
+                            ? <LoaderCircle className="sidebar__running" size={13} aria-label="正在运行" />
+                            : sessionNotices[session.id]
+                              ? <span
+                                  className={`sidebar__notice sidebar__notice--${sessionNotices[session.id]}`}
+                                  title={{ completed: '已完成，未查看', stopped: '已停止，未查看', error: '运行出错，未查看' }[sessionNotices[session.id]]}
+                                  aria-label={{ completed: '已完成，未查看', stopped: '已停止，未查看', error: '运行出错，未查看' }[sessionNotices[session.id]]}
+                                />
+                              : null}
+                        </span>
+                        <div className="sidebar__item-info">
+                          <div className="sidebar__item-title">{session.title}</div>
+                        </div>
+                        {/* 时间与悬停才出现的“更多”占同一个槽位：不占用行高，也不会撑动标题。 */}
+                        <span className="sidebar__item-meta">
+                          <span className="sidebar__item-time">{formatCompactTime(lastTalkAt(session))}</span>
+                          <span className="sidebar__item-actions">
+                            <button className="sidebar-action" onClick={(event) => openMenu(event, 'session', session.id)} title="更多会话操作" aria-label={`${session.title} 的更多操作`} aria-haspopup="menu" aria-expanded={menu?.kind === 'session' && menu.id === session.id}><MoreHorizontal size={16} /></button>
+                          </span>
+                        </span>
+                      </div>
+                    ))}
+                    {projectSessions.length === 0 && <div className="sidebar-project__empty">暂无会话</div>}
+                  </div>
+                )}
+              </section>
+            )
+          })}
+          {!projectsCollapsed && visibleProjects.length === 0 && <div className="sidebar__empty">请在项目设置中启用项目</div>}
+        </div>
       </div>
 
       <div className="sidebar__footer">

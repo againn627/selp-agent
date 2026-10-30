@@ -39,10 +39,20 @@
 .sidebar__new-btn:hover { background: #f0f5ff; border-color: #b8cbee; }
 .sidebar__new-btn span { font-size: 13px; line-height: 1; }
 
+/* 项目区：固定头 + 可滚动的项目列表，头部不跟滚动移动（与上方“最近”一致）。 */
+.sidebar__projects {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0 10px;
+}
+
 .sidebar__list {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 0 10px 4px;
+  padding: 0 0 4px;
 }
 
 /* “最近”和“项目”共用的分区头：一行 26px，带箭头，点一下收起整片。 */
@@ -63,8 +73,8 @@
 .sidebar-section-header:hover { color: var(--text-sub); }
 .sidebar-section-header:focus-visible { outline: 2px solid var(--blue); }
 
-/* 分区头本身占 26px，项目区往下衔接不需要额外下边距，但保留 2px 视觉留白。 */
-.sidebar__list > .sidebar-section-header { margin-bottom: 2px; }
+/* 分区头本身占 26px；项目区头在滚动容器外，固定不动，只保留 2px 视觉留白。 */
+.sidebar__projects > .sidebar-section-header { margin-bottom: 2px; flex-shrink: 0; }
 
 .sidebar-project {
   position: relative;
@@ -142,7 +152,8 @@
   flex-shrink: 0;
 }
 .sidebar-project__count svg { animation: sidebar-project-spin 1.2s linear infinite; }
-.sidebar-project__sessions .sidebar__item { padding-left: 34px; }
+/* 与“最近”区同一缩进（13px）：两边的状态图标和标题落在同一竖线上。 */
+.sidebar-project__sessions .sidebar__item { padding-left: 13px; }
 .sidebar-project__empty, .sidebar__empty { padding: 7px 12px 10px 31px; color: var(--text-dim); font-size: var(--font-xs); }
 .sidebar__empty { padding: 20px 10px; text-align: center; }
 .sidebar__running { flex-shrink: 0; color: var(--blue); animation: sidebar-project-spin 1.2s linear infinite; }
@@ -228,7 +239,8 @@
 .sidebar-recent__list::-webkit-scrollbar-thumb { background: #dde2ea; border-radius: 3px; }
 .sidebar-recent__list:hover::-webkit-scrollbar-thumb { background: #c6cfdb; }
 
-/* 行里只有标题一行，高度回到固定 34px。 */
+/* 行里只有标题一行，高度回到固定 34px。最近区没有父级项目，缩进保持与分区头文字齐平；
+   项目内会话行因为嵌在项目下，才额外缩进一级。 */
 .sidebar-recent__item {
   padding: 0 12px 0 13px;
 }
@@ -254,11 +266,8 @@
 .sidebar-recent__resize:hover::after,
 .sidebar-recent__resize:active::after { background: var(--blue); height: 2px; top: 2px; }
 
-/* 状态位占 21px（13px 槽 + 8px 间距），缩进补回来，标题与项目内会话对齐。 */
-.sidebar-recent__item { padding-left: 13px; }
-
-/* 状态位固定宽度：运行/未读/无状态时标题都从同一处开始，不会左右跳。 */
-.sidebar-recent__status {
+/* 状态位固定宽度（与项目内会话行共用）：运行/未读/无状态时标题都从同一处开始。*/
+.sidebar__item-status {
   width: 13px;
   display: flex;
   align-items: center;

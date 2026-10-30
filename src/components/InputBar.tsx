@@ -48,6 +48,9 @@ export default function InputBar() {
   const [supplementOpen, setSupplementOpen] = useState(false)
   // textarea 重挂或需要重新回填草稿时自增，触发下面的回填 effect。
   const [textareaRevision, setTextareaRevision] = useState(0)
+  // 展开补充输入区时发出的暂停请求：提交补充前必须等它落地，
+  // 否则补充可能先到后端，旧批次被放行后暂停标志才生效，任务白等一轮。
+  const pausePendingRef = useRef<Promise<boolean> | null>(null)
   const creatingRef = useRef(false)
   const visibleProjects = projects.filter((project) => project.enabled)
   const activeProvider = providers.find((provider) => provider.id === activeModel?.provider_id)
@@ -209,12 +212,20 @@ export default function InputBar() {
       void useChatStore.getState().resumeSupplements(previous)
     }
   }, [composerKey, currentSessionId])
+  // 放开暂停：必须等展开时那个暂停请求落地再恢复，否则恢复可能先到后端，
+  // 暂停标志随后被重新置位，任务会一直卡到超时。
+  const releasePause = async (sessionId: string) => {
+    const pending = pausePendingRef.current
+    pausePendingRef.current = null
+    if (pending) await pending.catch(() => false)
+    await useChatStore.getState().resumeSupplements(sessionId)
+  }
   // 暂停只作用于“下一批工具”：已下发的那批会执行完，模型再请求新的工具前等用户。
   const openSupplement = () => {
     setSupplementOpen(true)
     if (currentSessionId) {
       pausedSessionRef.current = currentSessionId
-      void pauseSupplements(currentSessionId)
+      pausePendingRef.current = pauseSupplements(currentSessionId)
     }
     window.setTimeout(() => textareaRef.current?.focus(), 0)
   }
@@ -222,7 +233,7 @@ export default function InputBar() {
     setSupplementOpen(false)
     if (currentSessionId) {
       pausedSessionRef.current = null
-      void resumeSupplements(currentSessionId)
+      void releasePause(currentSessionId)
     }
   }
   // 任务结束或切会话时，服务端暂停已自动解除，这里只同步本地状态，避免悬挂。
@@ -251,6 +262,11 @@ export default function InputBar() {
   const handleSupplement = async () => {
     const text = textareaRef.current?.value.trim() || ''
     if ((!text && attachments.length === 0) || !currentSessionId || savingReasoning || rewinding || pendingAttachments > 0 || !activeModel) return
+    if (pausePendingRef.current) {
+      const pending = pausePendingRef.current
+      pausePendingRef.current = null
+      await pending
+    }
     const parts = attachments.map(({kind, path, name}) => ({type: kind, path, name}))
     const ok = await sendSupplement(currentSessionId, text, parts)
     if (!ok) return
