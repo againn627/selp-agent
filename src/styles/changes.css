@@ -24,7 +24,7 @@
 .change-review__note { color: var(--text-dim); font-size: var(--font-xs); }
 
 .change-review__overlay { position: fixed; z-index: 1000; inset: 0; display: grid; place-items: center; padding: 24px; background: rgb(20 25 35 / 38%); }
-.change-review__dialog { display: flex; width: min(1180px, 100%); height: min(800px, 90vh); flex-direction: column; overflow: hidden; border: 1px solid var(--border); border-radius: 16px; background: var(--bg-base); box-shadow: 0 24px 80px rgb(20 25 35 / 18%); }
+.change-review__dialog { display: flex; width: min(1180px, 100%); height: min(800px, 90vh); flex-direction: column; overflow: hidden; border: 1px solid var(--border); border-radius: 16px; background: var(--bg-float); box-shadow: 0 24px 80px rgb(20 25 35 / 18%); }
 .change-review__header { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; border-bottom: 1px solid var(--border); }
 .change-review__header div { display: flex; align-items: baseline; gap: 12px; }
 .change-review__header strong { font-size: var(--font-lg); }

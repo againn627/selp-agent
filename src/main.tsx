@@ -12,6 +12,7 @@ import './styles/settings.css'
 import './styles/workspacePanel.css'
 import './styles/memoryActivity.css'
 import './styles/sessionSwitcher.css'
+import './styles/background.css'
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

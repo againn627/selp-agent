@@ -4,7 +4,7 @@
   flex-direction: column;
   min-width: 0;
   overflow: hidden;
-  background: var(--bg-base);
+  background: var(--bg-chat);
 }
 
 .chat-scroll-shell {
@@ -60,7 +60,10 @@
   padding: 4px 0;
   overflow-y: auto;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--bg-base) 88%, transparent);
+  /* 不铺底：它落在正文区左内侧的留白里，下面没有字，铺底会在背景图上
+     多出一条比周围更白的竖带（在 62% 白的正文区上再叠一层就是 80%+）。
+     轮次位置靠那几根短虚线本身表达。 */
+  background: transparent;
   scrollbar-width: none;
   transform: translateY(-50%);
 }
@@ -107,7 +110,7 @@
   border: 1px solid var(--border-light);
   border-radius: var(--radius-sm);
   color: var(--text);
-  background: var(--bg-surface0);
+  background: var(--bg-float);
   box-shadow: var(--shadow);
   font-size: var(--font-xs);
   line-height: 1.45;
@@ -136,7 +139,7 @@
   border: 1px solid var(--border-light);
   border-radius: 50%;
   color: var(--text-sub);
-  background: var(--bg-surface0);
+  background: var(--bg-float);
   box-shadow: var(--shadow);
   transition: color var(--transition), background var(--transition), transform var(--transition);
 }

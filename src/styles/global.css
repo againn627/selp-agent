@@ -5,6 +5,9 @@ html, body, #root {
   overflow: hidden;
 }
 
+/* 窗口底色始终不透明：面板半透明时不能透到桌面，只能透到背景图。 */
+html { background: #ffffff; }
+
 body {
   font-family: var(--font-sans);
   font-size: var(--font-base);
@@ -14,6 +17,64 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* ─── 背景图 ─── */
+/* 图片和遮罩铺在同一层：遮罩用白渐变盖在图上，上浅下深，比纯色更通透。
+   有图时才渲染，否则整层不占开销。
+   虚化直接作用在本层（而不是给面板加 backdrop-filter）：
+   backdrop-filter 会把后代 position: fixed 的定位基准改成那个面板，
+   导致“本轮文件变更”、图片预览这类全屏弹层盖不住侧栏。 */
+body::before {
+  content: '';
+  position: fixed;
+  z-index: 0;
+  inset: 0;
+  /* 遮罩就是图上那层白纱的浓度，直接对应设置里的档位，不再偷偷乘系数。
+     图最终可见度 = (1 - 遮罩) × (1 - 面板)，面板跟着遮罩反向调（在 BackgroundLayer 里算）。 */
+  background-image:
+    linear-gradient(
+      rgb(255 255 255 / calc(var(--bg-scrim) - 0.1)),
+      rgb(255 255 255 / calc(var(--bg-scrim) + 0.1))
+    ),
+    var(--bg-image);
+  background-position: center;
+  background-size: cover;
+  /* 放大一点，避免虚化后四周露边。 */
+  filter: blur(var(--bg-blur));
+  opacity: 0;
+  pointer-events: none;
+  transform: scale(1.06);
+  transition: opacity 0.25s ease;
+}
+
+html[data-background='on'] body::before { opacity: 1; }
+
+/* 开背景图时 body 不再铺底色：body、侧栏、正文区各铺一层半透明，三层叠起来
+   图就被压成灰底了（看不到图就是这个原因）。现在只留各自面板那一层。 */
+html[data-background='on'] body { background: transparent; }
+
+/* 面板半透明。没图时 data-background 不存在，下面整块选不中，界面保持原本的纯色。
+
+   不透度全在这里写死，不再由 BackgroundLayer 按遮罩算：一个旋钮（遮罩）就够。
+   两层次序：图上白纱（遮罩）→ 各面板白底，图最终可见度 = (1 - 遮罩) × (1 - 面板)。
+   遮罩 45 时：侧栏约 31%，正文区约 21%；浮层保持实底（见下）。 */
+html[data-background='on'] {
+  --bg-base: rgb(255 255 255 / 0.4);
+  --bg-mantle: rgb(247 248 250 / 0.44);
+  --bg-crust: rgb(242 244 247 / 0.44);
+  --bg-surface0: rgb(255 255 255 / 0.4);
+  --bg-surface1: rgb(244 246 249 / 0.44);
+  --bg-surface2: rgb(233 237 243 / 0.48);
+  --bg-hover: rgb(238 242 247 / 0.5);
+  --bg-active: rgb(233 238 247 / 0.56);
+  /* 正文区、输入框：比侧栏实一档，长段正文压在图上看不清。 */
+  --bg-chat: rgb(255 255 255 / 0.62);
+  /* 浮层（弹窗、菜单、提示等）不在这里覆盖，保持 variables.css 的 #ffffff 实色：
+     它们悬在正文上方，一旦透了，透出来的是下面的字（不是背景图），会叠字。
+     在背景图上靠下面加重的 --shadow 与四周拉开层次。 */
+  /* 背景图上到处都是亮色，白色浮窗只靠原来的淡影分不开层次，阴影加重一档。 */
+  --shadow: 0 16px 44px rgb(28 43 68 / 0.18), 0 2px 8px rgb(28 43 68 / 0.08);
+}
+
 button:focus-visible,
 select:focus-visible {
   outline: 2px solid var(--blue);
@@ -21,6 +82,8 @@ select:focus-visible {
 }
 
 .app-layout {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   height: 100vh;
@@ -86,7 +149,7 @@ input, textarea {
   border: 1px solid var(--border-light);
   border-radius: var(--radius-sm);
   color: var(--text);
-  background: var(--bg-base);
+  background: var(--bg-float);
   box-shadow: var(--shadow);
   font-size: var(--font-sm);
   transform: translateX(-50%);

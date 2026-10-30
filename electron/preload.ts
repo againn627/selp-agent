@@ -66,4 +66,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   readAttachmentPreview: (path: string, fullSize = false) => ipcRenderer.invoke('dialog:read-attachment-preview', path, fullSize),
   openDevTools: () => ipcRenderer.invoke('dev:open-tools'),
   reload: () => ipcRenderer.invoke('dev:reload'),
+  selectBackground: () => ipcRenderer.invoke('background:select'),
+  removeBackground: (name: string) => ipcRenderer.invoke('background:remove', name),
 })

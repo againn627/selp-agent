@@ -34,6 +34,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "providers": [],
     },
     "agent": {},
+    "ui": {
+        "background": {
+            "name": "",
+            "scrim": 45,
+            "blur": 16,
+        },
+    },
     "memory": {
         "db_path": str(DATABASE_PATH),
         "compact_threshold": 150_000,
@@ -60,6 +67,43 @@ COMPACT_THRESHOLD = 150000
 
 KEEP_TOKENS = 70000
 """压缩时保留的最近 token 数。"""
+
+
+# 背景图遮罩与面板模糊的取值区间（百分比）。遮罩为 0 时文字会直接压在图上，
+# 所以下限不放到 0，避免调出完全不可读的界面。
+SCRIM_MIN = 30
+SCRIM_MAX = 90
+BLUR_MIN = 0
+BLUR_MAX = 30
+
+
+def get_ui_settings(ui_config: dict[str, Any] | None = None) -> dict[str, Any]:
+    """读取并约束界面配置，返回可直接下发给渲染进程的对象。"""
+    ui = ui_config or {}
+    raw = ui.get("background")
+    background = raw if isinstance(raw, dict) else {}
+
+    name = background.get("name")
+    if not isinstance(name, str) or not name:
+        name = ""
+    else:
+        # 配置可能被手工改过，只接受 backgrounds 目录下的平面文件名。
+        name = name.replace("\\", "/").rsplit("/", 1)[-1]
+
+    def bounded(key: str, low: int, high: int, fallback: int) -> int:
+        try:
+            value = int(background.get(key, fallback))
+        except (TypeError, ValueError):
+            return fallback
+        return max(low, min(high, value))
+
+    return {
+        "background": {
+            "name": name,
+            "scrim": bounded("scrim", SCRIM_MIN, SCRIM_MAX, 45),
+            "blur": bounded("blur", BLUR_MIN, BLUR_MAX, 16),
+        },
+    }
 
 
 def get_compaction_settings(memory_config: dict[str, Any] | None = None) -> tuple[int, int]:

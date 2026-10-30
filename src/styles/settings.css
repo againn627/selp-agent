@@ -12,7 +12,7 @@
   top: 50%; left: 50%;
   width: min(1100px, calc(100vw - 32px));
   height: min(760px, calc(100vh - 32px));
-  background: var(--bg-base);
+  background: var(--bg-float);
   border: 1px solid var(--border-light);
   border-radius: 20px;
   box-shadow: var(--shadow);
@@ -254,61 +254,256 @@
 }
 
 /* ─── 通用配置 ─── */
-.general-settings__controls {
+.general-settings {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  padding: 14px 0 6px;
+  gap: 34px;
 }
 
-.general-setting {
+.settings-group {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  color: var(--text-sub);
-  font-size: var(--font-sm);
-}
-
-.general-setting__heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   gap: 12px;
 }
 
-.general-setting__heading output {
-  color: var(--blue);
-  font-variant-numeric: tabular-nums;
+.settings-group__header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-group__title {
+  color: var(--text);
+  font-size: var(--font-base);
   font-weight: 600;
 }
 
-.general-setting__range {
-  width: 100%;
-  accent-color: var(--blue);
-  cursor: pointer;
+.settings-group__value {
+  color: var(--text-sub);
+  font-size: var(--font-xs);
+  font-variant-numeric: tabular-nums;
 }
 
-.general-setting__range:disabled { cursor: not-allowed; }
-
-.general-setting__range-labels {
-  display: flex;
-  justify-content: space-between;
+.settings-group__desc {
   color: var(--text-dim);
   font-size: var(--font-xs);
+  line-height: 1.6;
 }
 
-.general-setting__hint {
-  margin-top: 12px;
+/* ─── 外观 ─── */
+.appearance-row,
+.choice-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  min-height: 46px;
+}
+
+.appearance-row__info,
+.choice-row__info {
+  min-width: 0;
+}
+
+.appearance-row__label,
+.choice-row__label {
+  color: var(--text);
+  font-size: var(--font-sm);
+}
+
+.appearance-row__desc,
+.choice-row__hint {
+  margin-top: 3px;
+  color: var(--text-dim);
+  font-size: var(--font-xs);
+  line-height: 1.5;
+}
+
+.appearance-row__actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+.appearance-row__actions .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 当前背景图的缩略图：点它等同「更换」，只做回显不做别的。 */
+.background-thumb {
+  flex: none;
+  width: 56px;
+  height: 36px;
+  overflow: hidden;
+  border: 1px solid var(--border-light);
+  border-radius: 7px;
+  background: var(--bg-surface1);
+  transition: border-color var(--transition);
+}
+
+.background-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+
+.background-thumb:hover:not(:disabled) { border-color: #c3d2ea; }
+
+.choice-row__options {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  padding: 2px;
+  border: 1px solid var(--border-light);
+  border-radius: 9px;
+  background: var(--bg-mantle);
+}
+
+.choice-chip {
+  min-width: 52px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  color: var(--text-sub);
+  font-size: var(--font-xs);
+  transition: color var(--transition), background var(--transition);
+}
+
+.choice-chip:hover { color: var(--text); }
+
+.choice-chip--active,
+.choice-chip--active:hover {
+  background: var(--bg-base);
+  color: var(--blue);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(29 48 76 / 0.08);
+}
+
+/* ─── 压缩方案 ─── */
+.preset-list {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.preset-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 11px 12px;
+  border: 1px solid var(--border-light);
+  border-radius: 11px;
+  background: var(--bg-base);
+  text-align: left;
+  transition: border-color var(--transition), background var(--transition);
+}
+
+.preset-card:hover:not(:disabled) { border-color: #c3d2ea; }
+
+.preset-card--active,
+.preset-card--active:hover {
+  border-color: var(--blue);
+  background: rgb(75 117 216 / 0.06);
+}
+
+.preset-card:disabled { opacity: 0.6; cursor: not-allowed; }
+
+.preset-card__label {
+  color: var(--text);
+  font-size: var(--font-sm);
+  font-weight: 600;
+}
+
+.preset-card--active .preset-card__label { color: var(--blue); }
+
+.preset-card__values {
+  color: var(--text-sub);
+  font-size: var(--font-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.preset-card__note {
+  overflow: hidden;
+  color: var(--text-placeholder);
+  font-size: var(--font-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.custom-numbers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--bg-mantle);
+}
+
+.custom-numbers__hint {
+  flex-basis: 100%;
   color: var(--text-dim);
   font-size: var(--font-xs);
   line-height: 1.55;
 }
 
-.general-settings__footer {
+.number-field {
   display: flex;
-  justify-content: flex-end;
-  margin-top: 18px;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--text-sub);
+  font-size: var(--font-xs);
 }
+
+.number-field__control {
+  display: flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 3px;
+  border: 1px solid var(--border-light);
+  border-radius: 8px;
+  background: var(--bg-base);
+}
+
+.number-field__control input {
+  width: 52px;
+  border: 0;
+  color: var(--text);
+  font-size: var(--font-sm);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+/* 数字框去掉原生上下箭头，靠两侧按钮调，避免两套控件挤在一起。 */
+.number-field__control input::-webkit-inner-spin-button,
+.number-field__control input::-webkit-outer-spin-button {
+  margin: 0;
+  appearance: none;
+}
+
+.number-field__unit {
+  color: var(--text-dim);
+  font-size: var(--font-xs);
+}
+
+.number-field__step {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--text-sub);
+  font-size: 15px;
+  font-weight: 600;
+  transition: background var(--transition), color var(--transition);
+}
+
+.number-field__step:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
+.number-field__step:disabled { color: var(--text-placeholder); cursor: not-allowed; }
 
 .general-message {
   margin: 8px 0;

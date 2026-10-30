@@ -5,7 +5,7 @@
   padding: 3px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: var(--bg-base);
+  background: var(--bg-float);
   box-shadow: var(--shadow);
 }
 

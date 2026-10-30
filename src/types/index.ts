@@ -46,6 +46,8 @@ interface ElectronAPI {
   readAttachmentPreview: (path: string, fullSize?: boolean) => Promise<string | null>
   openDevTools: () => Promise<void>
   reload: () => Promise<void>
+  selectBackground: () => Promise<{ name: string; url: string } | null>
+  removeBackground: (name: string) => Promise<void>
 }
 declare global {
   interface Window { electronAPI?: ElectronAPI }
@@ -226,8 +228,18 @@ export interface ProjectConfig {
 }
 
 // ─── Config ───────────────────────────────────
+export interface BackgroundConfig {
+  /** 文件名，位于 backgrounds 目录；空串表示未设置背景图。 */
+  name: string
+  /** 遮罩浓度，30-90。 */
+  scrim: number
+  /** 面板模糊像素，0-30。 */
+  blur: number
+}
+
 export interface AppConfig {
   agent: Record<string, unknown>
+  ui?: { background?: BackgroundConfig }
   memory: {
     db_path?: string
     compact_threshold?: number

@@ -5,6 +5,7 @@ import { execFileSync, spawn, ChildProcess } from 'child_process'
 import { randomUUID } from 'crypto'
 
 import { BrowserService, registerBrowserIPC } from './browser'
+import { registerBackground } from './background'
 import { registerWorkspaceFiles } from './files'
 import { resolveRuntime } from './runtime'
 
@@ -452,6 +453,7 @@ if (!app.requestSingleInstanceLock()) {
       app.quit(); return
     }
     setupIPC()
+    registerBackground(path.join(runtime.dataDir, 'backgrounds'), () => mainWindow)
     createWindow()
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow() })
   })

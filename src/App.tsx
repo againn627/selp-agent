@@ -16,6 +16,7 @@ import CopyContextMenu from '@/components/CopyContextMenu'
 import SessionSwitcher from '@/components/SessionSwitcher'
 import { useBrowserStore } from '@/stores/browserStore'
 import WorkspacePanel from '@/components/WorkspacePanel'
+import BackgroundLayer from '@/components/BackgroundLayer'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { applyTaskBadge } from '@/utils/taskBadge'
 
@@ -102,6 +103,7 @@ export default function App() {
 
   return (
     <div className="app-layout">
+      <BackgroundLayer />
       <TitleBar />
       <div className={`workspace ${previewVisible ? 'workspace--preview-open' : ''}`}>
         <SessionSidebar />

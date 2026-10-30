@@ -42,6 +42,18 @@
   --radius-md: 14px;
   --radius-lg: 18px;
 
+  /* ─── 背景图 ─── */
+  /* 这里的值只是占位（不开背景图时用）；开了背景图后 global.css 里的
+     html[data-background='on'] 会用整组半透明色盖掉它们。 */
+  --bg-image: none;
+  --bg-scrim: 0.45;
+  --bg-blur: 0px;
+  --bg-chat: #ffffff;
+  /* 弹窗、菜单、提示这类浮层：开不开背景图都是实色。
+     不透是为了不叠字（浮层悬在正文上，透了透出来的是下层文字），
+     层次靠 global.css 里加重的阴影拉开。 */
+  --bg-float: #ffffff;
+
   /* ─── 字体 ─── */
   --font-sans: 'Source Han Sans CN', 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
   --font-mono: 'Cascadia Code', 'Fira Code', 'Consolas', 'Source Han Sans CN', monospace;

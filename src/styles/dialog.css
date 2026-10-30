@@ -12,7 +12,7 @@
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 
 .dialog {
-  background: var(--bg-base);
+  background: var(--bg-float);
   border: 1px solid var(--border-light);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow);
@@ -104,12 +104,14 @@
 .provider-catalog__actions { justify-content: flex-end; margin-bottom: 0; }
 .provider-advanced-toggle { display: block; margin: 16px 0 8px; color: var(--text-dim); font-size: var(--font-sm); }
 
+/* 弹窗里的输入框用浮层底色：它处在实底的弹窗里，
+   若再用更透的面板色（--bg-base）会像在弹窗上开了个“洞”。靠边框区分就行。 */
 .form-input,
 .form-select,
 .form-textarea {
   width: 100%;
   padding: 8px 12px;
-  background: var(--bg-base);
+  background: var(--bg-float);
   border: 1px solid var(--border-light);
   border-radius: var(--radius-sm);
   font-size: var(--font-base);

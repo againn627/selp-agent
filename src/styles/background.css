@@ -1,0 +1,51 @@
+/**
+ * 背景图开启后（<html data-background="on">）才生效的补充样式。
+ *
+ * 只处理和「半透明面板」直接相关的几处：少数硬编码色、代码块这类需要单独调透度的容器。
+ * 大部分组件靠 variables.css 里的变量自动变透，不在这里重复。
+ */
+
+/* 用户/补充气泡：气泡下面就是正文区底色（不是字），可以比正文区（62% 白）再透一档，
+   让图片能上来。但它是叠在正文区之上的，两层相乘后永远比周围实一点 ——
+   再往下压就失去“气泡”的形了，所以 0.38 是实操下限。边框留在 0.7 保住轮廓。 */
+html[data-background='on'] .bubble--user .bubble__surface {
+  border-color: rgb(207 224 249 / 0.7);
+  background: rgb(232 241 254 / 0.38);
+}
+
+html[data-background='on'] .bubble--supplement .bubble__surface {
+  border-color: rgb(211 226 249 / 0.7);
+  background: rgb(245 249 255 / 0.38);
+}
+
+/* 代码块、行内代码：靠底色区分边界，但不必做成实心块 ——
+   半透明灰既能保住边界，又不会在图上糊成一块尸体。 */
+html[data-background='on'] .markdown-body pre,
+html[data-background='on'] .markdown-body code {
+  background: rgb(242 244 247 / 0.55);
+}
+
+html[data-background='on'] .markdown-body pre code {
+  background: transparent;
+}
+
+/* 表头不铺底：只有表头铺会在透过的表体上留一条实心白杠。
+   表头靠字重（600）和单元格边框区分。 */
+html[data-background='on'] .markdown-body th {
+  background: transparent;
+}
+
+html[data-background='on'] .markdown-code-copy {
+  background: #eef1f5;
+}
+
+/* 空会话的图标底、侧栏新建按钮的 hover 底，都是硬编码浅蓝，同样会把底下的图透成色块。 */
+html[data-background='on'] .chat-empty__mark {
+  border-color: rgb(216 228 250 / 0.9);
+  background: rgb(241 246 255 / 0.9);
+}
+
+html[data-background='on'] .sidebar__new-btn:hover {
+  background: rgb(240 245 255 / 0.9);
+}
+
