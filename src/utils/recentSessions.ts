@@ -3,8 +3,9 @@ import { useAppStore } from '@/stores/appStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import type { Session } from '@/types'
 
-/** 侧栏“最近”和 Ctrl+Tab 共用同一个数量，改一处即可。 */
-export const RECENT_LIMIT = 5
+/** 侧栏“最近”默认露出的条数：超过就在里面滚，高度不跟着变。 */
+export const RECENT_VISIBLE_ROWS = 5
+export const RECENT_LIMIT = 10
 
 /**
  * 会话最后一次对话的时间（秒）。排序和时间显示都用它。

@@ -24,6 +24,7 @@ interface SessionState {
   moveSession: (id: string, projectId: string) => Promise<void>
   updateSessionTitle: (id: string, title: string) => void
   setSessionRunning: (id: string, running: boolean, outcome?: SessionOutcome) => void
+  markSessionTalked: (id: string, at?: number) => void
   dismissCurrentNotice: () => void
   setSessions: (sessions: Session[], currentId: string) => void
 }
@@ -78,7 +79,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // Keep local "running" until a terminal event; release "stopped" once
       // the backend agrees, so an older snapshot cannot restart the spinner.
       if (override === false && !session.running) runningOverrides.delete(session.id)
-      return override === undefined ? session : { ...session, running: override }
+      const previous = get().sessions.find(item => item.id === session.id)
+      return {
+        ...session,
+        // 本地刚对话过的时间不能被旧快照抹回去（刚发完消息时列表可能还没落库）。
+        last_message_at: Math.max(session.last_message_at || 0, previous?.last_message_at || 0) || session.last_message_at,
+        running: override === undefined ? session.running : override,
+      }
     })
     const existingIds = new Set(sessions.map(session => session.id))
     for (const id of runningOverrides.keys()) if (!existingIds.has(id)) runningOverrides.delete(id)
@@ -138,6 +145,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     sessions: get().sessions.map((session) => session.id === id ? { ...session, title } : session),
   }),
 
+  /**
+   * 本地记一笔“刚对话过”。
+   * 列表的 last_message_at 只在请求 /api/sessions 时更新，而流式对话要等到结束才刷新，
+   * 于是刚开始对话的会话在“最近”里一直排不上去；这里在收到 user_message 时就地修正时间。
+   */
+  markSessionTalked: (id, at) => set(state => ({
+    sessions: state.sessions.map(session => session.id === id ? { ...session, last_message_at: at ?? Date.now() / 1000 } : session),
+  })),
+
   setSessionRunning: (id, running, outcome) => {
     runningOverrides.set(id, running)
     set(state => {
@@ -158,8 +174,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   setSessions: (sessions, currentId) => {
     const currentSessionId = useNewSessionDraftStore.getState().active ? '' : currentId
     set(state => ({
-      sessions: sessions.map(session => runningOverrides.has(session.id)
-        ? { ...session, running: runningOverrides.get(session.id) } : session),
+      sessions: sessions.map(session => {
+        const local = state.sessions.find(item => item.id === session.id)
+        return {
+          ...session,
+          // 兜底：服务端快照还没有这条消息时，不要把它刚对话过的时间抹回旧值。
+          last_message_at: Math.max(session.last_message_at || 0, local?.last_message_at || 0) || session.last_message_at,
+          running: runningOverrides.has(session.id) ? runningOverrides.get(session.id) : session.running,
+        }
+      }),
       currentSessionId,
       sessionNotices: withoutNotice(state.sessionNotices, currentSessionId),
     }))

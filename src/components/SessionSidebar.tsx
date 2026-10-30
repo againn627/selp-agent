@@ -7,7 +7,7 @@ import { useChatStore } from '@/stores/chatStore'
 import { useUIStore } from '@/stores/uiStore'
 import { useNewSessionDraftStore } from '@/stores/newSessionDraftStore'
 import { useSidebarSectionsStore } from '@/stores/sidebarSectionsStore'
-import { useRecentSessions, lastTalkAt } from '@/utils/recentSessions'
+import { useRecentSessions, lastTalkAt, RECENT_VISIBLE_ROWS } from '@/utils/recentSessions'
 import { activateSession } from '@/utils/openSession'
 import { formatCompactTime, formatFullTime } from '@/utils/timeLabel'
 import * as api from '@/services/api'
@@ -125,19 +125,23 @@ export default function SessionSidebar() {
   }, [])
 
   /**
-   * 量出内容真实高度（各条自身高度 + 行间距 + 顶部内边距），作为“向下拖到底”的上限：
-   * 拖到刚好露出全部条目就到底，不会拖出一片空白。
+   * 量出“刚好露 5 条”的高度作为默认高度与向下拖的上限：
+   * 条目超过 5 条时高度不跟着变高，多的在里面滚；不足 5 条时自动缩到刚好够显示。
    */
   useEffect(() => {
     if (recentCollapsed) return
     const list = recentListRef.current
     if (!list) return
     const measure = () => {
-      const content = Array.from(list.children).reduce((sum, row) => {
+      const rows = Array.from(list.children).map((row) => {
         const element = row as HTMLElement
-        return sum + element.offsetHeight + (Number.parseFloat(getComputedStyle(element).marginBottom) || 0)
-      }, 1)
-      setRecentFitHeight((current) => (content > 0 && content !== current ? content : current))
+        return element.offsetHeight + (Number.parseFloat(getComputedStyle(element).marginBottom) || 0)
+      })
+      const content = rows.reduce((sum, height) => sum + height, 0)
+      const visible = rows.slice(0, RECENT_VISIBLE_ROWS).reduce((sum, height) => sum + height, 0)
+      // +1 是列表顶部的 1px 内边距。
+      const next = visible > 0 ? Math.min(content, visible) + 1 : 0
+      setRecentFitHeight((current) => (next > 0 && next !== current ? next : current))
     }
     measure()
     const observer = new ResizeObserver(measure)
@@ -145,7 +149,7 @@ export default function SessionSidebar() {
     return () => observer.disconnect()
   }, [recentCollapsed, recentSessions])
 
-  // 优先用拖动中的值，其次存下的值（且不超过内容高度，会话变少时不留空白），都没有就刚好展开全部。
+  // 优先用拖动中的值，其次存下的值（且不超过 5 条的固定高度），都没有就刚好露 5 条。
   const recentListHeight = (() => {
     const wanted = dragHeight ?? (recentHeight || undefined)
     if (!wanted) return recentFitHeight ?? undefined
@@ -154,7 +158,7 @@ export default function SessionSidebar() {
 
   /**
    * 拖动“最近”与“项目”之间那条线：向上收缩，向下展开。
-   * 向下最多到刚好完整显示全部条目（当前最多 5 条），向上最少留一条。
+   * 向下最多到刚好完整显示 5 条（条目更多就在里面滚），向上最少留一条。
    */
   const startRecentResize = (event: ReactPointerEvent<HTMLDivElement>) => {
     const list = recentListRef.current
@@ -657,7 +661,7 @@ export default function SessionSidebar() {
           {projectNames.get(hoveredSession.session.project_id) && (
             <span className="sidebar-preview__project">
               <Folder size={11} />
-              {projectNames.get(hoveredSession.session.project_id)}
+              <span className="sidebar-preview__project-name">{projectNames.get(hoveredSession.session.project_id)}</span>
             </span>
           )}
         </div>

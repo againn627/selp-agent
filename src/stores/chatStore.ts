@@ -345,6 +345,8 @@ export const useChatStore = create<ChatState>((set, get) => {
       chat.pendingSupplements = []
       chat.paused = false
       useSessionStore.getState().setSessionRunning(sessionId, true)
+      // 开跑就把它顶到“最近”最前面：不等任务结束、也不等列表刷新。
+      useSessionStore.getState().markSessionTalked(sessionId)
       sync(sessionId)
 
       const title = useSessionStore.getState().sessions.find((session) => session.id === sessionId)?.title || ''
@@ -617,6 +619,8 @@ export const useChatStore = create<ChatState>((set, get) => {
           break
         case 'user_message':
           useComposerDraftStore.getState().clear(sessionId)
+          // 一开始对话就把它顶到“最近”最前面（列表的 last_message_at 要等请求结束才刷新）。
+          useSessionStore.getState().markSessionTalked(sessionId)
           chat.bubbles.push({ id: nextId(), role: 'user', content: event.text || '', attachments: event.attachments, message_id: event.message_id, created_at: Date.now() / 1000 })
           if (event.message_id) {
             chat.turnSummaries = [...chat.turnSummaries, {
@@ -700,6 +704,7 @@ export const useChatStore = create<ChatState>((set, get) => {
             content: event.text || '', attachments: event.attachments,
             message_id: event.message_id, created_at: Date.now() / 1000,
           })
+          useSessionStore.getState().markSessionTalked(sessionId)
           break
         }
         case 'supplement_rejected': {

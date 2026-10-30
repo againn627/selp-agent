@@ -9,7 +9,7 @@ import { formatCompactTime } from '@/utils/timeLabel'
 
 /**
  * Ctrl+Tab 会话切换浮层：
- * Ctrl+Tab 唤出并指向下一个，按住 Ctrl 连按 Tab 继续往后走，松开 Ctrl 确认，Esc 取消。
+ * Ctrl+Tab 唤出浮层并停在当前会话上，按住 Ctrl 连按 Tab 继续往后走，松开 Ctrl 确认，Esc 取消。
  * 列表来源与侧栏“最近”完全一致（同一个 hook、同一个数量），避免两处顺序不一致。
  */
 export default function SessionSwitcher() {
@@ -67,9 +67,10 @@ export default function SessionSwitcher() {
       // 必须拦下：否则焦点会跳到下一个可聚焦元素，输入框里尤其明显。
       event.preventDefault()
       const step = event.shiftKey ? -1 : 1
+      // 首次唤出停在当前会话上；确认就等于不动，继续按 Tab 才往后走。
       if (!live.current.open) {
         const at = list.findIndex((session) => session.id === currentRef.current)
-        showList(((at < 0 ? 0 : at) + step + list.length) % list.length)
+        showList(at < 0 ? 0 : at)
         return
       }
       const next = (live.current.index + step + list.length) % list.length

@@ -286,14 +286,14 @@
 .rename-session-dialog { width: min(440px, 92vw); }
 
 .sidebar-preview { position: fixed; z-index: 250; width: 310px; max-width: calc(100vw - 16px); padding: 12px 14px; background: var(--bg-base); border: 1px solid var(--border-light); border-radius: var(--radius-sm); box-shadow: var(--shadow); color: var(--text); pointer-events: none; }
-/* 标题行：会话标题在左，所属项目靠右，同一行。 */
+/* 标题行：会话标题在左，所属项目靠右，同一行且垂直居中对齐（图标与文字对齐）。 */
 .sidebar-preview__heading {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 10px;
 }
 
-.sidebar-preview__title { flex: 1; min-width: 0; font-size: var(--font-sm); font-weight: 600; overflow-wrap: anywhere; }
+.sidebar-preview__title { flex: 1; min-width: 0; font-size: var(--font-sm); font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
 
 /* 悬停提示里的所属项目：右上角小标签，文件夹图标 + 项目名。 */
 .sidebar-preview__project {
@@ -302,12 +302,13 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  overflow: hidden;
   color: var(--text-dim);
   font-size: var(--font-xs);
   font-weight: 400;
 }
-.sidebar-preview__project svg { flex-shrink: 0; }
+.sidebar-preview__project svg { flex-shrink: 0; display: block; }
+/* 项目名过长才省略；不要用 line-height:1，那会把字的上下护出来被裁掉。 */
+.sidebar-preview__project-name { min-width: 0; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-preview__content { margin-top: 7px; font-size: var(--font-sm); color: var(--text-sub); white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
 .sidebar-preview__time { margin-top: 9px; color: var(--text-dim); font-size: var(--font-xs); }
 
