@@ -80,6 +80,8 @@ export default function InputBar() {
   const speechUsedRef = useRef(false)
   // 按下麦克风时发起的预热请求；松手后要等它落地再转写，避免请求阻塞在模型加载上
   const warmupRef = useRef<Promise<void> | null>(null)
+  // 转写结果先存这里：任务运行中补充面板刚展开，textarea 还没挂载时先收着，挂载后再补进去。
+  const pendingSpeechRef = useRef<string | null>(null)
   // 任务运行中不直接用主输入框发消息：点「补充」才展开补充输入区。
   const [supplementOpen, setSupplementOpen] = useState(false)
   // textarea 重挂或需要重新回填草稿时自增，触发下面的回填 effect。
@@ -289,8 +291,16 @@ export default function InputBar() {
     const el = textareaRef.current
     if (!el) return
     const saved = useComposerDraftStore.getState().drafts[composerKey]
-    el.value = saved?.text || ''
-    setHasText(Boolean((saved?.text || '').trim()))
+    let text = saved?.text || ''
+    // 刚才在任务中点了麦克风：把转写结果接在已有文字后面。
+    if (pendingSpeechRef.current) {
+      text += pendingSpeechRef.current
+      pendingSpeechRef.current = null
+      const base = useComposerDraftStore.getState().drafts[composerKey]
+      useComposerDraftStore.getState().save(composerKey, { text, attachments: base?.attachments || [] })
+    }
+    el.value = text
+    setHasText(Boolean(text.trim()))
     autoResize()
   }, [supplementOpen, loading, composerKey, textareaRevision, autoResize])
 
@@ -444,7 +454,12 @@ export default function InputBar() {
   // ─── 语音输入 ───────────────────────────
   const appendTranscribedText = useCallback((text: string) => {
     const el = textareaRef.current
-    if (!el) return
+    if (!el) {
+      // 任务运行中主输入框是「补充说明」按钮，没有可写的输入区：
+      // 先暂存，等补充面板的 textarea 挂载后由回填 effect 补进去。
+      pendingSpeechRef.current = text
+      return
+    }
     const current = el.value
     const start = el.selectionStart ?? current.length
     const end = el.selectionEnd ?? start
@@ -519,6 +534,9 @@ export default function InputBar() {
 
   const handleSpeechStart = useCallback(async () => {
     if (recording || transcribing) return
+    // 任务运行中主输入框只有「补充说明」按钮，转写文字无处可落：
+    // 直接展开补充面板（同时暂停发起新工具），说完就有地方显示。
+    if (loading && !supplementOpen) openSupplement()
     // 录音期间不切换模型选择器，避免松手事件被遮挡
     closeModelSelector(); setReasoningOpen(false); setAttachmentMenuOpen(false)
 
@@ -543,7 +561,7 @@ export default function InputBar() {
     }
     recorderRef.current = recorder
     setRecording(true)
-  }, [recording, transcribing, ensureSpeechReady, closeModelSelector, showNotice])
+  }, [recording, transcribing, loading, supplementOpen, openSupplement, ensureSpeechReady, closeModelSelector, showNotice])
   // 松手、移出按钮、Esc 都要能停止录音
   useEffect(() => {
     if (!recording) return
