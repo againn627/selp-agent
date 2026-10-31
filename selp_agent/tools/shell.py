@@ -7,7 +7,6 @@ import logging
 import os
 import re
 import shlex
-import signal
 import subprocess
 import tempfile
 import threading
@@ -27,6 +26,7 @@ from ..logging_utils import (
     MB,
     cleanup_log_directory,
 )
+from ..process_utils import popen_group_options, terminate_process_tree
 from ..runtime_manager import shared_runtime
 
 
@@ -113,56 +113,71 @@ def _prepare_command(command: str) -> tuple[str, str | None]:
     return command, tmp_path
 
 
-def _popen_group_options() -> dict[str, Any]:
-    if os.name == "nt":
-        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
-    return {"start_new_session": True}
+# 单个流最多采集 2MB：超限只保留前段，避免大输出把内存撑爆（展示层另有 12000 字符截断）。
+_OUTPUT_CAPTURE_LIMIT = 2 * 1024 * 1024
+# 采集文件目录：孙进程仍持有句柄时 Windows 删不掉文件，只能留在目录里等它释放，
+# 靠每次运行前的清理表回收。
+_CAPTURE_DIR_NAME = "selp-shell-output"
+# 当前进程正在写入的采集文件，清理时跳过。
+_ACTIVE_CAPTURES: set[str] = set()
+_ACTIVE_CAPTURES_LOCK = threading.Lock()
 
 
-def _terminate_process_tree(process: subprocess.Popen, wait_seconds: float = 3.0) -> None:
-    """Terminate the shell and its complete child process tree."""
-    if process.poll() is not None:
+def _capture_dir() -> Path:
+    directory = Path(tempfile.gettempdir()) / _CAPTURE_DIR_NAME
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def _register_capture(path: str) -> None:
+    with _ACTIVE_CAPTURES_LOCK:
+        _ACTIVE_CAPTURES.add(os.path.abspath(path))
+
+
+def _unregister_capture(path: str | None) -> None:
+    if not path:
         return
+    with _ACTIVE_CAPTURES_LOCK:
+        _ACTIVE_CAPTURES.discard(os.path.abspath(path))
 
-    if os.name == "nt":
-        try:
-            result = subprocess.run(
-                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                capture_output=True,
-                timeout=wait_seconds,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            )
-            if result.returncode != 0 and process.poll() is None:
-                process.kill()
-        except Exception:
-            process.kill()
-    else:
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-            process.wait(timeout=wait_seconds)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            process.kill()
 
+def _purge_stale_captures(directory: Path) -> None:
+    """删除上一轮没删掉的文件。刚才被占用现已释放的，这次就能清掉。"""
+    with _ACTIVE_CAPTURES_LOCK:
+        protected = set(_ACTIVE_CAPTURES)
     try:
-        process.wait(timeout=wait_seconds)
-    except subprocess.TimeoutExpired:
-        process.kill()
+        entries = list(directory.iterdir())
+    except OSError:
+        return
+    for path in entries:
+        try:
+            if path.is_file() and os.path.abspath(path) not in protected:
+                path.unlink()
+        except OSError:
+            continue
 
 
-def _communicate_after_stop(process: subprocess.Popen) -> tuple[bytes, bytes]:
-    """Collect any remaining output without allowing cleanup to block forever."""
+def _read_captured(path: str | None, limit: int = _OUTPUT_CAPTURE_LIMIT) -> bytes:
+    """读取采集文件。子进程已退出但孙进程仍占用文件时也能正常读，不会阻塞。"""
+    if not path:
+        return b""
     try:
-        return process.communicate(timeout=1.0)
-    except subprocess.TimeoutExpired:
-        for stream in (process.stdout, process.stderr):
-            if stream is not None:
-                try:
-                    stream.close()
-                except OSError:
-                    pass
-        return b"", b""
+        with open(path, "rb") as file:
+            return file.read(limit)
+    except OSError:
+        return b""
+
+
+def _remove_captured(path: str | None) -> None:
+    """删除采集文件；被仍存活的孙进程占用时静默跳过，由下次运行的清理表回收。"""
+    if not path:
+        return
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    finally:
+        _unregister_capture(path)
 
 
 # Strip CSI (including color) and OSC (including terminal hyperlinks) escapes.
@@ -223,6 +238,8 @@ def _run_shell(
         return _shell_result(environment, None, code="BACKGROUND_COMMAND",
                              message="检测到常驻型启动命令，请用 manage_background_process(action=\"start\")，并保存 process_id。")
     tmp_path = None
+    stdout_path = None
+    stderr_path = None
     process: subprocess.Popen | None = None
     try:
         try:
@@ -233,44 +250,55 @@ def _run_shell(
         if cancelled.get("value"):
             return _shell_result(environment, None, code=CODE_CANCELLED, message="命令已取消，未启动进程。")
         timeout = max(1, int(timeout))
-        process = subprocess.Popen(
-            shared_runtime.shell.argv(command),
-            shell=False,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            cwd=environment["cwd"],
-            env=shared_runtime.build_env(),
-            **_popen_group_options(),
-        )
+        # 输出落到临时文件而不是管道：Start-Process 等脱离进程会继承管道写端，
+        # 只要它们还活着，管道就永远等不到 EOF，communicate 会一直挂着。
+        capture_dir = _capture_dir()
+        _purge_stale_captures(capture_dir)
+        stdout_path = str(capture_dir / f"{uuid.uuid4().hex}.out")
+        stderr_path = str(capture_dir / f"{uuid.uuid4().hex}.err")
+        _register_capture(stdout_path)
+        _register_capture(stderr_path)
+        with open(stdout_path, "wb") as stdout_file, open(stderr_path, "wb") as stderr_file:
+            process = subprocess.Popen(
+                shared_runtime.shell.argv(command),
+                shell=False,
+                stdin=subprocess.DEVNULL,
+                stdout=stdout_file,
+                stderr=stderr_file,
+                cwd=environment["cwd"],
+                env=shared_runtime.build_env(),
+                **popen_group_options(),
+            )
         deadline = time.monotonic() + timeout
 
         while True:
             if cancelled.get("value"):
-                _terminate_process_tree(process)
-                stdout, stderr = _communicate_after_stop(process)
-                return _shell_result(environment, process.returncode, stdout, stderr,
+                terminate_process_tree(process)
+                return _shell_result(environment, process.poll(),
+                                     _read_captured(stdout_path), _read_captured(stderr_path),
                                      code=CODE_CANCELLED, message="命令已停止。")
+
+            exit_code = process.poll()
+            if exit_code is not None:
+                break
 
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                _terminate_process_tree(process)
-                stdout, stderr = _communicate_after_stop(process)
-                return _shell_result(environment, process.returncode, stdout, stderr,
+                terminate_process_tree(process)
+                return _shell_result(environment, process.poll(),
+                                     _read_captured(stdout_path), _read_captured(stderr_path),
                                      code="TIMEOUT", message=f"命令超时 ({timeout}s)，已终止进程树。")
 
-            try:
-                stdout, stderr = process.communicate(timeout=min(0.25, remaining))
-                break
-            except subprocess.TimeoutExpired:
-                continue
+            time.sleep(min(0.1, remaining))
 
-        return _shell_result(environment, process.returncode, stdout, stderr,
-                             code=CODE_OK if process.returncode == 0 else CODE_COMMAND_FAILED)
+        return _shell_result(environment, exit_code,
+                             _read_captured(stdout_path), _read_captured(stderr_path),
+                             code=CODE_OK if exit_code == 0 else CODE_COMMAND_FAILED)
     except Exception as exc:
         if process is not None and process.poll() is None:
-            _terminate_process_tree(process)
-        return _shell_result(environment, process.returncode if process is not None else None,
+            terminate_process_tree(process)
+        return _shell_result(environment, process.poll() if process is not None else None,
+                             _read_captured(stdout_path), _read_captured(stderr_path),
                              code="EXECUTION_ERROR", message=f"执行失败: {exc}")
     finally:
         if tmp_path:
@@ -278,6 +306,8 @@ def _run_shell(
                 os.unlink(tmp_path)
             except OSError:
                 pass
+        _remove_captured(stdout_path)
+        _remove_captured(stderr_path)
 
 
 @dataclass
@@ -399,7 +429,7 @@ class BackgroundProcessManager:
                 stderr=subprocess.STDOUT,
                 cwd=environment["cwd"],
                 env=shared_runtime.build_env(),
-                **_popen_group_options(),
+                **popen_group_options(),
             )
         except Exception:
             log_handler.close()
@@ -458,7 +488,7 @@ class BackgroundProcessManager:
 
     def stop(self, process_id: str, session_id: str) -> dict[str, Any]:
         item = self._get_owned(process_id, session_id)
-        _terminate_process_tree(item.process)
+        terminate_process_tree(item.process)
         exit_code = item.process.poll()
         self._close_resources(item)
         self._cleanup_logs()
@@ -477,7 +507,7 @@ class BackgroundProcessManager:
         for item in items:
             try:
                 if item.process.poll() is None:
-                    _terminate_process_tree(item.process)
+                    terminate_process_tree(item.process)
             except Exception:
                 pass
             finally:
@@ -490,7 +520,7 @@ class BackgroundProcessManager:
         for item in items:
             try:
                 if item.process.poll() is None:
-                    _terminate_process_tree(item.process)
+                    terminate_process_tree(item.process)
             finally:
                 self._close_resources(item)
 

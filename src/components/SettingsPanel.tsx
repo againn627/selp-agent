@@ -1,12 +1,13 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useUIStore, type SettingsTab } from '@/stores/uiStore'
 import { useAppStore } from '@/stores/appStore'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import * as api from '@/services/api'
 import type { MemoryOverview, MemoryScope, ProjectConfig, RuntimeComponentId, RuntimeComponentStatus, RuntimeStatus, Session, Skill } from '@/types'
-import { Archive, ArchiveRestore, Brain, FolderKanban, KeyRound, LoaderCircle, Server, Settings, Sparkles, Wrench } from 'lucide-react'
+import { Archive, ArchiveRestore, Brain, FolderKanban, KeyRound, LoaderCircle, Mic, Server, Settings, Sparkles, Wrench } from 'lucide-react'
 import CredentialSettings from './CredentialSettings'
+import ServiceSettings from './ServiceSettings'
 import ProviderSettings from './ProviderSettings'
 import EventMemoryEditor from './EventMemoryEditor'
 import MemoryActivity from './MemoryActivity'
@@ -23,6 +24,7 @@ const TABS: { key: SettingsTab; label: string }[] = [
   { key: 'providers', label: '提供商' },
   { key: 'credentials', label: '密码' },
   { key: 'general', label: '通用' },
+  { key: 'speech', label: '语音输入' },
   { key: 'runtime', label: '运行环境' },
   { key: 'archived', label: '已归档会话' },
 ]
@@ -36,6 +38,7 @@ const TAB_ICONS = {
   general: Settings,
   credentials: KeyRound,
   runtime: Wrench,
+  speech: Mic,
 } as const
 
 const RUNTIME_PHASE_LABELS: Record<NonNullable<RuntimeComponentStatus['phase']>, string> = {
@@ -56,6 +59,18 @@ export default function SettingsPanel() {
   const { settingsOpen, settingsTab, memorySection, memoryActivityJobId, closeSettings, setSettingsTab, setMemorySection, openProjectDialog, showConfirm, showNotice } = useUIStore()
   const { projects, currentProjectHashId, skills, config, fetchProjects, fetchSkills, fetchConfig, saveAppConfig, setProjectEnabled, selectProject } = useAppStore()
   const currentSessionId = useSessionStore((state) => state.currentSessionId)
+  // 设置页项目列表：默认工作区固定最上面，其余按最近活跃（有聊天）倒序，
+  // 没聊天的按创建时间先后排在后面。
+  const sortedProjects = useMemo(() => [...projects].sort((a, b) => {
+    const defaultLeft = a.hash_id === 'default' ? 0 : 1
+    const defaultRight = b.hash_id === 'default' ? 0 : 1
+    if (defaultLeft !== defaultRight) return defaultLeft - defaultRight
+    const left = a.last_active_at ?? 0
+    const right = b.last_active_at ?? 0
+    if (left !== right) return right - left
+    if (left) return 0
+    return (a.created_at ?? 0) - (b.created_at ?? 0)
+  }), [projects])
   const refreshContextTokens = useChatStore((state) => state.refreshContextTokens)
   const [selectedSkill, setSelectedSkill] = useState<Skill | null>(null)
   const [skillQuery, setSkillQuery] = useState('')
@@ -101,6 +116,13 @@ export default function SettingsPanel() {
       void fetchSkills()
     }
   }, [settingsOpen, settingsTab, fetchSkills])
+
+  // 打开项目页时刷新一次：最近活跃时间会随对话变化，不能只用启动时的缓存。
+  useEffect(() => {
+    if (settingsOpen && settingsTab === 'projects') {
+      void fetchProjects().catch(() => undefined)
+    }
+  }, [settingsOpen, settingsTab, fetchProjects])
 
   useEffect(() => {
     if (settingsOpen && settingsTab === 'general') {
@@ -416,7 +438,7 @@ export default function SettingsPanel() {
           {settingsTab === 'projects' && (
             <SettingsSection title="项目" count={projects.length} onAdd={() => openProjectDialog()}>
               <div className="settings-list">
-                {projects.map((project) => {
+                {sortedProjects.map((project) => {
                   const auxiliaryCount = project.auxiliary_paths?.length || 0
                   return (
                     <div key={project.hash_id} className={`settings-list__item ${project.enabled ? '' : 'settings-list__item--disabled'}`}>
@@ -555,6 +577,8 @@ export default function SettingsPanel() {
               onBackgroundChange={handleBackgroundChange}
             />
           )}
+
+          {settingsTab === 'speech' && <ServiceSettings kind="asr" />}
 
           {settingsTab === 'runtime' && (
             <RuntimeSettings

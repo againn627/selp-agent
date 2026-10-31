@@ -12,7 +12,7 @@ from .status import CODE_CANCELLED
 from ..attachments import AttachmentError, store_image
 from ..config import resolve_project_path
 from ..memory.file_memory import RULES_PATH
-from ..path_guard import is_restricted_path
+from ..path_guard import write_blocked
 from ..text_edit import compare_text, replace_text
 
 
@@ -35,8 +35,6 @@ def _read_file(path: str, lines: int = 200, offset: int = 1, column: int = 1, co
             p = resolve_project_path(path, (context or {}).get("project"))
         except ValueError as exc:
             return ToolResult.error(str(exc))
-    if is_restricted_path(p):
-        return ToolResult.error(f"不允许访问 selp-agent 项目目录: {p}")
     if not p.exists():
         return ToolResult.error(f"文件不存在: {p}")
     if p.is_dir():
@@ -100,8 +98,6 @@ def _read_image(path: str, context=None) -> str | ToolResult:
         p = resolve_project_path(path, (context or {}).get("project"))
     except ValueError as exc:
         return ToolResult.error(str(exc))
-    if is_restricted_path(p):
-        return ToolResult.error(f"不允许访问 selp-agent 项目目录: {p}")
     try:
         stored = store_image(p)
     except AttachmentError as exc:
@@ -145,8 +141,8 @@ def _write_file(path: str, content: str, context=None) -> str | ToolResult:
         p = resolve_project_path(path, (context or {}).get("project"))
     except ValueError as exc:
         return ToolResult.error(str(exc))
-    if is_restricted_path(p):
-        return ToolResult.error(f"不允许访问 selp-agent 项目目录: {p}")
+    if write_blocked(p):
+        return ToolResult.error(f"不允许修改 selp-agent 自身程序目录: {p}")
     if _is_memory_rules_path(p):
         return ToolResult.error(f"不允许修改记忆维护规范文件: {p}")
     recorder = (context or {}).get("change_recorder")
@@ -185,8 +181,8 @@ def _prepare_file_edits(edits: list[dict], project) -> tuple[dict[Path, bytes | 
             if label == "未指定文件":
                 raise ValueError("path 不能为空")
             path = resolve_project_path(label, project)
-            if is_restricted_path(path):
-                raise ValueError(f"不允许修改 selp-agent 项目目录: {path}")
+            if write_blocked(path):
+                raise ValueError(f"不允许修改 selp-agent 自身程序目录: {path}")
             if _is_memory_rules_path(path):
                 raise ValueError(f"不允许修改记忆维护规范文件: {path}")
             if path.is_dir():
@@ -284,8 +280,6 @@ def _list_files(path: str = ".", context=None) -> str | ToolResult:
         p = resolve_project_path(path, (context or {}).get("project"))
     except ValueError as exc:
         return ToolResult.error(str(exc))
-    if is_restricted_path(p):
-        return ToolResult.error(f"不允许访问 selp-agent 项目目录: {p}")
     if not p.is_dir():
         return ToolResult.error(f"不是目录: {p}")
     items = sorted(os.listdir(p))

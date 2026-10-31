@@ -1,4 +1,4 @@
-import type { Session, ProviderConfig, ProviderModel, ActiveModel, ProjectConfig, AppConfig, Skill, AppStatus, Message, MemoryOverview, MemoryScope, MemoryJobRecord, MemoryJobStep, EventMemory, EventMemorySummary, RuntimeComponentId, RuntimeStatus, CodeBuddyStatus, CodeBuddyCatalogModel, CodeBuddyUsage, ContentPart } from '@/types'
+import type { Session, ProviderConfig, ProviderModel, ActiveModel, ProjectConfig, AppConfig, Skill, AppStatus, Message, MemoryOverview, MemoryScope, MemoryJobRecord, MemoryJobStep, EventMemory, EventMemorySummary, RuntimeComponentId, RuntimeStatus, CodeBuddyStatus, CodeBuddyCatalogModel, CodeBuddyUsage, ContentPart, ServiceCapability, ServiceConfig, ServiceStatus } from '@/types'
 
 let backendToken = ''
 export const backendHeaders = (): Record<string,string> => backendToken ? { Authorization: `Bearer ${backendToken}` } : {}
@@ -14,6 +14,17 @@ export async function initBackendUrl(): Promise<void> {
 export function getBackendUrl(): string { return backendUrl }
 
 // ─── 通用请求 ─────────────────────────────────
+// Electron 主进程转发失败时，错误信息会带上 IPC 通道名，对用户没有意义。
+const IPC_ERROR_PREFIX = /^Error invoking remote method '[^']*':\s*(?:Error:\s*)?/
+function cleanMessage(error: unknown): unknown {
+  if (!(error instanceof Error)) return error
+  const message = error.message.replace(IPC_ERROR_PREFIX, '')
+  if (message === error.message) return error
+  const next = new Error(message)
+  next.name = error.name
+  return next
+}
+
 async function req<T>(method: string, endpoint: string, body?: unknown): Promise<T> {
   if (window.electronAPI) {
     const fnMap: Record<string, string> = {
@@ -23,7 +34,13 @@ async function req<T>(method: string, endpoint: string, body?: unknown): Promise
     const fnName = fnMap[method.toLowerCase()]
     if (fnName) {
       const fn = (window.electronAPI as unknown as Record<string, Function>)[fnName]
-      if (fn) return fn(endpoint, body)
+      if (fn) {
+        try {
+          return await fn(endpoint, body)
+        } catch (error) {
+          throw cleanMessage(error)
+        }
+      }
     }
   }
   const opts: RequestInit = { method, headers: backendHeaders() }
@@ -286,6 +303,38 @@ export function getRuntimeStatus(): Promise<RuntimeStatus> {
 }
 export function installRuntime(component: RuntimeComponentId, force: boolean): Promise<RuntimeStatus & { accepted: boolean }> {
   return post('/api/runtime/install', { component, force })
+}
+
+// ─── 外部服务 ────────────────────────────────
+export function listServices(): Promise<{ services: ServiceCapability[] }> {
+  return get('/api/services')
+}
+export function getServiceConfig(kind: string): Promise<ServiceConfig> {
+  return get(`/api/services/${kind}/config`)
+}
+export function saveServiceConfig(kind: string, values: Partial<ServiceConfig>): Promise<ServiceConfig> {
+  return put(`/api/services/${kind}/config`, values)
+}
+export function getServiceStatus(kind: string): Promise<ServiceStatus> {
+  return get(`/api/services/${kind}/status`)
+}
+export function testService(kind: string, values: Partial<ServiceConfig>): Promise<ServiceStatus> {
+  return post(`/api/services/${kind}/test`, values)
+}
+
+export function startService(kind: string): Promise<ServiceStatus & { started: boolean; message: string }> {
+  return post(`/api/services/${kind}/start`, {})
+}
+export function stopService(kind: string): Promise<ServiceStatus & { stopped: boolean; message: string }> {
+  return post(`/api/services/${kind}/stop`, {})
+}
+/** 让服务准备好干活（加载模型等）；服务未实现 warmup_path 时返回 ok: false，不影响使用。 */
+export function warmupService(kind: string): Promise<{ ok: boolean; error?: string; detail?: Record<string, unknown> }> {
+  return post(`/api/services/${kind}/warmup`, {})
+}
+/** 让服务释放占用（卸模型），进程保留。 */
+export function releaseService(kind: string): Promise<{ ok: boolean; error?: string; detail?: Record<string, unknown> }> {
+  return post(`/api/services/${kind}/release`, {})
 }
 
 export const listInteractions = (sessionId: string) => get<{requests: import('@/types').InteractionRequest[]}>(`/api/sessions/${sessionId}/interactions`)

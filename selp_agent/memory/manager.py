@@ -18,6 +18,7 @@ from .skill_store import SkillFileStore
 from .store import MemoryStore
 from .tool_names import MEMORY_TOOLS
 
+# 上下文、工具输出和 Skill 都是普通文本，计数/截断时不解释特殊 token 字面量。
 _tiktoken_enc = tiktoken.get_encoding("cl100k_base")
 
 
@@ -405,13 +406,13 @@ class MemoryManager:
                     else:
                         parts.append(part)
                 normalized["content"] = parts
-            total += len(_tiktoken_enc.encode(json.dumps(normalized, ensure_ascii=False)))
+            total += len(_tiktoken_enc.encode_ordinary(json.dumps(normalized, ensure_ascii=False)))
         return total + image_count * IMAGE_TOKEN_ESTIMATE
 
     @staticmethod
     def _truncate_text_tokens(text: str, limit: int) -> str:
         """按 token 截断正文，用于单条超长的用户原话回放。"""
-        tokens = _tiktoken_enc.encode(text)
+        tokens = _tiktoken_enc.encode_ordinary(text)
         if len(tokens) <= limit:
             return text
         return _tiktoken_enc.decode(tokens[:limit]).rstrip() + "……（此条过长已截断，原文用 read_conversation_turns 检索）"
@@ -442,7 +443,7 @@ class MemoryManager:
             if not text and not parts:
                 continue
             text = self._truncate_text_tokens(text, COMPACTED_USER_MESSAGE_MAX_TOKENS)
-            tokens = len(_tiktoken_enc.encode(text))
+            tokens = len(_tiktoken_enc.encode_ordinary(text))
             if used + tokens > COMPACTED_USER_MAX_TOKENS:
                 dropped += 1
                 continue
@@ -489,7 +490,7 @@ class MemoryManager:
 
         skills = self.skill_store.list_enabled()
         skill_text = "\n".join(f"- {s['name']}：{s['description']}" for s in skills)
-        if len(_tiktoken_enc.encode(skill_text)) > SKILL_MAX_TOKENS:
+        if len(_tiktoken_enc.encode_ordinary(skill_text)) > SKILL_MAX_TOKENS:
             skills = [{"name": s["name"], "description": ""} for s in skills]
 
         messages = build_context(
@@ -506,7 +507,7 @@ class MemoryManager:
         )
         total = self._estimate_prompt_tokens(messages)
         if self.tool_registry is not None:
-            total += len(_tiktoken_enc.encode(json.dumps(
+            total += len(_tiktoken_enc.encode_ordinary(json.dumps(
                 self.tool_registry.as_openai_schemas(), ensure_ascii=False,
             )))
         return total
@@ -562,7 +563,7 @@ class MemoryManager:
         # 注入已启用的 Skill，按 token 长度降级
         skills = self.skill_store.list_enabled()
         skill_text = "\n".join(f"- {s['name']}：{s['description']}" for s in skills)
-        estimated_tokens = len(_tiktoken_enc.encode(skill_text))
+        estimated_tokens = len(_tiktoken_enc.encode_ordinary(skill_text))
         if estimated_tokens > SKILL_MAX_TOKENS:
             skills = [{"name": s["name"], "description": ""} for s in skills]
             self.logger.info(
@@ -609,7 +610,7 @@ class MemoryManager:
             content = json.dumps(msg.get("tool_args", {}), ensure_ascii=False)
         else:
             content = msg.get("content", "") or ""
-        return max(1, len(_tiktoken_enc.encode(content)))
+        return max(1, len(_tiktoken_enc.encode_ordinary(content)))
 
     def _clear_old_tool_results(
         self,

@@ -227,6 +227,9 @@ export interface ProjectConfig {
   auxiliary_paths: string[]
   enabled: boolean
   sort_order: number
+  created_at?: number
+  /** 该项目下任意会话最后一条消息的时间；没有聊天时为 null。 */
+  last_active_at?: number | null
 }
 
 // ─── Config ───────────────────────────────────
@@ -346,6 +349,58 @@ export interface RuntimeStatus {
   root: string
   busy: boolean
   components: RuntimeComponentStatus[]
+}
+
+// ─── 外部服务（按能力区分） ─────────────────────
+
+/** 一个固定能力的描述，kind 与前端固定 UI 槽位一一对应（如 asr = 麦克风按钮）。 */
+export interface ServiceCapability {
+  kind: string
+  title: string
+  hint: string
+  /** 能力契约：服务必须实现哪些接口，供模型/技能自行安装服务时参考 */
+  contract: string
+  config_fields: string[]
+}
+
+export interface ServiceConfig {
+  base_url: string
+  token: string
+  /** 健康检查路径；留空则不探测，能连上即视为可用 */
+  health_path: string
+  /** 可选：POST 到这里表示「可以干活了」（如加载模型），留空则不预热 */
+  warmup_path: string
+  /** 可选：POST 到这里表示「可以释放资源了」，留空则不主动释放 */
+  release_path: string
+  /** 可选：填了才能在这里启动，线上 API 留空 */
+  start_command: string
+  /** 可选：服务自带的停止脚本，与 start_command 成对；没填就不提供停止 */
+  stop_command: string
+  timeout: number
+}
+
+export interface ServiceStatus extends ServiceCapability {
+  /** 地址能连上（任何 HTTP 响应都算） */
+  reachable: boolean
+  /** 没有因令牌被拒 */
+  authorized: boolean
+  /** health_path 返回 2xx；未配置 health_path 时等同 reachable */
+  healthy: boolean
+  /** 原始响应，由各能力自行解释 */
+  detail: Record<string, unknown>
+  error: string
+  base_url: string
+  health_path: string
+  warmup_path: string
+  release_path: string
+  start_command: string
+  stop_command: string
+  /** 配了启动命令 */
+  can_start: boolean
+  /** 配了停止命令；否则界面上不给停止按钮 */
+  can_stop: boolean
+  process_alive: boolean
+  log_file: string
 }
 
 // ─── Status ───────────────────────────────────

@@ -1,5 +1,5 @@
 import { useRef, useCallback, useEffect, useState } from 'react'
-import { FileText, FolderOpen, Image as ImageIcon, MessageSquarePlus, Plus, X } from 'lucide-react'
+import { FileText, FolderOpen, Image as ImageIcon, LoaderCircle, MessageSquarePlus, Mic, Plus, X } from 'lucide-react'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useAppStore } from '@/stores/appStore'
@@ -18,10 +18,37 @@ import ImagePreview from './ImagePreview'
 import ProjectSelector from './ProjectSelector'
 import ReasoningControl from './ReasoningControl'
 import ComposerStats from './ComposerStats'
+import { startRecording, transcribeAudio, type Recorder } from '@/services/recorder'
+import { getServiceConfig, getServiceStatus, releaseService, startService, warmupService } from '@/services/api'
+import type { ServiceConfig } from '@/types'
 
 /** 截图或图片文件能直接读预览的扩展名。 */
 const PASTED_IMAGE_EXTENSION = /\.(png|jpe?g|webp|gif)$/i
 const PASTED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+/** 离开应用多久后释放语音模型；避开切窗口、弹文件框这类短暂失焦。 */
+const BACKGROUND_RELEASE_DELAY = 60_000
+/**
+ * 预热重试：服务刚拉起来时接口可能还没监听，前几次失败要重试而不是放弃。
+ * 服务可达已由 start 确认，这里只覆盖极短的监听延迟（2 秒窗口足够）。
+ * 重试到底还失败就把真实原因抛出去：用户需要知道是令牌不对还是服务没响应，
+ * 而不是先转圈 6 秒、再换一句“服务未启动”。
+ */
+async function warmupWithRetry(): Promise<void> {
+  let lastError = ''
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    try {
+      const result = await warmupService('asr')
+      if (result.ok) return
+      // 服务没实现预热接口：不是故障，不需要重试也不影响转写
+      if (result.error?.includes('未提供该接口')) return
+      lastError = result.error || ''
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : ''
+    }
+    await new Promise((resolve) => { setTimeout(resolve, 250) })
+  }
+  if (lastError) throw new Error(lastError)
+}
 
 export default function InputBar() {
   const { loading, statusText, contextTokens, contextLimit, contextEstimated, cacheHitRate, turnSummaries, messageSessionId, editingMessage, sendMessage, sendSupplement, withdrawSupplement, pauseSupplements, resumeSupplements, stopMessage, rewindMessage, cancelEditing, pendingSupplements, rejectedSupplement, consumeRejectedSupplement } = useChatStore()
@@ -44,6 +71,15 @@ export default function InputBar() {
   const [reasoningOpen, setReasoningOpen] = useState(false)
   const [pendingAttachments, setPendingAttachments] = useState(0)
   const [hasText, setHasText] = useState(false)
+  // 语音输入：按住麦克风录音，松开后转写成文字填进输入框。
+  const [recording, setRecording] = useState(false)
+  const [transcribing, setTranscribing] = useState(false)
+  const recorderRef = useRef<Recorder | null>(null)
+  const speechConfigRef = useRef<ServiceConfig | null>(null)
+  // 本窗口用过语音服务（成功就绪过）才在切后台时发释放请求
+  const speechUsedRef = useRef(false)
+  // 按下麦克风时发起的预热请求；松手后要等它落地再转写，避免请求阻塞在模型加载上
+  const warmupRef = useRef<Promise<void> | null>(null)
   // 任务运行中不直接用主输入框发消息：点「补充」才展开补充输入区。
   const [supplementOpen, setSupplementOpen] = useState(false)
   // textarea 重挂或需要重新回填草稿时自增，触发下面的回填 effect。
@@ -405,6 +441,150 @@ export default function InputBar() {
     if (currentSessionId) stopMessage(currentSessionId)
   }
 
+  // ─── 语音输入 ───────────────────────────
+  const appendTranscribedText = useCallback((text: string) => {
+    const el = textareaRef.current
+    if (!el) return
+    const current = el.value
+    const start = el.selectionStart ?? current.length
+    const end = el.selectionEnd ?? start
+    // 光标前后直接拼接，中文不额外加空格
+    const next = current.slice(0, start) + text + current.slice(end)
+    el.value = next
+    const caret = start + text.length
+    el.setSelectionRange(caret, caret)
+    setHasText(Boolean(next.trim()))
+    useComposerDraftStore.getState().save(composerKey, { text: next, attachments })
+    autoResize()
+    el.focus()
+  }, [attachments, autoResize, composerKey])
+
+  const finishRecording = useCallback(async (cancelled: boolean) => {
+    const recorder = recorderRef.current
+    const pendingReady = warmupRef.current
+    if (!recorder) return
+    recorderRef.current = null
+    warmupRef.current = null
+    setRecording(false)
+    if (cancelled) { recorder.cancel(); return }
+    // 录音已结束但服务/模型可能还没就绪：等这条链落地再转写，
+    // 否则请求会阻塞在加载上（界面反而看不到进度）；链上失败说明服务起不来，别再发转写。
+    let blob: Blob | null = null
+    try {
+      blob = await recorder.stop()
+    } catch {
+      showNotice('录音失败，请重试', 'error')
+      return
+    }
+    if (!blob) { showNotice('录音太短，请按住说话', 'info'); return }
+    setTranscribing(true)
+    try {
+      // 服务/模型可能还在准备：等这条链落地。链上失败（服务起不来、端口没人监听）
+      // 说明确实没法转写，直接报真实原因，不要再发一条注定失败的请求。
+      if (pendingReady) await pendingReady
+      const config = speechConfigRef.current
+      if (!config) throw new Error('语音服务未配置')
+      const text = await transcribeAudio(blob, {
+        baseUrl: config.base_url, token: config.token, timeout: config.timeout,
+      })
+      if (text) appendTranscribedText(text)
+      else showNotice('没有识别到内容', 'info')
+    } catch (error) {
+      showNotice((error as Error)?.message || '转写失败', 'error')
+    } finally {
+      setTranscribing(false)
+    }
+  }, [appendTranscribedText, showNotice])
+
+  /**
+   * 语音服务就绪链：确认服务在跑 + 拿最新连接配置。
+   *
+   * 每次按麦克风都走一遍，不信任前端缓存的状态：设置里刚点过「停止」时，
+   * 端口已经没人监听，缓存里的「可用」只会换来一轮注定失败的预热。
+   * start 本身是幂等的，服务已在运行时后端直接回「服务已在运行」。
+   */
+  const ensureSpeechReady = useCallback(async () => {
+    try {
+      await startService('asr')
+    } catch (error) {
+      // 线上 API 没有本机启动命令：地址可用就继续，不因为没有启停脚本而报错
+      const status = await getServiceStatus('asr').catch(() => null)
+      if (!status?.healthy) throw error
+    }
+    const config = await getServiceConfig('asr')
+    speechConfigRef.current = config
+    speechUsedRef.current = true
+    return config
+  }, [])
+
+  const handleSpeechStart = useCallback(async () => {
+    if (recording || transcribing) return
+    // 录音期间不切换模型选择器，避免松手事件被遮挡
+    closeModelSelector(); setReasoningOpen(false); setAttachmentMenuOpen(false)
+
+    // 先把服务就绪链踢出去：启动、加载模型都能与“开麦 + 说话”重叠。
+    // 不依赖前端缓存的可用状态，设置里刚点过「停止」也能在这里自愈。
+    const ready = (async () => {
+      await ensureSpeechReady()
+      await warmupWithRetry()
+    })()
+    // 用户取消或开麦失败时没人 await 它，先兜住，免得留下未处理的拒绝
+    ready.catch(() => undefined)
+    warmupRef.current = ready
+
+    // 再开录：录音本身零等待
+    let recorder: Recorder
+    try {
+      recorder = await startRecording({ minSeconds: 0.3 })
+    } catch (error) {
+      warmupRef.current = null
+      showNotice((error as Error)?.message || '无法开始录音', 'error')
+      return
+    }
+    recorderRef.current = recorder
+    setRecording(true)
+  }, [recording, transcribing, ensureSpeechReady, closeModelSelector, showNotice])
+  // 松手、移出按钮、Esc 都要能停止录音
+  useEffect(() => {
+    if (!recording) return
+    const stop = () => void finishRecording(false)
+    const cancel = (event: KeyboardEvent) => { if (event.key === 'Escape') void finishRecording(true) }
+    document.addEventListener('mouseup', stop)
+    document.addEventListener('keydown', cancel)
+    return () => {
+      document.removeEventListener('mouseup', stop)
+      document.removeEventListener('keydown', cancel)
+    }
+  }, [recording, finishRecording])
+
+  // 离开应用一段时间就释放语音模型（1.1GB → 87MB）；回到应用时按麦克风会重新加载。
+  // 不做“说完就卸”，因为短句往往盖不住 3 秒的加载；这里用一段宽限避开切窗口、
+  // 弹文件选择框这类短暂失焦。
+  useEffect(() => {
+    let timer: number | null = null
+    const release = () => {
+      if (recorderRef.current || !speechUsedRef.current) return
+      void releaseService('asr').catch(() => undefined)
+    }
+    const schedule = () => {
+      if (timer !== null) return
+      timer = window.setTimeout(() => { timer = null; release() }, BACKGROUND_RELEASE_DELAY)
+    }
+    const cancel = () => {
+      if (timer !== null) { window.clearTimeout(timer); timer = null }
+    }
+    const onVisibility = () => { if (document.hidden) schedule(); else cancel() }
+    window.addEventListener('blur', schedule)
+    window.addEventListener('focus', cancel)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      cancel()
+      window.removeEventListener('blur', schedule)
+      window.removeEventListener('focus', cancel)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [])
+
   const handleCancelEditing = () => {
     cancelEditing()
     const saved = useComposerDraftStore.getState().drafts[composerKey]
@@ -616,6 +796,21 @@ export default function InputBar() {
                 </button>
               </div>
             )}
+            <button
+              type="button"
+              className={`input-bar__speech-btn${recording ? ' is-recording' : ''}`}
+              onMouseDown={(event) => { event.preventDefault(); void handleSpeechStart() }}
+              onMouseLeave={() => { if (recording) void finishRecording(false) }}
+              disabled={disabled || transcribing}
+              title={transcribing ? '正在识别' : recording ? '松开结束' : '按住说话'}
+              aria-label={recording ? '松开结束' : '按住说话'}
+            >
+              {transcribing ? (
+                <LoaderCircle size={17} className="input-bar__speech-spin" />
+              ) : (
+                <Mic size={17} />
+              )}
+            </button>
           </div>
 
           <div className="input-bar__actions">

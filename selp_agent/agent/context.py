@@ -140,7 +140,7 @@ def build_system_prompt(
             workspace += "- 当前项目辅助目录：\n" + "\n".join(f"  - {path}" for path in auxiliary_dirs) + "\n"
         workspace += "- 相对路径以当前项目主目录为基准；用户明确提供的绝对路径可以直接访问"
     else:
-        workspace = "- 当前无固定项目目录，仅在用户需要的时候才访问文件系统（绝对禁止访问 selp-agent 目录）"
+        workspace = "- 当前无固定项目目录，仅在用户需要的时候才访问文件系统"
 
     return SYSTEM_PROMPT_TEMPLATE.format(
         memory_policy=memory_policy.strip(), memory_files=memory_files, workspace=workspace,

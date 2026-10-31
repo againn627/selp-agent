@@ -38,6 +38,8 @@ from .extensions import ExtensionRegistry
 from .browser_bridge import BrowserBridge
 from .interactions import InteractionService
 from .credentials import CredentialStore
+from .module_config import ModuleConfigStore
+from .services import ServiceRegistry
 
 
 class BackendApp:
@@ -69,6 +71,8 @@ class BackendApp:
         self.credentials = CredentialStore(self.store)
         self.extensions = ExtensionRegistry()
         self.extensions.register("browser", "内置浏览器：网页阅读、截图、点击、输入和登录", self.browser.tools(), lambda: self.browser.available)
+        self.module_config = ModuleConfigStore(self.store)
+        self.services = ServiceRegistry(self.module_config)
         self._init_llm()
 
     def _init_llm(self) -> None:
@@ -201,6 +205,7 @@ async def lifespan(app: FastAPI):
     shared_runtime.start_background_install()
     get_logger("selp_agent.server").info("后端服务启动完成")
     yield
+    backend.services.shutdown()
     backend.run_manager.cancel_all()
     shared_background_processes.stop_all()
     memory_jobs_stopped = backend.memory_jobs.stop()
@@ -215,7 +220,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="selp-agent", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5174", "http://127.0.0.1:5174"],
+    allow_origins=["http://localhost:5174", "http://127.0.0.1:5174", "http://localhost:5176", "http://127.0.0.1:5176"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -252,6 +257,7 @@ def status() -> dict[str, Any]:
 
 
 from .api import interaction, chat, codebuddy, memories, messages, providers, projects, runtime, sessions, settings, skills  # noqa: E402
+from .api import services as services_api  # noqa: E402
 
 app.include_router(interaction.router)
 app.include_router(sessions.router)
@@ -264,6 +270,7 @@ app.include_router(projects.router)
 app.include_router(runtime.router)
 app.include_router(settings.router)
 app.include_router(skills.router)
+app.include_router(services_api.router)
 
 
 def main() -> None:

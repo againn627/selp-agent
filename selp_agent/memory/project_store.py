@@ -7,6 +7,15 @@ import time
 from typing import Any
 
 
+# 项目最近活跃时间：该项目下任意会话的最后一条消息时间；没有消息则为 NULL。
+# 设置页按活跃倒序排列使用，不改 list_all 本身的顺序（侧栏仍按 sort_order）。
+_LAST_ACTIVE_SQL = """(
+    SELECT MAX(m.created_at) FROM messages m
+    JOIN sessions s ON s.id = m.session_id
+    WHERE s.project_id = projects.id
+) AS last_active_at"""
+
+
 class ProjectStore:
     def __init__(self, db) -> None:
         self.db = db
@@ -51,8 +60,9 @@ class ProjectStore:
 
     def get(self, project_id: str) -> dict[str, Any] | None:
         row = self.db.fetchone(
-            """
-            SELECT id, name, root_path, auxiliary_paths_json, enabled, sort_order, created_at, updated_at
+            f"""
+            SELECT id, name, root_path, auxiliary_paths_json, enabled, sort_order, created_at, updated_at,
+                   {_LAST_ACTIVE_SQL}
             FROM projects WHERE id = ?
             """,
             (project_id,),
@@ -61,8 +71,9 @@ class ProjectStore:
 
     def list_all(self) -> list[dict[str, Any]]:
         rows = self.db.fetchall(
-            """
-            SELECT id, name, root_path, auxiliary_paths_json, enabled, sort_order, created_at, updated_at
+            f"""
+            SELECT id, name, root_path, auxiliary_paths_json, enabled, sort_order, created_at, updated_at,
+                   {_LAST_ACTIVE_SQL}
             FROM projects ORDER BY sort_order ASC, created_at ASC, id ASC
             """
         )
@@ -105,4 +116,5 @@ class ProjectStore:
             "sort_order": row["sort_order"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
+            "last_active_at": row["last_active_at"],
         }

@@ -7,7 +7,7 @@
 .memory-activity__list { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; padding-right: 3px; }
 .memory-activity__job { display: flex; flex: none; flex-direction: column; gap: 6px; width: 100%; min-width: 0; max-width: 100%; overflow: hidden; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-base); text-align: left; }
 .memory-activity__job:hover { border-color: var(--border-light); background: var(--bg-surface1); }
-.memory-activity__job--selected, .memory-activity__job--selected:hover { border-color: var(--blue); background: rgba(75, 117, 216, 0.06); }
+.memory-activity__job--selected, .memory-activity__job--selected:hover { border-color: var(--blue); background: linear-gradient(rgb(75 117 216 / 0.06), rgb(75 117 216 / 0.06)), var(--bg-base); }
 .memory-activity__job-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-width: 0; }
 .memory-activity__job-top strong { flex: 1; min-width: 0; overflow: hidden; color: var(--text); font-size: var(--font-sm); text-overflow: ellipsis; white-space: nowrap; }
 .memory-activity__job-task { display: block; width: 100%; min-width: 0; overflow: hidden; color: var(--text-sub); font-size: var(--font-xs); text-overflow: ellipsis; white-space: nowrap; }

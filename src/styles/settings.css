@@ -12,6 +12,7 @@
   top: 50%; left: 50%;
   width: min(1100px, calc(100vw - 32px));
   height: min(760px, calc(100vh - 32px));
+  /* 没图时就是原来的纯白，和变量--bg-float 一致；开背景图后变透（见下方）。 */
   background: var(--bg-float);
   border: 1px solid var(--border-light);
   border-radius: 20px;
@@ -21,6 +22,61 @@
   flex-direction: column;
   overflow: hidden;
   transform: translate(-50%, -50%);
+}
+
+/* 背景图：面板自己铺一层，不用透明。
+
+   面板和 body::before 之间隔着 .settings-overlay 那层深色幕布，面板要是半透明，
+   透过来的是「壁纸 × 幕布 × 下层正文」，只会发灰叠字。所以面板内部自铺同图、
+   同浓度、同虚化的图 —— 和主界面是同一个调子，但两边各自裁切，不要求接缝连续。
+
+   三层，从下到上：图 → 遮罩（跟设置里那个旋钮联动）→ 面板骨架白。
+   骨架白必须写在这一层的背景图里，不能写在 .settings-panel 的 background 上：
+   负 z-index 的伪元素会画在父元素背景之上，写在背景上等于白写。
+
+   用 z-index: -1 压到内容下面：面板自己开了堆叠上下文，负值不会落到外面去。 */
+.settings-panel::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background-image:
+    /* 骨架白：让 header、左侧分类栏、内容区留白也有底色。主界面每一块都有
+       自己的白底，面板若全透，这几块就是原图直接露，比侧栏（0.44 白）
+       透一倍，两页放一起明显不是一个调子。 */
+    linear-gradient(rgb(255 255 255 / 0.32), rgb(255 255 255 / 0.32)),
+    linear-gradient(
+      rgb(255 255 255 / calc(var(--bg-scrim) - 0.1)),
+      rgb(255 255 255 / calc(var(--bg-scrim) + 0.1))
+    ),
+    var(--bg-image);
+  background-position: center;
+  background-size: cover;
+  /* 和主界面一样直接虚化图，不用 backdrop-filter。 */
+  filter: blur(var(--bg-blur));
+  /* 放大一点，避免虚化后四周露边。 */
+  transform: scale(1.06);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s ease;
+}
+
+html[data-background='on'] .settings-panel::before { opacity: 1; }
+
+/* 卡片这一层：在骨架白之上再压一档，卡片和留白拉开层次。
+   容器（详情池、凹槽、分段控件）0.32：里面还要再套一层卡片，
+   两层叠到 0.59，层级看得出来，不会因为嵌套变成实心白。 */
+html[data-background='on'] .settings-panel {
+  background: transparent;
+  --bg-base: rgb(255 255 255 / 0.4);
+  --bg-surface0: rgb(255 255 255 / 0.4);
+  --bg-mantle: rgb(247 248 250 / 0.32);
+  --bg-crust: rgb(242 244 247 / 0.32);
+  --bg-surface1: rgb(244 246 249 / 0.32);
+  /* 计数徽章、标签这类小面积色块要实一点。 */
+  --bg-surface2: rgb(233 237 243 / 0.38);
+  --bg-hover: rgb(238 242 247 / 0.44);
+  --bg-active: rgb(233 238 247 / 0.5);
 }
 
 .settings-panel__header {
@@ -406,7 +462,9 @@
 .preset-card--active,
 .preset-card--active:hover {
   border-color: var(--blue);
-  background: rgb(75 117 216 / 0.06);
+  /* 蓝色选中色叠在卡片底色上，而不是替掉底色：
+     直接写成纯蓝色 rgba 的话，开背景图后面板是透的，选中的卡会比周围卡透得多。 */
+  background: linear-gradient(rgb(75 117 216 / 0.06), rgb(75 117 216 / 0.06)), var(--bg-base);
 }
 
 .preset-card:disabled { opacity: 0.6; cursor: not-allowed; }
@@ -685,7 +743,7 @@
 }
 .event-memory__item:hover { border-color: var(--border-light); background: var(--bg-surface1); }
 .event-memory__item--selected,
-.event-memory__item--selected:hover { border-color: var(--blue); background: rgba(75, 117, 216, 0.06); }
+.event-memory__item--selected:hover { border-color: var(--blue); background: linear-gradient(rgb(75 117 216 / 0.06), rgb(75 117 216 / 0.06)), var(--bg-base); }
 .event-memory__item strong { overflow: hidden; color: var(--text); font-size: var(--font-sm); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .event-memory__item > span { display: -webkit-box; overflow: hidden; color: var(--text-sub); font-size: var(--font-xs); line-height: 1.45; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .event-memory__item small { color: var(--text-dim); font-size: var(--font-xs); }
@@ -717,7 +775,7 @@
 .event-memory__detail textarea { min-height: 58px; padding: 8px 9px; line-height: 1.5; resize: vertical; }
 .event-memory__sources { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--text-dim); font-size: var(--font-xs); }
 .event-memory__sources button { padding: 4px 6px; border-radius: 4px; background: var(--bg-base); color: var(--blue); font-size: var(--font-xs); }
-.event-memory__sources button:hover { background: rgba(75, 117, 216, 0.08); }
+.event-memory__sources button:hover { background: linear-gradient(rgb(75 117 216 / 0.08), rgb(75 117 216 / 0.08)), var(--bg-base); }
 .event-memory__source-note { padding: 4px 6px; border-radius: 4px; background: var(--bg-base); color: var(--text-dim); font-size: var(--font-xs); }
 .event-memory__actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 11px; border-top: 1px solid var(--border); }
 
@@ -1100,6 +1158,96 @@
 }
 
 .project-dialog__add:hover { border-color: var(--blue); color: var(--blue); background: rgba(75, 117, 216, 0.05); }
+
+/* ─── 外部服务配置 ─── */
+.service-item {
+  min-height: 64px;
+}
+
+/* 列表项操作按钮默认半透明，服务只这一个按钮，得常显 */
+.service-item .service-item__actions {
+  opacity: 1;
+}
+
+.service-item__button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 14px;
+  font-size: var(--font-xs);
+  white-space: nowrap;
+}
+
+.service-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border-light);
+  border-radius: 8px;
+  background: var(--bg-surface1);
+}
+
+.service-form__row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.service-form__row > span {
+  width: 68px;
+  flex-shrink: 0;
+  color: var(--text-sub);
+  font-size: var(--font-sm);
+}
+
+.service-form__row > input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-base);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--font-xs);
+}
+
+.service-form__row > input:focus { outline: none; border-color: var(--blue); }
+.service-form__row > input::placeholder { color: var(--text-placeholder); }
+
+.service-form__toggle {
+  display: flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 4px;
+  color: var(--text-dim);
+  font-size: var(--font-xs);
+}
+
+.service-form__toggle:hover { color: var(--text); }
+.service-form__toggle svg { transition: transform var(--transition); }
+.service-form__toggle svg.is-open { transform: rotate(180deg); }
+
+.service-form__footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.service-form__feedback {
+  margin-right: auto;
+  font-size: var(--font-xs);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.service-form__feedback--ok { color: var(--green); }
+.service-form__feedback--error { color: var(--red); }
 
 @media (max-width: 760px) {
   .settings-panel { width: calc(100vw - 24px); height: calc(100vh - 24px); border-radius: 14px; }

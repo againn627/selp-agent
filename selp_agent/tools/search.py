@@ -9,7 +9,6 @@ from pathlib import Path
 
 from .base import ToolDef, ToolRegistry, ToolResult
 from ..config import resolve_project_path
-from ..path_guard import is_restricted_path
 
 # ripgrep 二进制路径（项目自带，无需用户安装）
 _VENDOR_DIR = Path(__file__).parent.parent / "vendor"
@@ -155,8 +154,6 @@ def _glob_files(pattern: str, path: str = ".", offset: int = 0, head_limit: int 
         p = resolve_project_path(path, (context or {}).get("project"))
     except ValueError as exc:
         return ToolResult.error(str(exc))
-    if is_restricted_path(p):
-        return ToolResult.error(f"不允许搜索 selp-agent 项目目录: {p}")
     if not p.is_dir():
         return ToolResult.error(f"不是目录: {p}")
 
@@ -186,8 +183,6 @@ def _grep_files(
         p = resolve_project_path(path, (context or {}).get("project"))
     except ValueError as exc:
         return ToolResult.error(str(exc))
-    if is_restricted_path(p):
-        return ToolResult.error(f"不允许搜索 selp-agent 项目目录: {p}")
     if not p.exists():
         return ToolResult.error(f"路径不存在: {p}")
 
