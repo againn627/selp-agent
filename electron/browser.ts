@@ -147,7 +147,17 @@ export class BrowserService {
   }
 
   private evaluate(tab: Tab, code: string): Promise<any> {
-    return tab.view.webContents.executeJavaScriptInIsolatedWorld(WORLD, [{ code }], true)
+    // executeJavaScriptInIsolatedWorld 会把页面内抛的错统一压成
+    // “Script failed to execute...”，真实原因（元素已失效/不可见）全丢。
+    // 包一层把异常转成可读文本，调用方就能看到到底为什么失败。
+    const wrapped = `(() => { try { return {v: (${code})} } catch (err) {
+      return {e: (err && err.message) ? String(err.message) : String(err)}
+    } })()`
+    return tab.view.webContents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: wrapped }], true)
+      .then((result: any) => {
+        if (result && typeof result === 'object' && 'e' in result) throw new Error(result.e)
+        return result ? result.v : undefined
+      })
   }
 
   private async cdp(tab: Tab, method: string, params: Record<string, unknown>) {
@@ -382,16 +392,25 @@ export class BrowserService {
             }
             args.snapshot_id = tab.snapshotId
           }
-          point = await this.evaluate(tab, `(() => {
-            const s=window.__selp; if(!s || s.revision) throw Error('页面已变化，请重新读取');
-            const e=s.elements[Number(${JSON.stringify(args.element_id)}.slice(1))];
-            if(!e?.isConnected) throw Error('元素已失效');
-            e.scrollIntoView({block:'center',inline:'center'});
-            const r=e.getBoundingClientRect(); if(!r.width||!r.height) throw Error('元素不可见');
-            if(${JSON.stringify(tool)}==='input') e.focus();
-            if(${JSON.stringify(tool)}==='scroll') e.scrollBy(${Number(args.x || 0)},${Number(args.y || 0)});
-            return {x:r.x+r.width/2,y:r.y+r.height/2};
+          const located = await this.evaluate(tab, `(() => {
+            try {
+              const s=window.__selp;
+              if(!s) return {ok:false, error:'页面快照已失效，请重新 read 后再操作'};
+              const e=s.elements[Number(${JSON.stringify(args.element_id)}.slice(1))];
+              if(!e?.isConnected) return {ok:false, error:'元素已从页面移除，请重新 read 后再操作'};
+              e.scrollIntoView({block:'center',inline:'center'});
+              const r=e.getBoundingClientRect();
+              if(!r.width||!r.height) return {ok:false, error:'元素当前不可见（可能被折叠或隐藏）'};
+              if(${JSON.stringify(tool)}==='input') e.focus();
+              if(${JSON.stringify(tool)}==='scroll') e.scrollBy(${Number(args.x || 0)},${Number(args.y || 0)});
+              return {ok:true, point:{x:r.x+r.width/2,y:r.y+r.height/2}};
+            } catch (err) { return {ok:false, error:'定位元素失败：'+((err && err.message) || err)} }
           })()`)
+          // 这里不再对比页面版本 revision：页面任何 DOM 变动（计时器、聚焦提示、广告轮播）
+          // 都会让它加一，之前拿它做拦截时，Bing、维基这类页面 read 完再操作就全部报错。
+          // 元素是否还能用看 isConnected，能不能点看尺寸，快照过期由外层的 snapshot_id 校验。
+          if (!located?.ok) throw new Error(located?.error || '定位元素失败')
+          point = located.point
         } else {
           if (!args.screenshot_id || args.screenshot_id !== tab.screenshotId || tab.screenshotState !== await this.pageState(tab)) throw new Error('坐标需要当前截图，请重新截图')
           const bounds = this.viewportSize(tab)
@@ -422,15 +441,24 @@ export class BrowserService {
     }
     if (tool === 'key') {
       wc.focus()
-      const keys: Record<string, [string, number]> = { Enter: ['Enter',13], Tab: ['Tab',9], Escape: ['Escape',27], ArrowDown: ['ArrowDown',40], ArrowUp: ['ArrowUp',38], ArrowLeft: ['ArrowLeft',37], ArrowRight: ['ArrowRight',39], Backspace: ['Backspace',8], Delete: ['Delete',46], Space: [' ',32] }
-      const [key, code] = keys[args.key] || [args.key, args.key.toUpperCase().charCodeAt(0)]
+      const raw = String(args.key || '')
       const masks: Record<string,number> = { alt: 1, control: 2, meta: 4, shift: 8 }
       const modifiers = (args.modifiers || []).reduce((mask: number, name: string) => mask | masks[name], 0)
+      // 传进来一串字符（比如 "bc"、中文）时按逐字符输入。
+      // 之前只当单个键处理，charCodeAt 取首字符且不带 text，多字符整串被丢弃，一个字符都进不去。
+      const literal = modifiers === 0 && [...raw].length > 1
+      if (literal) {
+        this.check(generation, manual, sessionId)
+        await this.withFocus(tab, 'Input.insertText', { text: raw })
+        return { tab_id: tab.id, key: raw }
+      }
+      const keys: Record<string, [string, number]> = { Enter: ['Enter',13], Tab: ['Tab',9], Escape: ['Escape',27], ArrowDown: ['ArrowDown',40], ArrowUp: ['ArrowUp',38], ArrowLeft: ['ArrowLeft',37], ArrowRight: ['ArrowRight',39], Backspace: ['Backspace',8], Delete: ['Delete',46], Space: [' ',32] }
+      const [key, code] = keys[raw] || [raw, raw.toUpperCase().charCodeAt(0)]
       await this.withFocus(tab, 'Input.dispatchKeyEvent', { type: 'keyDown', key, windowsVirtualKeyCode: code, modifiers,
         ...(key === 'Enter' ? { text: '\r' } : key.length === 1 && !modifiers ? { text: key } : {}) })
       this.check(generation, manual, sessionId)
       await this.cdp(tab, 'Input.dispatchKeyEvent', { type: 'keyUp', key, windowsVirtualKeyCode: code, modifiers })
-      return { tab_id: tab.id, key: args.key }
+      return { tab_id: tab.id, key: raw }
     }
     if (tool === 'scroll') { await this.evaluate(tab, `window.scrollBy(${Number(args.x || 0)},${Number(args.y || 0)})`); return { tab_id: tab.id } }
     if (tool === 'wait') {
