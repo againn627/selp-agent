@@ -100,6 +100,8 @@ class MemoryStore:
                     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
                 );
                 CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id);
+                /* 全局搜索按 kind 过滤：工具结果占字符量 94%，“只搜人话”靠它避开全表。 */
+                CREATE INDEX IF NOT EXISTS idx_messages_kind ON messages(kind);
 
                 CREATE TABLE IF NOT EXISTS sub_sessions (
                     id TEXT PRIMARY KEY,

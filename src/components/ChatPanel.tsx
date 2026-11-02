@@ -370,6 +370,8 @@ export default function ChatPanel() {
   const openMemoryActivity = useUIStore((state) => state.openMemoryActivity)
   const memorySourceTarget = useSessionStore((state) => state.memorySourceTarget)
   const clearMemorySourceTarget = useSessionStore((state) => state.clearMemorySourceTarget)
+  const searchTarget = useUIStore((state) => state.searchTarget)
+  const clearSearchTarget = useUIStore((state) => state.clearSearchTarget)
   const sessions = useSessionStore((state) => state.sessions)
   const switchSession = useSessionStore((state) => state.switchSession)
   const fetchSessions = useSessionStore((state) => state.fetchSessions)
@@ -381,6 +383,9 @@ export default function ChatPanel() {
   const turnRefs = useRef(new Map<number, HTMLElement>())
   const [showScrollToBottom, setShowScrollToBottom] = useState(false)
   const [activeTurnId, setActiveTurnId] = useState<number | null>(null)
+  // 跳转后闪一下目标轮次，否则列表很长时光靠滚到位看不出落在哪。
+  const [flashTurnId, setFlashTurnId] = useState<number | null>(null)
+  const flashTimer = useRef(0)
   const [changes, setChanges] = useState<Record<number, api.ChangeSummary>>({})
   const [hoveredTurn, setHoveredTurn] = useState<{ text: string; top: number; left: number } | null>(null)
   const [memoryNotice, setMemoryNotice] = useState<{ text: string; jobId: string } | null>(null)
@@ -441,16 +446,23 @@ export default function ChatPanel() {
     element.scrollTo({ top: element.scrollHeight, behavior })
   }
 
+  // 切会话/跳转后高亮目标轮次几秒：滚动到位以后靠这个确认落在哪一轮。
+  const flashTurn = (id: number) => {
+    window.clearTimeout(flashTimer.current)
+    setFlashTurnId(id)
+    flashTimer.current = window.setTimeout(() => setFlashTurnId(null), 1600)
+  }
+
   const updateActiveTurn = () => {
     const element = scrollRef.current
     if (!element || turns.length === 0) return
     const top = element.getBoundingClientRect().top + 120
-    let visibleId = turns[0].id
+    let visible = turns[0].user?.message_id ?? null
     for (const turn of turns) {
       const node = turnRefs.current.get(turn.id)
-      if (node && node.getBoundingClientRect().top <= top) visibleId = turn.id
+      if (node && node.getBoundingClientRect().top <= top) visible = turn.user?.message_id ?? visible
     }
-    setActiveTurnId((current) => current === visibleId ? current : visibleId)
+    setActiveTurnId((current) => current === visible ? current : visible)
   }
 
   useEffect(() => {
@@ -494,6 +506,35 @@ export default function ChatPanel() {
     }).catch(() => clearMemorySourceTarget())
     return () => { disposed = true }
   }, [memorySourceTarget, currentSessionId, messageSessionId, loadUntilMessage, clearMemorySourceTarget])
+
+  // 搜索跳转：会话已由激活入口载入，这里只需翻到目标轮次并定位。
+  useEffect(() => {
+    if (!searchTarget || searchTarget.sessionId !== currentSessionId || messageSessionId !== currentSessionId) return
+    let disposed = false
+    const loadedTurns = () => groupIntoTurns(useChatStore.getState().bubbles)
+    // 后端给的是命中消息所属轮次的用户消息 id，与 turnSummaries 同口径，能直接对上轮次。
+    const targetId = searchTarget.messageId
+    const run = async () => {
+      let turn = loadedTurns().find((item) => item.user?.message_id === targetId)
+      if (!turn) {
+        await loadUntilMessage(currentSessionId, targetId)
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+        if (disposed) return
+        turn = loadedTurns().find((item) => item.user?.message_id === targetId)
+      }
+      const node = turn ? turnRefs.current.get(turn.id) : undefined
+      if (turn && node) {
+        atBottomRef.current = false
+        // 命中那条消息可能在轮次中间，居中显示比贴顶更容易看到。
+        node.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        setActiveTurnId(targetId)
+        flashTurn(turn.id)
+      }
+      clearSearchTarget()
+    }
+    void run()
+    return () => { disposed = true }
+  }, [searchTarget, currentSessionId, messageSessionId, loadUntilMessage, clearSearchTarget])
 
   const requestOlderMessages = () => {
     if (!currentSessionId) return
@@ -602,15 +643,24 @@ export default function ChatPanel() {
     })
   }
 
-  const jumpToTurn = async (turnId: number) => {
-    if (currentSessionId && !turnRefs.current.has(turnId)) {
-      await loadUntilMessage(currentSessionId, turnId)
+  const jumpToTurn = async (messageId: number) => {
+    if (!currentSessionId) return
+    // 导航条上的 id 是用户消息的 message_id，而 turnRefs 用气泡内部 id 作键，
+    // 必须先按 message_id 找到对应轮次，再用它的内部 id 取节点。
+    const findTurn = () => groupIntoTurns(useChatStore.getState().bubbles)
+      .find((turn) => turn.user?.message_id === messageId)
+    let turn = findTurn()
+    if (!turn) {
+      await loadUntilMessage(currentSessionId, messageId)
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+      turn = findTurn()
     }
-    const node = turnRefs.current.get(turnId)
+    const node = turn ? turnRefs.current.get(turn.id) : undefined
     if (!node) return
+    atBottomRef.current = false
     node.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    setActiveTurnId(turnId)
+    setActiveTurnId(messageId)
+    flashTurn(turn!.id)
   }
 
   return (
@@ -689,7 +739,7 @@ export default function ChatPanel() {
               const failed = !active && !stopped && lastTurn && statusText === '错误'
               return (
                 <section
-                  className="chat-turn"
+                  className={`chat-turn ${flashTurnId === turn.id ? 'chat-turn--flash' : ''}`}
                   key={turn.id}
                   ref={(node) => {
                     if (node) turnRefs.current.set(turn.id, node)

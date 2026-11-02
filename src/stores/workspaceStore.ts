@@ -91,8 +91,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
     const newTab = webTabs.some(tab=>!state.tabs.some(existing=>existing.id===tab.id))
     const sessionTabs = browser.tabs.filter(tab=>tab.sessionId===currentSession)
     const existingActive = files.some(tab=>tab.id===state.activeId) || sessionTabs.some(tab=>tab.id===state.activeId)
-    const activeId = show && (newTab || !!browser.owner && browser.owner === currentSession) ? browser.activeId : existingActive ? state.activeId : sessionTabs[0]?.id || files[0]?.id || null
-    return {tabs:[...files,...webTabs], activeId, visible: state.visible || show && (newTab || !!browser.owner && browser.owner === currentSession)}
+    // 浏览器按会话并行：当前会话在用就展开面板，但不抢已选中的标签。
+    const runningHere = !!currentSession && browser.activeSessions.includes(currentSession)
+    const activeId = show && newTab ? browser.activeId : existingActive ? state.activeId : sessionTabs[0]?.id || files[0]?.id || null
+    return {tabs:[...files,...webTabs], activeId, visible: state.visible || show && (newTab || runningHere)}
   }),
   close: (id) => set((state) => {
     const index = state.tabs.findIndex((tab) => tab.id === id)

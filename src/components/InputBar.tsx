@@ -1,6 +1,6 @@
 import { useRef, useCallback, useEffect, useState } from 'react'
 import { FileText, FolderOpen, Image as ImageIcon, LoaderCircle, MessageSquarePlus, Mic, Plus, X } from 'lucide-react'
-import { useChatStore } from '@/stores/chatStore'
+import { useChatStore, type PendingSupplement } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useAppStore } from '@/stores/appStore'
 import { useUIStore } from '@/stores/uiStore'
@@ -304,6 +304,26 @@ export default function InputBar() {
     autoResize()
   }, [supplementOpen, loading, composerKey, textareaRevision, autoResize])
 
+  // 点已提交的补充：撤回并退回补充框重新填写，不用重新打一遍。
+  const handleEditPendingSupplement = async (item: PendingSupplement) => {
+    if (!currentSessionId || !item.confirmed) return
+    if (!(await withdrawSupplement(currentSessionId, item.id))) {
+      // 已经生效的补充没法再改，聊天流里已有对应气泡。
+      showNotice('这条补充已生效，无法再修改', 'info')
+      return
+    }
+    // 后端返回的是 ContentPart（type 字段），本地附件用 kind，需要转换。
+    const restored = (item.attachments || []).map(({ type, path, name }) => ({ path, name, kind: type }))
+    // 面板里可能已经写了一半：保留原有内容，不覆盖。
+    const existing = (textareaRef.current?.value || useComposerDraftStore.getState().drafts[composerKey]?.text || '').trim()
+    const text = existing && item.text ? `${existing}\n${item.text}` : existing || item.text
+    const known = new Set(attachments.map((entry) => normalizePath(entry.path)))
+    const nextAttachments = [...attachments, ...restored.filter((entry) => !known.has(normalizePath(entry.path)))]
+    useComposerDraftStore.getState().save(composerKey, { text, attachments: nextAttachments })
+    setAttachments(nextAttachments)
+    openSupplement()
+    setTextareaRevision(value => value + 1)
+  }
   // 任务运行中回车发送补充：不新建轮次，只向当前 run 投递约束变更。
   const handleSupplement = async () => {
     const text = textareaRef.current?.value.trim() || ''
@@ -710,10 +730,19 @@ export default function InputBar() {
             {pendingSupplements.map((item) => (
               <span className="input-bar__pending-chip" key={item.id}>
                 <span className="input-bar__pending-dot" aria-hidden="true" />
-                <span className="input-bar__pending-text">{item.text || `附件 ${item.attachments?.length || 0} 个`}</span>
-                <span className="input-bar__pending-hint">{item.confirmed ? '当前步骤结束后生效' : '发送中…'}</span>
                 <button
                   type="button"
+                  className="input-bar__pending-edit"
+                  onClick={() => void handleEditPendingSupplement(item)}
+                  disabled={!item.confirmed}
+                  title="回到补充框重新填写"
+                >
+                  <span className="input-bar__pending-text">{item.text || `附件 ${item.attachments?.length || 0} 个`}</span>
+                  <span className="input-bar__pending-hint">{item.confirmed ? '当前步骤结束后生效' : '发送中…'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="input-bar__pending-withdraw"
                   onClick={() => currentSessionId && void withdrawSupplement(currentSessionId, item.id)}
                   title="撤回补充"
                   aria-label="撤回补充"

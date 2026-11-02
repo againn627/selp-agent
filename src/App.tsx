@@ -14,6 +14,7 @@ import ConfirmDialog from '@/components/ConfirmDialog'
 import Toast from '@/components/Toast'
 import CopyContextMenu from '@/components/CopyContextMenu'
 import SessionSwitcher from '@/components/SessionSwitcher'
+import SearchDialog from '@/components/SearchDialog'
 import { useBrowserStore } from '@/stores/browserStore'
 import WorkspacePanel from '@/components/WorkspacePanel'
 import BackgroundLayer from '@/components/BackgroundLayer'
@@ -117,6 +118,7 @@ export default function App() {
       <Toast />
       <CopyContextMenu />
       <SessionSwitcher />
+      <SearchDialog />
     </div>
   )
 }

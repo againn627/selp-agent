@@ -1,4 +1,4 @@
-import { BrowserWindow, WebContentsView, ipcMain, type Rectangle } from 'electron'
+import { BrowserWindow, WebContentsView, ipcMain, nativeImage, type NativeImage, type Rectangle } from 'electron'
 import WebSocket from 'ws'
 import { randomUUID, createHash } from 'crypto'
 
@@ -10,9 +10,14 @@ interface Tab {
   snapshotId?: string
   screenshotId?: string
   screenshotState?: string
+  // 隐藏标签用 CDP 模拟出来的视口尺寸；可见标签用真实 bounds，不读这个字段。
+  viewport?: { width: number; height: number }
   // 元素编号 -> tag/role/type/label 指纹，用于过期后确认仍是同一个元素
   elements?: Map<string, string>
 }
+
+// 面板没显示、页面还没布局时的默认视口：有尺寸才能取元素坐标和截图。
+const DEFAULT_VIEWPORT: Rectangle = { x: 0, y: 0, width: 1280, height: 800 }
 
 const WORLD = 999
 const observerScript = `(() => {
@@ -39,8 +44,12 @@ export class BrowserService {
   private reconnect?: ReturnType<typeof setTimeout>
   private queue: Promise<unknown> = Promise.resolve()
   private generation = 0
-  private paused = false
-  private owner = ''
+  // 暂停只对发起接管的那个会话生效：* 表示没有归属会话（面板里没有标签时点的接管）。
+  // 之前用全局布尔，一个会话点了停止或接管，别的会话的浏览器工具就再也起不来。
+  private pausedSession = ''
+  // 正在使用浏览器的会话；一个会话一个标签集合，互不影响。
+  private activeSessions = new Set<string>()
+  private lastBounds: Rectangle | null = null
   private disposed = false
   private status = ''
 
@@ -56,7 +65,8 @@ export class BrowserService {
     return { tabs: [...this.tabs.values()].map(t => ({ id: t.id, projectId: t.projectId, sessionId: t.sessionId,
       url: t.view.webContents.getURL(), title: t.view.webContents.getTitle() || '新标签',
       back: t.view.webContents.navigationHistory.canGoBack(), forward: t.view.webContents.navigationHistory.canGoForward() })),
-      activeId: this.activeId, paused: this.paused, owner: this.owner, status: this.status }
+      activeId: this.activeId, paused: !!this.pausedSession, pausedSession: this.pausedSession,
+      activeSessions: [...this.activeSessions], status: this.status }
   }
 
   private publish() {
@@ -64,15 +74,22 @@ export class BrowserService {
   }
 
   layout(bounds: Rectangle | null, tabId?: string) {
-    this.bounds = bounds && bounds.width > 0 && bounds.height > 0 ? {
+    const next = bounds && bounds.width > 0 && bounds.height > 0 ? {
       x: Math.max(0, Math.round(bounds.x)), y: Math.max(0, Math.round(bounds.y)),
       width: Math.max(1, Math.round(bounds.width)), height: Math.max(1, Math.round(bounds.height)),
     } : null
+    this.bounds = next
+    if (next) this.lastBounds = next
     if (tabId && this.tabs.has(tabId)) this.activeId = tabId
+    // 隐藏的标签也要给一个真实视口：否则页面布局宽度是 0，元素坐标全是 0，
+    // capturePage 也会拿不到显示面。后台标签能正常读、点、截图靠的就是这一步。
+    const fallback = this.lastBounds ?? DEFAULT_VIEWPORT
     for (const tab of this.tabs.values()) {
       const visible = !!this.bounds && tab.id === this.activeId
-      if (visible) tab.view.setBounds(this.bounds!)
+      tab.view.setBounds(visible ? this.bounds! : fallback)
       tab.view.setVisible(visible)
+      // 用户在看这个标签时用真实视口，把模拟视口撤掉。
+      if (visible) this.clearViewport(tab)
     }
   }
 
@@ -88,9 +105,13 @@ export class BrowserService {
     const tab: Tab = { id: randomUUID(), projectId, sessionId, view }
     this.tabs.set(tab.id, tab)
     this.window.contentView.addChildView(view)
-    this.activeId = tab.id
+    // 面板没在显示时新标签直接接前台；面板正在看别的标签时不抢，
+    // 否则并行会话会互相把对方挤下去。
+    if (!this.bounds) this.activeId = tab.id
     view.setVisible(false)
     const contents = view.webContents
+    // 后台标签默认被节流到 1/10 速度，倒计时类页面会看起来卡住。
+    contents.setBackgroundThrottling(false)
     contents.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
     contents.session.setPermissionCheckHandler(() => false)
     contents.setWindowOpenHandler(({ url }) => {
@@ -117,6 +138,7 @@ export class BrowserService {
 
   private close(tab: Tab) {
     this.tabs.delete(tab.id)
+    this.tabOwner.delete(tab.id)
     this.window.contentView.removeChildView(tab.view)
     tab.view.webContents.close()
     if (this.activeId === tab.id) this.activeId = [...this.tabs.keys()].pop() || ''
@@ -132,13 +154,153 @@ export class BrowserService {
     const debuggerApi = tab.view.webContents.debugger
     if (!debuggerApi.isAttached()) {
       debuggerApi.attach('1.3')
+      // 页面没在显示时（用户最小化了窗口）也要能出帧，否则截图会拿空图。
+      await debuggerApi.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined)
     }
-    await debuggerApi.sendCommand('Emulation.setFocusEmulationEnabled', {enabled:true})
     return debuggerApi.sendCommand(method, params)
   }
 
-  private check(generation: number, manual: boolean) {
-    if (this.disposed || generation !== this.generation || !manual && this.paused) throw new Error('操作已取消或用户已接管')
+  private async withFocus(tab: Tab, method: string, params: Record<string, unknown>) {
+    await this.cdp(tab, 'Emulation.setFocusEmulationEnabled', { enabled: true })
+    return this.cdp(tab, method, params)
+  }
+
+  /**
+   * 给隐藏标签模拟一个真实视口。
+   * 隐藏的 WebContentsView 视口会变成 0×0，元素坐标全算成 0，也拿不到帧；
+   * 用 CDP 视口模拟就能在不显示标签的前提下把布局和坐标弄对，界面完全不动。
+   */
+  private async applyViewport(tab: Tab, size: { width: number; height: number }) {
+    const width = Math.max(320, Math.round(size.width))
+    const height = Math.max(240, Math.round(size.height))
+    tab.viewport = { width, height }
+    await this.cdp(tab, 'Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }).catch(() => undefined)
+  }
+  private clearViewport(tab: Tab) {
+    if (!tab.viewport) return
+    tab.viewport = undefined
+    void this.cdp(tab, 'Emulation.clearDeviceMetricsOverride', {}).catch(() => undefined)
+  }
+
+  /**
+   * 页面导航后模拟视口会失效，清空再设一次才能恢复；实测这一步不需要把标签显示出来。
+   */
+  private async resetViewport(tab: Tab, size: { width: number; height: number }) {
+    await this.cdp(tab, 'Emulation.clearDeviceMetricsOverride', {}).catch(() => undefined)
+    await new Promise(resolve => setTimeout(resolve, 60))
+    await this.applyViewport(tab, size)
+  }
+
+  /** 当前标签的“虚拟”视口尺寸：隐藏标签是模拟视口，可见标签是真实 bounds。 */
+  private viewportSize(tab: Tab) {
+    if (tab.id === this.activeId && this.bounds) return this.bounds
+    return tab.viewport ?? this.lastBounds ?? DEFAULT_VIEWPORT
+  }
+
+  /**
+   * 隐藏标签的操作前准备：只补一个模拟视口，不把标签显示出来。
+   * 原来这里 setVisible(true) 抢界面，两个会话同时干活时会互相把面板盖掉。
+   */
+  private async withViewport(tab: Tab): Promise<() => void> {
+    if (tab.id === this.activeId && this.bounds) return () => undefined
+    const same = tab.viewport && tab.viewport.width === this.viewportSize(tab).width && tab.viewport.height === this.viewportSize(tab).height
+    if (!same) await this.applyViewport(tab, this.viewportSize(tab))
+    // 新建的隐藏标签/刚换过视口时第一帧要等渲染器布局完，否则拿到空帧；
+    // 同时避免在抽屉拖拽、面板展开的过渡动画中间抓图（那正是坐标最容易错的时候）。
+    await this.waitLayout(tab)
+    return () => undefined
+  }
+
+  /** 等页面尺寸稳定下来：布局完成且最近大半个窗口期没再变变。 */
+  private async waitLayout(tab: Tab, timeoutMs = 600) {
+    const deadline = Date.now() + timeoutMs
+    let previous = ''
+    while (Date.now() < deadline) {
+      const size = String(await this.evaluate(tab, 'JSON.stringify([innerWidth,innerHeight])').catch(() => '[]'))
+      const settled = size === previous && size !== '[]' && !size.includes('0,0')
+      if (settled) return
+      previous = size
+      await new Promise(resolve => setTimeout(resolve, 60))
+    }
+  }
+
+  /**
+   * 抓一张图。
+   * 隐藏标签的 capturePage 本来拿不到帧，配合模拟视口就能稳定出图（实测约 100ms）；
+   * 失败时清空重设视口再试，最后才退回 CDP 截图。
+   */
+  private async grabImage(tab: Tab, timeoutMs = 8000): Promise<NativeImage> {
+    const started = Date.now()
+    const size = this.viewportSize(tab)
+    for (let attempt = 0; attempt < 4 && Date.now() - started < timeoutMs; attempt++) {
+      if (attempt === 1) await this.resetViewport(tab, size)
+      if (attempt > 1) {
+        tab.view.webContents.invalidate()
+        await new Promise(resolve => setTimeout(resolve, 80))
+      }
+      const image = await Promise.race([
+        tab.view.webContents.capturePage().catch(() => null),
+        new Promise<null>(resolve => setTimeout(() => resolve(null), 1500)),
+      ])
+      if (image && !image.isEmpty() && image.toPNG().length) return image
+    }
+    // 某些页面（WebGL、视频）在隐藏态拿不到合成帧，这时只能短暂显示一下。
+    const restore = await this.revealBriefly(tab)
+    try {
+      return nativeImage.createFromBuffer(await this.grabImageByCdp(tab, 5000))
+    } finally {
+      restore()
+    }
+  }
+
+  /** 兜底：把标签临时显示出来再抓图，抓完立刻收回。 */
+  private async revealBriefly(tab: Tab): Promise<() => void> {
+    const visible = tab.view.getVisible?.() ?? false
+    const bounds = tab.view.getBounds()
+    const size = this.viewportSize(tab)
+    this.clearViewport(tab)
+    tab.view.setBounds({ x: 0, y: 0, width: size.width, height: size.height })
+    tab.view.setVisible(true)
+    await new Promise(resolve => setTimeout(resolve, 200))
+    return () => {
+      tab.view.setBounds(bounds)
+      if (!visible) tab.view.setVisible(false)
+      void this.applyViewport(tab, size)
+    }
+  }
+
+  private async grabImageByCdp(tab: Tab, timeoutMs = 8000): Promise<Buffer> {
+    const image = await Promise.race([
+      this.cdp(tab, 'Page.captureScreenshot', { format: 'png', fromSurface: false, captureBeyondViewport: false })
+        .then(data => Buffer.from(String(data?.data || ''), 'base64')),
+      new Promise<null>(resolve => setTimeout(() => resolve(null), timeoutMs)),
+    ])
+    if (!image || !image.length) throw new Error('截图失败，请稍后重试')
+    return image
+  }
+
+  private screenshotResult(tab: Tab, image: NativeImage, state: string) {
+    const size = this.viewportSize(tab)
+    // 抓到的帧是显示器的物理像素（比如系统缩放 175% 时 1280 宽的页面会出 2240 的图），
+    // 而点击坐标用的是 CSS 像素。不缩放回去的话，看图点出来的坐标会差一个缩放倍数。
+    const pixels = image.getSize()
+    const output = pixels.width === size.width && pixels.height === size.height
+      ? image
+      : image.resize({ width: size.width, height: size.height, quality: 'best' })
+    tab.screenshotId = randomUUID()
+    tab.screenshotState = state
+    return { tab_id: tab.id, screenshot_id: tab.screenshotId, width: size.width, height: size.height, image: output.toPNG().toString('base64') }
+  }
+
+  private heldByUser(sessionId: string) {
+    return !!this.pausedSession && (this.pausedSession === '*' || this.pausedSession === sessionId)
+  }
+
+  // 正在操作某个标签的会话：同一标签仍互斥，不同标签/不同会话来去自由。
+  private tabOwner = new Map<string, string>()
+
+  private check(generation: number, manual: boolean, sessionId = '') {
+    if (this.disposed || generation !== this.generation || !manual && this.heldByUser(sessionId)) throw new Error('操作已取消或用户已接管')
   }
 
   private async observe(tab: Tab) {
@@ -149,17 +311,24 @@ export class BrowserService {
   }
 
   async execute(tool: string, args: any, projectId: string, sessionId: string, manual = false, generation = this.generation): Promise<any> {
-    this.check(generation, manual)
-    if (!manual && this.owner && this.owner !== sessionId) throw new Error('浏览器正在被其他任务使用')
-    if (!manual) this.owner = sessionId
+    this.check(generation, manual, sessionId)
+    // 旧版这里用全局 owner 把整个浏览器锁给一个会话，导致“别的会话用过浏览器，
+    // 这个会话就报正在被其他任务使用”。标签本身已按项目+会话隔离，锁到标签就够。
+    if (!manual) this.activeSessions.add(sessionId)
     if (tool === 'tabs' && args.action === 'list') return { tabs: this.state().tabs.filter(t => t.projectId === projectId && t.sessionId === sessionId) }
     let tab = this.tabs.get(args.tab_id || '')
     if (tab && (tab.projectId !== projectId || !manual && tab.sessionId !== sessionId)) throw new Error('无权操作此标签')
+    if (tab && !manual) {
+      const holder = this.tabOwner.get(tab.id)
+      if (holder && holder !== sessionId) throw new Error('这个标签正在被其他任务使用')
+      this.tabOwner.set(tab.id, sessionId)
+    }
     if (!tab && (tool === 'navigate' && args.action === 'open' || tool === 'tabs' && args.action === 'create')) tab = this.create(projectId, sessionId)
     if (!tab) throw new Error('标签不存在，请创建标签或查询 tabs')
     if (tool === 'tabs' && args.action === 'close') { this.close(tab); return { closed: args.tab_id } }
-    this.activeId = tab.id
-    this.layout(this.bounds)
+    // 前台只跟随用户选中的标签：Agent 在后台标签上干活不抢界面，
+    // 否则多个会话并行时前台会来回跳。
+    if (manual || tab.id === this.activeId) this.layout(this.bounds, tab.id)
     this.status = manual ? '' : `正在执行 browser.${tool}`
     this.publish()
     const wc = tab.view.webContents
@@ -170,70 +339,86 @@ export class BrowserService {
       } else if (args.action === 'back' && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack()
       else if (args.action === 'forward' && wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward()
       else if (args.action === 'reload') wc.reload()
-      this.check(generation, manual)
+      this.check(generation, manual, sessionId)
       return { tab_id: tab.id, url: wc.getURL() }
     }
     if (tool === 'read') {
       return this.observe(tab)
     }
     if (tool === 'screenshot') {
-      const bounds = tab.view.getBounds()
-      if (!this.bounds) throw new Error('请先显示浏览器面板再截图')
-      if (!tab.snapshotId) await this.observe(tab)
-      const before = await this.pageState(tab)
-      const image = (await wc.capturePage()).resize({ width: bounds.width, height: bounds.height })
-      if (before !== await this.pageState(tab)) throw new Error('截图期间页面发生变化，请重新截图')
-      tab.screenshotId = randomUUID()
-      tab.screenshotState = before
-      return { tab_id: tab.id, screenshot_id: tab.screenshotId, width: bounds.width, height: bounds.height, image: image.toPNG().toString('base64') }
+      // 隐藏标签补一个模拟视口即可，不改 bounds、不显示视图，界面不会闪。
+      const restore = await this.withViewport(tab)
+      try {
+        if (!tab.snapshotId) await this.observe(tab)
+        const before = await this.pageState(tab)
+        let image = await this.grabImage(tab)
+        // 截图期间用户在拖拽改尺寸、展开面板：等尺寸稳定后重截，而不是报错。
+        // 拖得太快时一直不稳定：最多等 1.5 秒，仍不稳定就按当前帧给图（尺寸取当前视口），
+        // 不做无意义的报错把整个流程卡死。
+        const settleDeadline = Date.now() + 1500
+        while (before !== await this.pageState(tab) && Date.now() < settleDeadline) {
+          await this.waitLayout(tab)
+          await this.withViewport(tab)
+          image = await this.grabImage(tab)
+        }
+        return this.screenshotResult(tab, image, await this.pageState(tab))
+      } finally {
+        restore()
+      }
     }
     if (tool === 'click' || tool === 'input' || tool === 'scroll' && args.element_id) {
-      let point: { x: number; y: number }
-      if (args.element_id) {
-        if (args.snapshot_id !== tab.snapshotId) {
-          // 页面可能只是重绘、编号未变：先刷新快照，仍指向同一元素才继续；
-          // 否则不猜，要求重新读取，避免点错元素。
-          const previous = tab.elements?.get(args.element_id)
-          await this.observe(tab)
-          if (!previous || tab.elements?.get(args.element_id) !== previous) {
-            throw new Error('页面已变化，元素编号已过期；已刷新页面快照，请重新读取后再操作')
+      // 坐标靠视口计算，后台标签先临时给个真实尺寸，完事再恢复。
+      const restore = await this.withViewport(tab)
+      try {
+        let point: { x: number; y: number }
+        if (args.element_id) {
+          if (args.snapshot_id !== tab.snapshotId) {
+            // 页面可能只是重绘、编号未变：先刷新快照，仍指向同一元素才继续；
+            // 否则不猜，要求重新读取，避免点错元素。
+            const previous = tab.elements?.get(args.element_id)
+            await this.observe(tab)
+            if (!previous || tab.elements?.get(args.element_id) !== previous) {
+              throw new Error('页面已变化，元素编号已过期；已刷新页面快照，请重新读取后再操作')
+            }
+            args.snapshot_id = tab.snapshotId
           }
-          args.snapshot_id = tab.snapshotId
+          point = await this.evaluate(tab, `(() => {
+            const s=window.__selp; if(!s || s.revision) throw Error('页面已变化，请重新读取');
+            const e=s.elements[Number(${JSON.stringify(args.element_id)}.slice(1))];
+            if(!e?.isConnected) throw Error('元素已失效');
+            e.scrollIntoView({block:'center',inline:'center'});
+            const r=e.getBoundingClientRect(); if(!r.width||!r.height) throw Error('元素不可见');
+            if(${JSON.stringify(tool)}==='input') e.focus();
+            if(${JSON.stringify(tool)}==='scroll') e.scrollBy(${Number(args.x || 0)},${Number(args.y || 0)});
+            return {x:r.x+r.width/2,y:r.y+r.height/2};
+          })()`)
+        } else {
+          if (!args.screenshot_id || args.screenshot_id !== tab.screenshotId || tab.screenshotState !== await this.pageState(tab)) throw new Error('坐标需要当前截图，请重新截图')
+          const bounds = this.viewportSize(tab)
+          if (!Number.isFinite(args.x) || !Number.isFinite(args.y) || args.x < 0 || args.y < 0 || args.x >= bounds.width || args.y >= bounds.height) throw new Error('坐标超出截图范围')
+          point = { x: args.x, y: args.y }
         }
-        point = await this.evaluate(tab, `(() => {
-          const s=window.__selp; if(!s || s.revision) throw Error('页面已变化，请重新读取');
-          const e=s.elements[Number(${JSON.stringify(args.element_id)}.slice(1))];
-          if(!e?.isConnected) throw Error('元素已失效');
-          e.scrollIntoView({block:'center',inline:'center'});
-          const r=e.getBoundingClientRect(); if(!r.width||!r.height) throw Error('元素不可见');
-          if(${JSON.stringify(tool)}==='input') e.focus();
-          if(${JSON.stringify(tool)}==='scroll') e.scrollBy(${Number(args.x || 0)},${Number(args.y || 0)});
-          return {x:r.x+r.width/2,y:r.y+r.height/2};
-        })()`)
-      } else {
-        if (!args.screenshot_id || args.screenshot_id !== tab.screenshotId || tab.screenshotState !== await this.pageState(tab)) throw new Error('坐标需要当前截图，请重新截图')
-        const bounds = tab.view.getBounds()
-        if (!Number.isFinite(args.x) || !Number.isFinite(args.y) || args.x < 0 || args.y < 0 || args.x >= bounds.width || args.y >= bounds.height) throw new Error('坐标超出截图范围')
-        point = { x: args.x, y: args.y }
+        this.check(generation, manual, sessionId)
+        if (tool === 'click') {
+          wc.focus()
+          const bounds = this.viewportSize(tab)
+          if (point.x < 0 || point.y < 0 || point.x >= bounds.width || point.y >= bounds.height) throw new Error('目标不在可见区域')
+          await this.cdp(tab, 'Input.dispatchMouseEvent', {type: 'mouseMoved', ...point})
+          for (const type of ['mousePressed', 'mouseReleased']) {
+            this.check(generation, manual, sessionId)
+            await this.withFocus(tab, 'Input.dispatchMouseEvent', { type, ...point, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 })
+          }
+        } else if (tool === 'input') {
+          if (args.replace !== false) {
+            await this.evaluate(tab, `(() => { const e=document.activeElement; if(e?.select)e.select(); else {const r=document.createRange();r.selectNodeContents(e); const s=getSelection();s.removeAllRanges();s.addRange(r)} })()`)
+          }
+          this.check(generation, manual, sessionId)
+          await this.withFocus(tab, 'Input.insertText', { text: args.text })
+        }
+        return { tab_id: tab.id, action: tool }
+      } finally {
+        restore()
       }
-      this.check(generation, manual)
-      if (tool === 'click') {
-        wc.focus()
-        const bounds = tab.view.getBounds()
-        if (point.x < 0 || point.y < 0 || point.x >= bounds.width || point.y >= bounds.height) throw new Error('目标不在可见区域')
-        await this.cdp(tab, 'Input.dispatchMouseEvent', {type: 'mouseMoved', ...point})
-        for (const type of ['mousePressed', 'mouseReleased']) {
-          this.check(generation, manual)
-          await this.cdp(tab, 'Input.dispatchMouseEvent', { type, ...point, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 })
-        }
-      } else if (tool === 'input') {
-        if (args.replace !== false) {
-          await this.evaluate(tab, `(() => { const e=document.activeElement; if(e?.select)e.select(); else {const r=document.createRange();r.selectNodeContents(e); const s=getSelection();s.removeAllRanges();s.addRange(r)} })()`)
-        }
-        this.check(generation, manual)
-        await this.cdp(tab, 'Input.insertText', { text: args.text })
-      }
-      return { tab_id: tab.id, action: tool }
     }
     if (tool === 'key') {
       wc.focus()
@@ -241,9 +426,9 @@ export class BrowserService {
       const [key, code] = keys[args.key] || [args.key, args.key.toUpperCase().charCodeAt(0)]
       const masks: Record<string,number> = { alt: 1, control: 2, meta: 4, shift: 8 }
       const modifiers = (args.modifiers || []).reduce((mask: number, name: string) => mask | masks[name], 0)
-      await this.cdp(tab, 'Input.dispatchKeyEvent', { type: 'keyDown', key, windowsVirtualKeyCode: code, modifiers,
+      await this.withFocus(tab, 'Input.dispatchKeyEvent', { type: 'keyDown', key, windowsVirtualKeyCode: code, modifiers,
         ...(key === 'Enter' ? { text: '\r' } : key.length === 1 && !modifiers ? { text: key } : {}) })
-      this.check(generation, manual)
+      this.check(generation, manual, sessionId)
       await this.cdp(tab, 'Input.dispatchKeyEvent', { type: 'keyUp', key, windowsVirtualKeyCode: code, modifiers })
       return { tab_id: tab.id, key: args.key }
     }
@@ -251,7 +436,7 @@ export class BrowserService {
     if (tool === 'wait') {
       const deadline = Date.now() + (args.timeout_seconds ?? 20) * 1000
       do {
-        this.check(generation, manual)
+        this.check(generation, manual, sessionId)
         const match = await this.evaluate(tab, `(() => {const c=${JSON.stringify(args.condition)}; if(c.type==='url')return location.href.includes(c.value); if(c.type==='text')return !!document.body?.innerText.includes(c.value); const e=document.querySelector(c.value);const r=e?.getBoundingClientRect();return !!(r?.width&&r?.height)})()`)
         if (match) return { matched: true, tab_id: tab.id }
         await new Promise(resolve => setTimeout(resolve, 150))
@@ -262,19 +447,41 @@ export class BrowserService {
   }
 
   private async pageState(tab: Tab) {
-    const page = await this.evaluate(tab, `JSON.stringify([location.href,scrollX,scrollY,innerWidth,innerHeight,window.__selp?.revision])`)
-    return JSON.stringify([tab.view.getBounds(), page])
+    // 只比“截图坐标还有没有意义”的状态：地址、滚动位置、视口尺寸。
+    // 不能把元素版本 revision 算进来：面板展开、折叠、改窗口大小都会让页面响应式重排，
+    // revision 跟着变，之前算进来时这些时候截图会直接报“页面发生变化”。
+    const view = tab.id === this.activeId && this.bounds
+      ? this.bounds
+      : tab.viewport ?? this.lastBounds ?? DEFAULT_VIEWPORT
+    return this.evaluate(tab, `JSON.stringify([location.href,scrollX,scrollY,innerWidth,innerHeight])`)
+      .then((state: string) => `${state}|${view.width}x${view.height}`)
   }
 
-  control(action: 'takeover' | 'resume' | 'stop') {
+  control(action: 'takeover' | 'resume' | 'stop', sessionId = '') {
     this.generation++
-    this.paused = action !== 'resume'
-    if (action === 'stop') this.owner = ''
-    this.status = this.paused ? '用户已接管' : ''
+    if (action === 'takeover') {
+      // 只暂停发起接管的会话；面板里没有标签时按“全部”处理。
+      this.pausedSession = sessionId || this.tabs.get(this.activeId)?.sessionId || '*'
+      this.status = '用户已接管'
+    } else {
+      // resume 和 stop 都必须清掉暂停：只清占用方会把暂停状态留给下一个任务，
+      // 这就是之前“点了停止，之后所有会话的浏览器工具都卡住”的原因。
+      this.pausedSession = ''
+      this.status = ''
+      if (action === 'stop') {
+        this.activeSessions.clear()
+        this.tabOwner.clear()
+      }
+    }
     for (const tab of this.tabs.values()) {tab.snapshotId=undefined;tab.screenshotId=undefined}
-    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify({event:'control',paused:this.paused}))
+    this.notifyControl()
     this.publish()
     return this.state()
+  }
+
+  private notifyControl() {
+    if (this.socket?.readyState !== WebSocket.OPEN) return
+    this.socket.send(JSON.stringify({event:'control', paused: !!this.pausedSession, session_id: this.pausedSession}))
   }
 
   private connect() {
@@ -286,27 +493,50 @@ export class BrowserService {
       let command: any
       try { command = JSON.parse(bytes.toString()) } catch { return }
       if (command.tool === 'release') {
-        if (this.owner === command.session_id) { this.generation++; this.owner = ''; this.status = ''; this.publish() }
+        const wasPaused = this.pausedSession
+        if (command.clear_pause && command.session_id && this.pausedSession === command.session_id) this.pausedSession = ''
+        // 会话结束只收回它自己的标签和占用，其他会话的并行任务不受影响。
+        this.activeSessions.delete(command.session_id)
+        for (const [tabId, holder] of this.tabOwner) {
+          if (holder === command.session_id) this.tabOwner.delete(tabId)
+        }
+        if (this.pausedSession !== wasPaused) { this.status = this.pausedSession ? '用户已接管' : ''; this.publish() }
         return
       }
       const generation = this.generation
+      const budget = (Number(command.arguments?.timeout_seconds) || 20) * 1000 + 30000
       this.queue = this.queue.catch(() => undefined).then(async () => {
-        let response: any
-        try {
-          this.check(generation, false)
-          const result = await this.execute(command.tool, command.arguments, command.project_id, command.session_id, false, generation)
-          response = { request_id: command.request_id, result }
-        } catch (error) {
-          response = { request_id: command.request_id, error: error instanceof Error ? error.message : String(error) }
+        let sent = false
+        const reply = (response: any) => {
+          if (sent) return
+          sent = true
+          if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(response))
         }
-        if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(response))
-        this.status = this.paused ? '用户已接管' : ''
+        // 页面卡在导航、executeJavaScript 或截图时，单个命令会一直不返回；
+        // 没有超时兜底的话整条串行队列会永久堵死，后续请求全部排队到天荒地老。
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const expired = new Promise<void>(resolve => { timer = setTimeout(resolve, budget) })
+        const job = (async () => {
+          try {
+            this.check(generation, false, command.session_id)
+            const result = await this.execute(command.tool, command.arguments, command.project_id, command.session_id, false, generation)
+            reply({ request_id: command.request_id, result })
+          } catch (error) {
+            reply({ request_id: command.request_id, error: error instanceof Error ? error.message : String(error) })
+          }
+        })()
+        await Promise.race([job, expired])
+        clearTimeout(timer)
+        reply({ request_id: command.request_id, error: '页面操作超时，结果未知；请重新读取页面确认状态', code: 'RESULT_UNKNOWN' })
+        this.status = this.pausedSession ? '用户已接管' : ''
         this.publish()
       })
     })
+    socket.on('open', () => this.notifyControl())
     socket.on('close', () => {
       this.generation++
-      this.owner = ''
+      this.activeSessions.clear()
+      this.tabOwner.clear()
       if (!this.disposed) this.reconnect = setTimeout(() => this.connect(), 1500)
     })
   }
@@ -328,8 +558,7 @@ export function registerBrowserIPC(getService: () => BrowserService | null, getW
     if (!service) throw new Error('浏览器尚未就绪')
     if (channel === 'state') return service.state()
     if (channel === 'layout') return service.layout(args[0], args[1])
-    if (channel === 'control') return service.control(args[0])
-    if (service.state().owner && !service.state().paused) service.control('takeover')
+    if (channel === 'control') return service.control(args[0], String(args[1] || ''))
     return service.execute(args[0], args[1], args[2], args[3], true)
   })
 }

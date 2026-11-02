@@ -2,7 +2,7 @@ export interface CopyContextMenuData { id: string; x: number; y: number; text: b
 export interface ContentPart { type: 'image' | 'file' | 'directory'; path: string; name?: string }
 export interface WorkspaceFilePreview { kind: 'image' | 'pdf' | 'text' | 'unsupported' | 'missing' | 'error'; content: string; url?: string }
 export interface BrowserTab { id: string; projectId: string; sessionId: string; url: string; title: string; back: boolean; forward: boolean }
-export interface BrowserState { tabs: BrowserTab[]; activeId: string; paused: boolean; owner: string; status: string }
+export interface BrowserState { tabs: BrowserTab[]; activeId: string; paused: boolean; pausedSession: string; activeSessions: string[]; status: string }
 export interface FormField { name: string; label: string; type: 'text' | 'textarea' | 'number' | 'select' | 'multiselect' | 'boolean' | 'password'; required?: boolean; options?: string[] }
 export interface InteractionRequest { id: string; session_id: string; tool_call_id: string; title: string; message: string; fields: FormField[]; status: string }
 export interface Credential { id: string; name: string; username: string; url: string; notes: string; password?: string }
@@ -14,7 +14,7 @@ interface ElectronAPI {
   browserState: () => Promise<BrowserState>
   browserLayout: (bounds: {x:number;y:number;width:number;height:number} | null, tabId?: string) => Promise<void>
   browserCommand: (tool: string, args: unknown, projectId: string, sessionId: string) => Promise<unknown>
-  browserControl: (action: 'takeover' | 'resume' | 'stop') => Promise<BrowserState>
+  browserControl: (action: 'takeover' | 'resume' | 'stop', sessionId?: string) => Promise<BrowserState>
   onBrowserState: (callback: (state: BrowserState) => void) => () => void
 
   apiGet: (endpoint: string) => Promise<any>

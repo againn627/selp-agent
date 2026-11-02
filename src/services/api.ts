@@ -123,6 +123,62 @@ export function loadTurns(sessionId: string): Promise<{ session_id: string; turn
   return get(`/api/sessions/${sessionId}/turns`)
 }
 
+// ─── 全局搜索 ─────────────────────────────────
+export interface SearchHit {
+  /** 命中的那条消息本身。 */
+  message_id: number
+  /** 它所属轮次的用户消息 id（工具结果对不上任何气泡，跳转靠这个）。 */
+  turn_message_id: number
+  role: string
+  kind: string
+  tool_name: string
+  created_at: number
+  snippet: string
+}
+
+export interface SearchSession {
+  session_id: string
+  title: string
+  project_id: string
+  project_name: string
+  last_at: number
+  hit_count: number
+  /** 会话标题本身命中关键词：没有片段也能点进去。 */
+  title_match: boolean
+  /** 已归档会话同样会被搜到；点开前先恢复，否则会话列表里没有它。 */
+  archived: boolean
+  /** 所属项目被隐藏；只用于展示，打开时由 activateSession 自动放开。 */
+  project_hidden: boolean
+  hits: SearchHit[]
+}
+
+export interface SearchResult {
+  query: string
+  terms: string[]
+  session_count: number
+  hit_total: number
+  sessions: SearchSession[]
+  truncated: boolean
+  include_tools: boolean
+  scope: 'all' | 'project'
+}
+
+export function searchMessages(params: {
+  q: string; includeTools: boolean; scope?: 'all' | 'project'; projectId?: string
+}): Promise<SearchResult> {
+  const scope = params.scope || 'all'
+  const query = new URLSearchParams({ q: params.q, scope, include_tools: String(params.includeTools) })
+  if (scope === 'project' && params.projectId) query.set('project_id', params.projectId)
+  return get(`/api/search?${query.toString()}`)
+}
+
+export function searchInSession(params: {
+  sessionId: string; q: string; includeTools: boolean; offset: number
+}): Promise<{ session_id: string; total: number; hits: SearchHit[]; next_offset: number | null }> {
+  const query = new URLSearchParams({ q: params.q, include_tools: String(params.includeTools), offset: String(params.offset) })
+  return get(`/api/search/session/${params.sessionId}?${query.toString()}`)
+}
+
 export interface ChangedFile {
   path: string
   status: 'added' | 'modified' | 'deleted'

@@ -11,7 +11,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   browserState: () => ipcRenderer.invoke('browser:state'),
   browserLayout: (bounds: unknown, tabId?: string) => ipcRenderer.invoke('browser:layout', bounds, tabId),
   browserCommand: (tool: string, args: unknown, projectId: string, sessionId: string) => ipcRenderer.invoke('browser:command', tool, args, projectId, sessionId),
-  browserControl: (action: string) => ipcRenderer.invoke('browser:control', action),
+  browserControl: (action: string, sessionId?: string) => ipcRenderer.invoke('browser:control', action, sessionId),
   onBrowserState: (callback: (state: unknown) => void) => {
     const listener = (_event: unknown, state: unknown) => callback(state)
     ipcRenderer.on('browser:state', listener)

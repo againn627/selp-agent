@@ -552,9 +552,13 @@
   animation: supplement-pulse 1.1s ease-in-out infinite;
 }
 .input-bar__pending-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 摘要可点击：点一下撤回并退回补充框重新填写。 */
+.input-bar__pending-edit { display: flex; min-width: 0; align-items: baseline; gap: 6px; padding: 0; color: inherit; font-size: inherit; text-align: left; }
+.input-bar__pending-edit:disabled { cursor: default; }
+.input-bar__pending-edit:not(:disabled):hover .input-bar__pending-text { color: var(--text); text-decoration: underline; }
 .input-bar__pending-hint { flex: none; color: var(--text-dim); }
-.input-bar__pending-chip > button { display: grid; place-items: center; width: 18px; height: 18px; flex: none; border-radius: 50%; color: var(--text-dim); }
-.input-bar__pending-chip > button:hover { background: #dde9fd; color: var(--text); }
+.input-bar__pending-withdraw { display: grid; place-items: center; width: 18px; height: 18px; flex: none; border-radius: 50%; color: var(--text-dim); }
+.input-bar__pending-withdraw:hover { background: #dde9fd; color: var(--text); }
 
 @keyframes supplement-pulse {
   0%, 100% { opacity: 1; transform: scale(1); }

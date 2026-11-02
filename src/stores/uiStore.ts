@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import type { SearchHit } from '@/services/api'
 export type SettingsTab = 'providers' | 'projects' | 'archived' | 'memory' | 'skills' | 'general' | 'runtime' | 'credentials' | 'speech'
 export type MemorySection = 'content' | 'activity'
 
@@ -58,6 +59,15 @@ interface UIState {
   modelSelectorOpen: boolean
   toggleModelSelector: () => void
   closeModelSelector: () => void
+
+  // 全局搜索浮层
+  searchOpen: boolean
+  openSearch: () => void
+  closeSearch: () => void
+  /** 待跳转的命中：搜索浮层关掉后由 ChatPanel 消费并清空。 */
+  searchTarget: { sessionId: string; messageId: number; terms: string[]; hits: SearchHit[] } | null
+  setSearchTarget: (target: UIState['searchTarget']) => void
+  clearSearchTarget: () => void
 }
 
 export const useUIStore = create<UIState>((set) => ({
@@ -95,4 +105,11 @@ export const useUIStore = create<UIState>((set) => ({
   modelSelectorOpen: false,
   toggleModelSelector: () => set((s) => ({ modelSelectorOpen: !s.modelSelectorOpen })),
   closeModelSelector: () => set({ modelSelectorOpen: false }),
+
+  searchOpen: false,
+  openSearch: () => set({ searchOpen: true }),
+  closeSearch: () => set({ searchOpen: false }),
+  searchTarget: null,
+  setSearchTarget: (target) => set({ searchTarget: target }),
+  clearSearchTarget: () => set({ searchTarget: null }),
 }))

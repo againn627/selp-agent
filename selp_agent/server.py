@@ -256,11 +256,12 @@ def status() -> dict[str, Any]:
     }
 
 
-from .api import interaction, chat, codebuddy, memories, messages, providers, projects, runtime, sessions, settings, skills  # noqa: E402
+from .api import interaction, chat, codebuddy, memories, messages, providers, projects, runtime, search, sessions, settings, skills  # noqa: E402
 from .api import services as services_api  # noqa: E402
 
 app.include_router(interaction.router)
 app.include_router(sessions.router)
+app.include_router(search.router)
 app.include_router(messages.router)
 app.include_router(chat.router)
 app.include_router(memories.router)

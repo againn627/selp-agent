@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { Archive, ChevronRight, EyeOff, Folder, LoaderCircle, MoreHorizontal, Pencil, Trash2 } from 'lucide-react'
+import { Archive, ChevronRight, EyeOff, Folder, LoaderCircle, MoreHorizontal, Pencil, Search, Trash2 } from 'lucide-react'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useAppStore } from '@/stores/appStore'
 import { useChatStore } from '@/stores/chatStore'
@@ -29,6 +29,7 @@ export default function SessionSidebar() {
   const { projects, currentProjectHashId, selectProject, reorderProjects, fetchProjects, setProjectEnabled } = useAppStore()
   const { loadMessages, clearBubbles } = useChatStore()
   const { showConfirm, openProjectDialog, openSettings, showNotice } = useUIStore()
+  const openSearch = useUIStore((state) => state.openSearch)
   const collapsed = useUIStore((state) => state.sidebarCollapsed)
   const visibleProjects = useMemo(() => projects.filter((project) => project.enabled), [projects])
   const recentSessions = useRecentSessions()
@@ -510,10 +511,15 @@ export default function SessionSidebar() {
 
       <div className="sidebar__projects">
         {/* 项目区头：一行 26px，点一下收起整片项目。放在滚动容器外，滚动时不动。 */}
-        <button className="sidebar-section-header" onClick={() => setProjectsCollapsed(!projectsCollapsed)} aria-expanded={!projectsCollapsed}>
-          <ChevronRight className={`sidebar-project__chevron ${projectsCollapsed ? '' : 'sidebar-project__chevron--open'}`} size={13} />
-          <span>项目</span>
-        </button>
+        <div className="sidebar__section-row">
+          <button className="sidebar-section-header" onClick={() => setProjectsCollapsed(!projectsCollapsed)} aria-expanded={!projectsCollapsed}>
+            <ChevronRight className={`sidebar-project__chevron ${projectsCollapsed ? '' : 'sidebar-project__chevron--open'}`} size={13} />
+            <span>项目</span>
+          </button>
+          <button className="sidebar__search-btn" onClick={openSearch} title="搜索会话（Ctrl+K）" aria-label="搜索会话">
+            <Search size={14} strokeWidth={1.9} />
+          </button>
+        </div>
         <div className="sidebar__list">
           {!projectsCollapsed && visibleProjects.map((project) => {
             const projectSessions = sessions.filter((session) => session.project_id === project.hash_id)

@@ -49,3 +49,7 @@ html[data-background='on'] .sidebar__new-btn:hover {
   background: rgb(240 245 255 / 0.9);
 }
 
+html[data-background='on'] .sidebar__search-btn:hover {
+  background: rgb(240 245 255 / 0.9);
+}
+

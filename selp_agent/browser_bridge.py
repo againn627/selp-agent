@@ -14,9 +14,27 @@ from .config import USER_DATA_DIR
 from .tools.base import ToolDef, ToolResult
 from .tools.status import CODE_BROWSER_BUSY, CODE_CANCELLED, CODE_RESULT_UNKNOWN, CODE_USER_HANDOFF
 
+# 用户接管时允许工具等多久：太长看起来像卡死，太短则打断正常操作。
+# 超过就返回 USER_HANDOFF，让模型重新观察页面，而不是无限阻塞整轮对话。
+HANDOFF_WAIT_SECONDS = 15
+
 
 def object_schema(properties, required=()):
     return {"type": "object", "properties": properties, "required": list(required), "additionalProperties": False}
+
+
+def _error_code(response: dict) -> str:
+    """Electron 侧的可恢复错误只回文字，这里折算成工具状态码，让界面和模型分辨“不是工具坏了”。"""
+    if response.get("code"):
+        return response["code"]
+    message = str(response.get("error") or "")
+    if "接管" in message:
+        return CODE_USER_HANDOFF
+    if "其他任务" in message or "其他会话" in message:
+        return CODE_BROWSER_BUSY
+    if "超时" in message or "结果未知" in message:
+        return CODE_RESULT_UNKNOWN
+    return "BROWSER_ERROR"
 
 
 class BrowserBridge:
@@ -25,23 +43,40 @@ class BrowserBridge:
         self.loop = None
         self.lock = threading.RLock()
         self.pending: dict[str, concurrent.futures.Future] = {}
-        self.owner = ""
-        self.paused = False
+        # 正在用浏览器的会话。浏览器不再全局互斥：每个会话用自己标签，
+        # 这里只记录“哪些会话在用”，便于排查和 release。
+        self.owners: set[str] = set()
+        # 用户接管只针对某个会话；"" 表示未暂停，"*" 表示对所有会话生效。
+        self.paused_session = ""
 
     @property
     def available(self):
         return self.socket is not None
 
+    def held(self, session_id: str) -> bool:
+        """当前会话是否被用户接管：别的会话接管不影响自己。"""
+        return bool(self.paused_session) and self.paused_session in ("*", session_id)
+
     async def connect(self, socket):
-        if self.socket:
-            await socket.close(code=1008)
-            return
-        self.socket, self.loop = socket, asyncio.get_running_loop()
+        old = self.socket
+        with self.lock:
+            # 旧连接可能已经半死（进程被外部结束、网络断了但没收到断开事件），
+            # 一条僵死连接不能永久占位把新窗口/mac 都拒在门外，新连接直接接管。
+            self.socket, self.loop = socket, asyncio.get_running_loop()
+            for future in self.pending.values():
+                if not future.done():
+                    future.set_exception(ConnectionError("内置浏览器连接已重建"))
+        if old is not None and old is not socket:
+            try:
+                await old.close(code=1000)
+            except Exception:
+                pass
         try:
             while True:
                 message = await socket.receive_json()
                 if message.get("event") == "control":
-                    self.paused = bool(message.get("paused"))
+                    paused = bool(message.get("paused"))
+                    self.paused_session = str(message.get("session_id") or "*") if paused else ""
                     continue
                 with self.lock:
                     future = self.pending.get(message.get("request_id"))
@@ -51,12 +86,14 @@ class BrowserBridge:
             pass
         finally:
             with self.lock:
-                self.socket = None
-                self.owner = ""
-                self.paused = False
-                for future in self.pending.values():
-                    if not future.done():
-                        future.set_exception(ConnectionError("内置浏览器连接已断开"))
+                # 只有自己还是当前连接时才清理：旧连接的断开不能抹掉新连接的归属。
+                if self.socket is socket:
+                    self.socket = None
+                    self.owners.clear()
+                    self.paused_session = ""
+                    for future in self.pending.values():
+                        if not future.done():
+                            future.set_exception(ConnectionError("内置浏览器连接已断开"))
 
     def send(self, message):
         if not self.socket or not self.loop:
@@ -65,36 +102,50 @@ class BrowserBridge:
 
     def release(self, session_id):
         with self.lock:
-            if self.owner != session_id:
-                return
-            self.owner = ""
-            try:
-                self.send({"tool": "release", "session_id": session_id})
-            except ConnectionError:
-                pass
+            released = session_id in self.owners
+            self.owners.discard(session_id)
+            # 接管开关跟着会话走：这个会话结束时必须复位，否则下次同一个会话的工具
+            # 会一直卡在“等用户交还”上。
+            cleared = self.paused_session in ("*", session_id) and self.paused_session != ""
+            if cleared:
+                self.paused_session = ""
+        if not (released or cleared):
+            return
+        try:
+            # 没进过 owners 也要通知：工具可能一直在等用户交还，从没发过命令。
+            self.send({"tool": "release", "session_id": session_id, "clear_pause": cleared})
+        except (ConnectionError, concurrent.futures.TimeoutError):
+            pass
 
     def call(self, tool: str, arguments: dict, context: dict):
         if context.get("cancelled", {}).get("value"):
             return ToolResult("浏览器操作已取消", code=CODE_CANCELLED)
-        waited = self.paused
-        while self.paused:
+        waited = self.held(context["session_id"])
+        handoff_deadline = time.monotonic() + HANDOFF_WAIT_SECONDS
+        while self.held(context["session_id"]):
             if context.get("cancelled", {}).get("value"):
                 return ToolResult("浏览器操作已取消", code=CODE_CANCELLED)
+            if time.monotonic() >= handoff_deadline:
+                # 不能无限等：用户可能一直不放，卡住的是整个工具调用。
+                return ToolResult("用户仍在操作浏览器，本次操作未执行。稍后可重新读取页面再试。", code=CODE_USER_HANDOFF)
             time.sleep(0.1)
         if waited:
             return ToolResult("用户已交还浏览器。页面可能已变化，请先调用 read 重新观察，不要重复之前的点击。", code=CODE_USER_HANDOFF)
         session_id = context["session_id"]
         with self.lock:
-            if self.owner and self.owner != session_id:
-                return ToolResult("浏览器正在被其他会话使用。", code=CODE_BROWSER_BUSY)
-            self.owner = session_id
+            self.owners.add(session_id)
             request_id = uuid.uuid4().hex
             future = concurrent.futures.Future()
             self.pending[request_id] = future
         try:
             project = context["project"]
-            self.send({"request_id": request_id, "session_id": session_id, "project_id": project.project_id,
-                       "tool": tool, "arguments": arguments}).result(timeout=5)
+            try:
+                self.send({"request_id": request_id, "session_id": session_id, "project_id": project.project_id,
+                           "tool": tool, "arguments": arguments}).result(timeout=5)
+            except concurrent.futures.TimeoutError:
+                # 发送排队超时：命令可能已经发出去了，不能当没发生。
+                self.release(session_id)
+                return ToolResult("浏览器连接响应超时，结果未知。请重新读取页面确认状态后再操作。", code=CODE_RESULT_UNKNOWN)
             deadline = time.monotonic() + arguments.get("timeout_seconds", 20) + 10
             while True:
                 if context.get("cancelled", {}).get("value"):
@@ -109,7 +160,7 @@ class BrowserBridge:
                 except concurrent.futures.TimeoutError:
                     pass
             if response.get("error"):
-                return ToolResult(response["error"], code=response.get("code", "BROWSER_ERROR"))
+                return ToolResult(response["error"], code=_error_code(response))
             data = response.get("result", {})
             attachments = []
             if encoded := data.pop("image", None):

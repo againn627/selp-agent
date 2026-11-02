@@ -199,7 +199,7 @@ interface ChatState {
   sendSupplement: (sessionId: string, text: string, attachments?: ContentPart[]) => Promise<boolean>
   pauseSupplements: (sessionId: string) => Promise<boolean>
   resumeSupplements: (sessionId: string) => Promise<void>
-  withdrawSupplement: (sessionId: string, pendingId: number) => Promise<void>
+  withdrawSupplement: (sessionId: string, pendingId: number) => Promise<boolean>
   consumeRejectedSupplement: (sessionId: string, id: number) => void
   stopMessage: (sessionId: string) => Promise<void>
   startEditing: (sessionId: string, messageId: number, content: string) => void
@@ -518,15 +518,19 @@ export const useChatStore = create<ChatState>((set, get) => {
     withdrawSupplement: async (sessionId, pendingId) => {
       const chat = chatFor(sessionId)
       const item = chat.pendingSupplements.find((entry) => entry.id === pendingId)
-      if (!item) return
+      if (!item) return false
       chat.pendingSupplements = chat.pendingSupplements.filter((entry) => entry.id !== pendingId)
       sync(sessionId)
-      if (!item.remoteId) return
+      // 还在发送中：本地已经摘掉，服务端回包后会被丢弃。
+      if (!item.remoteId) return true
       // 撤回失败（已生效/已失效）不回填：聊天流里已会产生对应气泡或提示，
       // 这里再弹出草稿会和真实结果对不上。
       try {
         await api.withdrawSupplement(sessionId, item.remoteId)
-      } catch { /* 已生效或任务已结束，由 SSE 结果写照 */ }
+        return true
+      } catch {
+        return false
+      }
     },
 
     consumeRejectedSupplement: (sessionId, id) => {

@@ -18,8 +18,11 @@ function WebPreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
   const currentSession = useSessionStore(s=>s.currentSessionId)
   const projectId = useAppStore(s=>s.currentProjectHashId) || 'default'
   const current = browser.tabs.find(t=>t.id===tab.id)
-  const statusKind = browser.paused ? 'paused' : browser.owner ? 'running' : 'ready'
-  const statusText = browser.status || (browser.paused ? '用户已接管' : browser.owner ? 'Agent 操作中' : '浏览器就绪')
+  // 暂停和占用都按会话算：别的会话在跑时，这里的标签照旧可用。
+  const heldHere = browser.paused && (browser.pausedSession === '*' || browser.pausedSession === currentSession)
+  const runningHere = !!currentSession && browser.activeSessions.includes(currentSession)
+  const statusKind = heldHere ? 'paused' : runningHere ? 'running' : 'ready'
+  const statusText = browser.status || (heldHere ? '用户已接管' : runningHere ? 'Agent 操作中' : '浏览器就绪')
   useEffect(()=>setAddress(tab.target),[tab.target])
   const command = (action:string,url?:string) => {
     void window.electronAPI?.browserCommand('navigate',{action,tab_id:tab.id,url},projectId,currentSession||'').catch(reason=>setError(String(reason)))
@@ -66,11 +69,11 @@ function WebPreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
         <span className="workspace-preview__status-text">{statusText}</span>
       </div>
       <div className="workspace-preview__control-actions">
-        <button className={`workspace-preview__control${browser.paused ? ' workspace-preview__control--resume' : ''}`} title={browser.paused ? '恢复 Agent 的浏览器操作' : '暂停 Agent，由你操作浏览器'} onClick={()=>void window.electronAPI?.browserControl(browser.paused?'resume':'takeover')}>
-          {browser.paused ? <Play size={13} aria-hidden="true" /> : <Hand size={13} aria-hidden="true" />}
-          <span>{browser.paused?'交还 Agent':'接管'}</span>
+        <button className={`workspace-preview__control${heldHere ? ' workspace-preview__control--resume' : ''}`} title={heldHere ? '恢复 Agent 的浏览器操作' : '暂停 Agent，由你操作浏览器'} onClick={()=>void window.electronAPI?.browserControl(heldHere?'resume':'takeover',currentSession||'')}>
+          {heldHere ? <Play size={13} aria-hidden="true" /> : <Hand size={13} aria-hidden="true" />}
+          <span>{heldHere?'交还 Agent':'接管'}</span>
         </button>
-        <button className="workspace-preview__control workspace-preview__control--stop" title="停止浏览器操作和关联任务" onClick={()=>{void window.electronAPI?.browserControl('stop');if(browser.owner)void useChatStore.getState().stopMessage(browser.owner)}}>
+        <button className="workspace-preview__control workspace-preview__control--stop" title="停止浏览器操作和关联任务" onClick={()=>{void window.electronAPI?.browserControl('stop',currentSession||'');if(currentSession)void useChatStore.getState().stopMessage(currentSession)}}>
           <Square size={11} aria-hidden="true" /><span>停止</span>
         </button>
       </div>

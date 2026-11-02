@@ -42,6 +42,17 @@ export default defineConfig({
   server: {
     port: 5174,
     strictPort: true,
+    // 构建产物目录不进监视：electron-builder 会把 Electron 解压到 release/win-unpacked.tmp
+    // 再改名成 win-unpacked，只要开发服务还开着这些目录，改名就会因句柄占用失败并卡在重试里。
+    watch: {
+      ignored: [
+        '**/release/**',
+        '**/dist-backend/**',
+        '**/.packaging/**',
+        '**/build/**',
+        '**/.selp-agent-data/**',
+      ],
+    },
     proxy: {
       '/api': process.env.VITE_BACKEND_URL || 'http://127.0.0.1:6791',
     },

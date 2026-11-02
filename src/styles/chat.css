@@ -89,6 +89,11 @@
   transition: width var(--transition), background var(--transition), opacity var(--transition);
 }
 
+/* 轨迹本身很细（2px 高），点击热区靠按钮的 20×14 撑开；鼠标手感上给 pointer 与一点放大。 */
+.chat-turn-nav__item { cursor: pointer; }
+.chat-turn-nav__item:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+.chat-turn-nav__item:active span { width: 14px; background: var(--blue); opacity: 1; }
+
 .chat-turn-nav__item:hover span {
   width: 12px;
   opacity: 0.85;
@@ -224,6 +229,17 @@
   flex-direction: column;
   gap: 12px;
   padding-bottom: 30px;
+}
+
+/* 搜索/导航跳转后闪一下目标轮次，让人一眼看到落在哪，1.6s 后自动退。 */
+.chat-turn--flash {
+  animation: chat-turn-flash 1.6s ease-out;
+  border-radius: var(--radius-md);
+}
+
+@keyframes chat-turn-flash {
+  0%, 45% { background: rgba(84, 141, 236, 0.09); box-shadow: 0 0 0 8px rgba(84, 141, 236, 0.09); }
+  100% { background: transparent; box-shadow: 0 0 0 8px transparent; }
 }
 
 .bubble {
