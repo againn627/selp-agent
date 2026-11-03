@@ -163,7 +163,7 @@ class BackendApp:
             sid, tokens, estimated=False
         )
         if memory.automatic_memory:
-            memory.on_compact_saved = lambda sid, until, summary: self.memory_jobs.enqueue_extract(sid, until, summary_snapshot=summary)
+            memory.on_compact_saved = lambda sid, until: self.memory_jobs.enqueue_extract(sid, until)
         return self.run_manager.create(project, session_id, memory, tools, llm, model_id, llm_factory)
 
     def build_system_prompt(self, run: RunContext) -> str:

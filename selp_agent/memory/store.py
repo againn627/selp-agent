@@ -199,12 +199,6 @@ class MemoryStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_memory_jobs_status ON memory_jobs(status, created_at);
 
-                CREATE TABLE IF NOT EXISTS memory_job_summaries (
-                    job_id TEXT PRIMARY KEY REFERENCES memory_jobs(id) ON DELETE CASCADE,
-                    summary_text TEXT NOT NULL,
-                    source_until_message_id INTEGER NOT NULL
-                );
-
                 CREATE TABLE IF NOT EXISTS memory_job_steps (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     job_id TEXT NOT NULL REFERENCES memory_jobs(id) ON DELETE CASCADE,

@@ -412,6 +412,7 @@ class MemoryAgent:
 
     def run(self, kind: str, task: str, project_id: str, source: dict[str, Any] | None = None,
             job_id: str | None = None, summary_snapshot: dict[str, Any] | None = None) -> str:
+        # summary_snapshot 由调用方按「边界 <= 任务边界」从 session_summaries 版本历史预先选好
         llm, _ = self.backend.create_llm()
         project = self.backend.get_project_context(project_id)
         memory = _TaskMemory(self.backend.store, project, job_id)

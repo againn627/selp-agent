@@ -244,12 +244,13 @@ class SessionStore:
 
             summary = conn.execute(
                 """
-                SELECT source_until_message_id FROM session_summaries
-                WHERE session_id = ? ORDER BY id DESC LIMIT 1
+                SELECT MAX(source_until_message_id) AS boundary FROM session_summaries
+                WHERE session_id = ?
                 """,
                 (session_id,),
             ).fetchone()
-            if summary and summary["source_until_message_id"] >= message_id:
+            # 任一版本摘要边界覆盖到该消息（含被新版本取代的旧版）都不能重新编辑
+            if summary and (summary["boundary"] or 0) >= message_id:
                 raise ValueError("该消息已进入历史摘要，不能重新编辑")
 
             tools = {
@@ -294,19 +295,17 @@ class SessionStore:
     def fork_session(self, session_id: str, message_id: int) -> dict[str, Any]:
         """以某条消息为分支点新建会话，复制会话开头到该消息的全部内容。
 
-        分支点之后的消息、计划、变更记录和 token 统计都不复制；摘要只在边界
-        不晚于分支点时随消息一起复制，并把边界映射成新消息 ID。
+        分支点之后的消息、计划、变更记录和 token 统计都不复制；摘要从版本历史
+        里选「边界 <= 分支点」的最大一版随消息一起复制，并把边界映射成新消息 ID。
 
         为什么必须要求「边界 <= 分支点」：
         - 摘要的语义是「覆盖 [1, 边界] 的压缩结果」。如果拿来一份边界 > 分支点的摘要，
           它里面就包含了分支点之后的内容（另一条支线上发生的事），带过去就是脏的。
-        - 但丢弃摘要的代价很重：复制的原文全部失去压缩，新会话会按原重建整份上下文。
-          实例：源会话 63b92310 分支点 94607，当时只剩边界 98718 这一版，
-          于是 4106 条（206 万 token）全量进上下文。
-        - 因此正确方向是保留历史摘要版本，而不是放宽这里的边界判断。
-
-        注意：这里每次只取最新一版（ORDER BY id DESC LIMIT 1），
-        历史版本一旦被 replace_summary 删掉就找不回来了。
+        - 丢弃摘要的代价很重：复制的原文全部失去压缩，新会话会按原重建整份上下文。
+          实例：源会话 63b92310 分支点 94607，过去只保留最新一版时，
+          只有边界 98718 这一版（> 94607），只能丢弃，4106 条（206 万 token）全量进上下文。
+        - session_summaries 改为追加式保留每一版后，边界落在分支点之前的旧版
+          总能取到，不再需要丢弃。
         """
         source = self.get_session(session_id)
         if not source:
@@ -406,15 +405,17 @@ class SessionStore:
                     id_map[int(row["id"])] = int(cursor.lastrowid)
                 last_id = id_map[message_id]
 
+                # 从版本历史选「边界 <= 分支点」的最大一版；边界更大的版本包含
+                # 分支点之后的内容，不能带过去。
                 summary = conn.execute(
                     """
                     SELECT summary_text, source_until_message_id
                     FROM session_summaries
-                    WHERE session_id = ?
-                    ORDER BY id DESC
+                    WHERE session_id = ? AND source_until_message_id <= ?
+                    ORDER BY source_until_message_id DESC, id DESC
                     LIMIT 1
                     """,
-                    (session_id,),
+                    (session_id, message_id),
                 ).fetchone()
                 if summary and 0 < summary["source_until_message_id"] <= message_id:
                     # 边界映射成新会话里对应的新消息 id。映射不到（说明边界那条没被复制）则保持 0，

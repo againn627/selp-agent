@@ -12,7 +12,6 @@ from typing import Any
 from ..logging_utils import get_logger
 from .agent import MemoryAgent
 from .file_memory import MemoryFileStore
-from .summary_store import SummaryStore
 
 
 IDLE_SECONDS = 60 * 60
@@ -58,18 +57,7 @@ class MemoryJobs:
             return not self._thread.is_alive()
         return True
 
-    @staticmethod
-    def _save_summary_snapshot(conn, job_id: str, summary: dict[str, Any] | None) -> None:
-        if summary and summary.get("summary_text"):
-            conn.execute(
-                """INSERT OR IGNORE INTO memory_job_summaries(job_id, summary_text, source_until_message_id)
-                   VALUES (?, ?, ?)""",
-                (job_id, SummaryStore.strip_legacy_prefix(summary["summary_text"]),
-                 summary["source_until_message_id"]),
-            )
-
-    def enqueue_extract(self, session_id: str, until_message_id: int, kind: str = "extract",
-                        summary_snapshot: dict[str, Any] | None = None) -> str | None:
+    def enqueue_extract(self, session_id: str, until_message_id: int, kind: str = "idle") -> str | None:
         if not self.backend.memory_enabled:
             return None
         session = self.backend.store.sessions.get_session(session_id)
@@ -77,8 +65,6 @@ class MemoryJobs:
             return None
         now = time.time()
         with self.backend.store.transaction() as conn:
-            if summary_snapshot is None and kind == "idle":
-                summary_snapshot = self.backend.store.summaries.get_latest_summary(session_id)
             row = conn.execute(
                 "SELECT last_extracted_message_id FROM memory_extraction_state WHERE session_id = ?",
                 (session_id,),
@@ -100,7 +86,6 @@ class MemoryJobs:
             if queued:
                 conn.execute("UPDATE memory_jobs SET until_message_id = MAX(until_message_id, ?), updated_at = ? WHERE id = ?",
                              (until_message_id, now, queued["id"]))
-                self._save_summary_snapshot(conn, queued["id"], summary_snapshot)
                 return str(queued["id"])
             job_id = uuid.uuid4().hex
             conn.execute(
@@ -108,7 +93,6 @@ class MemoryJobs:
                    VALUES (?, 'extract', ?, ?, ?, ?, 'queued', 0, ?, ?)""",
                 (job_id, session_id, session["project_id"], until_message_id, kind, now, now),
             )
-            self._save_summary_snapshot(conn, job_id, summary_snapshot)
             return job_id
 
     def enqueue_remember(self, session_id: str, task: str, until_message_id: int) -> str:
@@ -123,7 +107,6 @@ class MemoryJobs:
                    VALUES (?, 'remember', ?, ?, ?, ?, 'queued', 1, ?, ?)""",
                 (job_id, session_id, session["project_id"], until_message_id, task, now, now),
             )
-            self._save_summary_snapshot(conn, job_id, self.backend.store.summaries.get_latest_summary(session_id))
         return job_id
 
     def notifications(self, session_id: str, after: float) -> dict[str, Any]:
@@ -367,16 +350,9 @@ class MemoryJobs:
             return True
         project_id = session["project_id"]
         end = int(job["until_message_id"])
-        snapshot = self.backend.store.fetchone(
-            "SELECT summary_text, source_until_message_id FROM memory_job_summaries WHERE job_id = ?", (job["id"],),
-        )
-        summary_snapshot = None
-        if snapshot:
-            # 旧快照可能带着展示用包装语，进记忆 Agent 前与展示口径保持一致
-            summary_snapshot = {
-                "summary_text": SummaryStore.strip_legacy_prefix(snapshot["summary_text"]),
-                "source_until_message_id": snapshot["source_until_message_id"],
-            }
+        # 摘要从 session_summaries 版本历史取「边界 <= 任务边界」的那一版：
+        # 任务创建到执行之间又发生压缩时，新版本边界更大、超出本次范围，会被自动排除。
+        summary_snapshot = self.backend.store.summaries.get_summary_for_boundary(session_id, end)
         if kind == "extract":
             row = self.backend.store.fetchone("SELECT last_extracted_message_id FROM memory_extraction_state WHERE session_id = ?", (session_id,))
             previous = int(row["last_extracted_message_id"]) if row else 0

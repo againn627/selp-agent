@@ -99,10 +99,11 @@ COMPACTED_USER_MESSAGE_MAX_TOKENS = 4_000
 # 4. 摘要边界（source_until_message_id）是压缩覆盖到的最后一条消息 id，语义是“闭区间”。
 #    边界之后的原文进上下文，边界及之前的只靠摘要 + 原话回放。
 #    分支、回退、重新编辑都依赖这个语义，改动时三处要一起看。
-# 5. 目前的已知代价：session_summaries 每个会话只保留最新一版（replace_summary 先删后插）。
-#    而分支只能在“摘要边界 <= 分支点”时继承摘要，否则只能丢弃摘要、按原重建全文上下文。
-#    是否保留历史摘要版本供分支选用是独立议题，尚未决定；在此之前不要在这里加隐式兜底，
-#    否则会让摘要覆盖到分支点以外、把分支不该继承的历史也带进去。
+# 5. 摘要历史：session_summaries 追加式保留每一版，不设有效期；
+#    上下文组装取边界最大的最新一版（get_latest_summary），
+#    记忆提取取「边界 <= 任务边界」的版本（get_summary_for_boundary），
+#    分支继承取「边界 <= 分支点」的版本（fork_session）。
+#    三处语义同源：边界更大的摘要会包含任务/分支范围之外的内容，不能引用。
 # 6. 本轮内容永远不进摘要。这个约束没有显式开关，靠切点对齐隐式保证（见 _compact_sync）。
 #    因此“某个用户轮次内检查了很多次都没压缩”是正常现象，不要当成 bug 去放宽切点。
 
@@ -367,14 +368,14 @@ class MemoryManager:
                     candidates, llm=llm, existing_summary=existing_summary
                 )
                 source_until_message_id = candidates[-1]["id"]
-                self.store.summaries.replace_summary(
+                self.store.summaries.save_summary(
                     session_id=session_id,
                     summary_text=summary_text,
                     source_until_message_id=source_until_message_id,
                 )
                 if self.on_compact_saved:
                     try:
-                        self.on_compact_saved(session_id, source_until_message_id, old_summary_row)
+                        self.on_compact_saved(session_id, source_until_message_id)
                     except Exception:
                         self.logger.exception("提交记忆提取任务失败")
                 self.logger.info(
