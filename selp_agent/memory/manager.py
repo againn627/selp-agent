@@ -89,6 +89,23 @@ COMPACTED_USER_MAX_TOKENS = 20_000
 # 单条用户原话回放上限，超过只截断该条并注明完整原文可检索。
 COMPACTED_USER_MESSAGE_MAX_TOKENS = 4_000
 
+# 压缩与摘要的角色分工（改这块之前先读这段）：
+# 1. 摘要（session_summaries.summary_text）只放助手侧的交接说明，不写用户原话；
+# 2. 用户原话不存进摘要表，每次从 messages 表按摘要边界 [1, 边界] 重新取出，
+#    以 role='user' 单独注入。注意：原话可重算，摘要不可重算（调模型生成），
+#    因此摘要不能当成可丢弃的缓存；
+# 3. 压缩只是把原文挤出上下文，原文从未删表：被压消息仍在 messages 里，
+#    靠 history_search / read_conversation_turns / read_tool_result 取回。
+# 4. 摘要边界（source_until_message_id）是压缩覆盖到的最后一条消息 id，语义是“闭区间”。
+#    边界之后的原文进上下文，边界及之前的只靠摘要 + 原话回放。
+#    分支、回退、重新编辑都依赖这个语义，改动时三处要一起看。
+# 5. 目前的已知代价：session_summaries 每个会话只保留最新一版（replace_summary 先删后插）。
+#    而分支只能在“摘要边界 <= 分支点”时继承摘要，否则只能丢弃摘要、按原重建全文上下文。
+#    是否保留历史摘要版本供分支选用是独立议题，尚未决定；在此之前不要在这里加隐式兜底，
+#    否则会让摘要覆盖到分支点以外、把分支不该继承的历史也带进去。
+# 6. 本轮内容永远不进摘要。这个约束没有显式开关，靠切点对齐隐式保证（见 _compact_sync）。
+#    因此“某个用户轮次内检查了很多次都没压缩”是正常现象，不要当成 bug 去放宽切点。
+
 
 class MemoryManager:
     def __init__(
@@ -120,6 +137,10 @@ class MemoryManager:
         self.on_compact_end: Callable[[], None] | None = None
         self.on_prompt_tokens: Callable[[int], None] | None = None
         self.on_compact_saved: Callable[[str, int, dict[str, Any] | None], None] | None = None
+        # 本轮已判定压缩不了时的轮次起点消息 id；同一个 MemoryManager 实例对应一轮用户输入，
+        # 用户发下一条消息会新建实例，标记自然失效。
+        self._compact_skipped_turn_id = 0
+        self._compact_skipped_count = 0
 
     def create_session(self, title: str = "默认会话") -> str:
         return self.store.sessions.create_session(project_id=self.project_id, title=title)
@@ -277,10 +298,29 @@ class MemoryManager:
         all_messages: list[dict[str, Any]],
         llm: Any,
     ) -> bool:
-        """同步压缩历史，完成后才允许当前请求继续。"""
+        """同步压缩历史，完成后才允许当前请求继续。
+
+        压缩时机没有“轮次已结束”的显式开关，靠切点对齐隐式保证：
+        - 切点对齐后必定落在轮次起点（role='user' 且 kind='user'）上，或列表末尾；
+        - 落在末尾（split_idx >= len）说明回溯 keep_tokens 时切进了正在跑的这一轮，
+          没有任何合法切点，于是本次放弃，等用户发下一条消息时再压。
+          正常一轮结束时序列末尾就是新 user 消息，下次检查自然能切。
+        - 本轮内容因此永远不会进摘要，也不会被从上下文移除。
+
+        注意收益口径：一次中途压缩能省的只有「本轮起点之前」那段 token，
+        本轮自身一条也省不掉。所以本轮之前本来就不多时放弃是对的，不是漏压。
+        另外 split_idx <= 0 表示边界之后全部消息加起来还不足 keep_tokens，同样无内容可压。
+        两种放弃都在下一轮开头发言时自然恢复，不属于“压缩卡死”。
+
+        一个常见的误判：看到“本轮内一直 compacted=False”就判定压缩有 bug。
+        实际上这正是设计的行为——本轮不被压缩，是轮次不被拆开的必要条件。
+        判断是否真的有问题，看的是“下一轮开头发言时到底压没压”（日志里的启动同步压缩）。
+        """
         keep_target = self.keep_tokens
         kept_tokens = 0
         split_idx = 0
+        # 从末尾向旧回溯，数满 keep_tokens 就停。注意：keep_tokens 只是“切点落在以前时保留多少原文”，
+        # 不是“本轮之前至少多少才值得压”的门槛；切点落进本轮时保留区是整个本轮，与 keep_tokens 无关。
         for i in range(len(all_messages) - 1, -1, -1):
             msg_tokens = self._estimate_message_tokens(all_messages[i])
             if kept_tokens + msg_tokens > keep_target:
@@ -294,11 +334,17 @@ class MemoryManager:
         # 助手轮次结束，压缩后保留的上下文始终从 user 消息开始。
         # 补充消息（kind='supplement'）也是 role='user'，但属于轮内内容，
         # 不能当成轮次起点，否则会把原始输入和补充切开。
+        # 找不到下一个轮次起点就会一路走到列表末尾，由下面的边界判断放弃本次压缩。
+        # 两个 while 方向不同：第一个向新找（不能把半个轮次留在保留区），
+        # 第二个向旧退（不能把 user 起点切进摘要区）。改任何一个都会破坏“轮次不被拆开”。
         while split_idx < len(all_messages) and not _is_turn_start(all_messages[split_idx]):
             split_idx += 1
         while split_idx > 0 and _is_turn_start(all_messages[split_idx - 1]):
             split_idx -= 1
 
+        # 两种放弃都是“本次不压”，不是错误：
+        # split_idx >= len：切点落进了正在跑的这一轮，等下一轮；
+        # split_idx <= 0：边界之后总量不足 keep_tokens，压了也省不出空间。
         if split_idx <= 0 or split_idx >= len(all_messages):
             return False
         candidates = all_messages[:split_idx]
@@ -356,7 +402,17 @@ class MemoryManager:
         system_prompt: str = "",
         user_input: str = "",
     ) -> bool:
-        """检查上下文大小，超过阈值时同步压缩并返回是否已压缩。"""
+        """检查上下文大小，超过阈值时同步压缩并返回是否已压缩。
+
+        调用时机（两处，都不是“每轮用户输入一次”）：
+        1. build_prompt_messages：用户发消息、组装首轮上下文时；
+        2. agent/loop.py turn > 1：每批工具调用跑完、下一次模型请求前。
+        所以同一个用户轮次内会被反复调用，这也是下面轮次冷却存在的原因。
+
+        门槛口径注意：compact_threshold 比的是整份上下文（摘要+原文+系统提示词+工具 schema），
+        而中途压缩能省下的只有「本轮起点之前」那段。两者口径不同，
+        不能因为 total_tokens 超阈值就断定本次该压。
+        """
         if not llm:
             return False
 
@@ -369,6 +425,24 @@ class MemoryManager:
                 after_message_id=after_message_id,
             )
             recent_dialogue = self._clear_old_tool_results(recent_dialogue)
+
+        # 本轮已在第一次判定中放弃过，本轮内不再重算。
+        # 切点不允许越过本轮起点，所以轮次起点不变，后续不论本轮再多多少内容，
+        # 结论一定还是“不可压”；重复构建上下文和做 tiktoken 估算是纯浪费
+        # （历史日志里单会话可达 195 次白算、每次 167～661ms）。
+        turn_start_id = self._current_turn_start_id(recent_dialogue)
+        if turn_start_id and turn_start_id == self._compact_skipped_turn_id:
+            self._compact_skipped_count += 1
+            self.logger.info(
+                "本轮已判定不可压缩，跳过后继检查: session_id=%s turn_start=%s skipped=%s",
+                session_id,
+                turn_start_id,
+                self._compact_skipped_count,
+            )
+            return False
+        if turn_start_id:
+            self._compact_skipped_turn_id = 0
+            self._compact_skipped_count = 0
 
         total_tokens = (
             self.estimate_context_tokens(session_id, system_prompt, llm, user_input=user_input)
@@ -384,8 +458,21 @@ class MemoryManager:
                 self.compact_threshold,
                 compacted,
             )
+            # 本轮压不了就记下轮次起点，本轮内不再重复尝试。
+            # 标记靠“新建 MemoryManager 实例”失效：chat.py 每轮 create_run 都会新建，
+            # 用户发下一条消息时自然重置，不需要额外的定时器或数据库字段。
+            self._compact_skipped_turn_id = 0 if compacted else turn_start_id
+            self._compact_skipped_count = 0
             return compacted
         return False
+
+    @staticmethod
+    def _current_turn_start_id(messages: list[dict[str, Any]]) -> int:
+        """最后一个轮次起点（原始用户输入）的消息 id；补充消息属于轮内内容，不算轮次起点。"""
+        for message in reversed(messages):
+            if _is_turn_start(message):
+                return int(message.get("id") or 0)
+        return 0
 
     @classmethod
     def _estimate_prompt_tokens(cls, messages: list[dict[str, Any]]) -> int:
@@ -426,6 +513,11 @@ class MemoryManager:
 
         从最新往回选，总预算 COMPACTED_USER_MAX_TOKENS；单条超限只截断该条。
         超预算时丢弃最旧的若干条，返回丢弃条数，由调用方在提示里明说。
+
+        为什么每次现取而不存库：原话在 messages 表里已经完整保存，按摘要边界
+        重取能保证“摘要到哪，原话就回到哪”，不会因为多次压缩叠加出重复内容。
+        代价：原话总量随会话变长而增长，到 20k token 上限后开始丢最旧的段，
+        所以很长会话的早期原话可能只剩摘要里的转述（剩原文靠 history_search）。
         """
         if until_message_id <= 0:
             return [], 0
@@ -519,6 +611,14 @@ class MemoryManager:
         user_input: str,
         llm: Any,
     ) -> list[dict[str, str]]:
+        """组装一次模型请求的完整上下文。
+
+        消息顺序：system 提示词 → 压缩说明（摘要 + 用户原话回放，role='user'）
+        → 摘要边界之后的原文。被压原文不进上下文，但仍在 messages 表里。
+
+        压缩说明故意用 role='user' 而不是 system：放到 system 会让摘要获得高于
+        用户陈述的权重，摘要一旦写错就会压过后面真实的用户话。
+        """
         # 加载最新摘要（一个 session 最多一份总摘要）
         latest_summary = self.store.summaries.get_latest_summary(session_id)
         after_message_id = latest_summary["source_until_message_id"] if latest_summary else 0

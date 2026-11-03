@@ -57,7 +57,15 @@ class SummaryStore:
         summary_text: str,
         source_until_message_id: int,
     ) -> int:
-        """替换该 session 所有摘要为一条新摘要（同一事务内删旧插新）。"""
+        """替换该 session 所有摘要为一条新摘要（同一事务内删旧插新）。
+
+        “一个会话只留最新一版”是有意为之，不是漏写：上下文组装只需要最新那一版。
+        代价是历史版本不保留，而 fork_session 继承摘要要求「边界 <= 分支点」：
+        分支点落在两次压缩之间时，没有任何旧版可以对应，只能丢弃摘要。
+        如果以后要让分支总能继承摘要，应当“新增版本表并保留”，
+        而不是改成“分支时直接沿用最新摘要、把边界推到新会话末尾”：
+        那会让摘要覆盖到分支点以外，把分支本不应继承的历史也带进去。
+        """
         summary_text = self.strip_legacy_prefix(summary_text)
         now = time.time()
         with self.db._lock:

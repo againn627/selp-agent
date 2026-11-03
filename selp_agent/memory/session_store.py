@@ -296,6 +296,17 @@ class SessionStore:
 
         分支点之后的消息、计划、变更记录和 token 统计都不复制；摘要只在边界
         不晚于分支点时随消息一起复制，并把边界映射成新消息 ID。
+
+        为什么必须要求「边界 <= 分支点」：
+        - 摘要的语义是「覆盖 [1, 边界] 的压缩结果」。如果拿来一份边界 > 分支点的摘要，
+          它里面就包含了分支点之后的内容（另一条支线上发生的事），带过去就是脏的。
+        - 但丢弃摘要的代价很重：复制的原文全部失去压缩，新会话会按原重建整份上下文。
+          实例：源会话 63b92310 分支点 94607，当时只剩边界 98718 这一版，
+          于是 4106 条（206 万 token）全量进上下文。
+        - 因此正确方向是保留历史摘要版本，而不是放宽这里的边界判断。
+
+        注意：这里每次只取最新一版（ORDER BY id DESC LIMIT 1），
+        历史版本一旦被 replace_summary 删掉就找不回来了。
         """
         source = self.get_session(session_id)
         if not source:
@@ -406,6 +417,8 @@ class SessionStore:
                     (session_id,),
                 ).fetchone()
                 if summary and 0 < summary["source_until_message_id"] <= message_id:
+                    # 边界映射成新会话里对应的新消息 id。映射不到（说明边界那条没被复制）则保持 0，
+                    # 宁可新会话没有摘要，也不能写入一个指向复制范围以外的边界。
                     boundary = max(
                         (new for old, new in id_map.items() if old <= summary["source_until_message_id"]),
                         default=0,

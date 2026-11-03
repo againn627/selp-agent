@@ -158,6 +158,8 @@ def run_agent_sync(
                 compacted = False
                 # 工具调用批次全部完成后、下一次模型请求前再检查压缩。
                 # 这样不会打断流式思考，也能确保所有 tool_result 都已进入上下文。
+                # 注意：这是“每个 ReAct turn 一次”，不是“每个用户轮次一次”；同一轮内因切点
+                # 无法越过本轮起点而多次放弃是正常的，压缩会在用户发下一条消息时自然发生。
                 if turn > 1 and not is_sub_agent:
                     check_and_compact = getattr(memory, "check_and_compact_sync", None)
                     if callable(check_and_compact) and check_and_compact(
