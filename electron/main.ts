@@ -343,6 +343,39 @@ function setupIPC(): void {
       writeElectronLog(`[notification failed] ${String(error)}`)
     }
   })
+  ipcMain.on('notification:input-required', (event, payload: { sessionId?: unknown; title?: unknown; sessionTitle?: unknown }) => {
+    const window = mainWindow
+    if (!window || window.isDestroyed() || event.sender !== window.webContents || !Notification.isSupported()) return
+    if (typeof payload?.sessionId !== 'string' || !payload.sessionId || payload.sessionId.length > 128) return
+
+    const sessionId = payload.sessionId
+    const title = typeof payload.title === 'string' ? payload.title.slice(0, 160) : ''
+    const sessionTitle = typeof payload.sessionTitle === 'string' ? payload.sessionTitle.slice(0, 80) : ''
+    const notification = new Notification({
+      title: 'Selp Agent · 需要你填写',
+      body: sessionTitle ? `${sessionTitle}\n${title || '有一项信息等待填写'}` : title || '有一项信息等待填写',
+    })
+    activeNotifications.add(notification)
+    notification.on('click', () => {
+      const target = mainWindow
+      if (!target || target.isDestroyed()) return
+      if (target.isMinimized()) target.restore()
+      target.show()
+      target.focus()
+      target.webContents.send('notification:open-session', sessionId)
+    })
+    notification.on('close', () => activeNotifications.delete(notification))
+    notification.on('failed', (_notificationEvent, error) => {
+      activeNotifications.delete(notification)
+      writeElectronLog(`[notification failed] ${error}`)
+    })
+    try {
+      notification.show()
+    } catch (error) {
+      activeNotifications.delete(notification)
+      writeElectronLog(`[notification failed] ${String(error)}`)
+    }
+  })
   ipcMain.handle('window:minimize', () => mainWindow?.minimize())
   ipcMain.handle('window:set-badge', (event, payload: { count?: unknown; image?: unknown } | null) => {
     const window = mainWindow
@@ -357,7 +390,7 @@ function setupIPC(): void {
       window.setOverlayIcon(null, '')
       return
     }
-    window.setOverlayIcon(image, `${count} 个任务已完成`)
+    window.setOverlayIcon(image, `${count} 个待处理`)
   })
   ipcMain.handle('window:maximize', () => {
     if (mainWindow?.isMaximized()) mainWindow.unmaximize()

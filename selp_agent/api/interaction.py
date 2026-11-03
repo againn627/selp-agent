@@ -22,6 +22,12 @@ def interactions(session_id: str):
     return {"requests": get_backend().interactions.list(session_id)}
 
 
+@router.get("/api/interactions/pending")
+def pending_interactions():
+    """跨会话列出等待用户填写的请求，前端用它做侧栏标记、角标和通知。"""
+    return {"requests": get_backend().interactions.list_pending()}
+
+
 @router.post("/api/sessions/{session_id}/interactions/{request_id}")
 def respond(session_id: str, request_id: str, body: FormResponse):
     try:

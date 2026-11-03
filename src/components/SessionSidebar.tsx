@@ -7,6 +7,7 @@ import { useChatStore } from '@/stores/chatStore'
 import { useUIStore } from '@/stores/uiStore'
 import { useNewSessionDraftStore } from '@/stores/newSessionDraftStore'
 import { useSidebarSectionsStore } from '@/stores/sidebarSectionsStore'
+import { useInteractionStore } from '@/stores/interactionStore'
 import { useRecentSessions, lastTalkAt, RECENT_VISIBLE_ROWS } from '@/utils/recentSessions'
 import { activateSession } from '@/utils/openSession'
 import { formatCompactTime, formatFullTime } from '@/utils/timeLabel'
@@ -31,6 +32,8 @@ export default function SessionSidebar() {
   const { showConfirm, openProjectDialog, openSettings, showNotice } = useUIStore()
   const openSearch = useUIStore((state) => state.openSearch)
   const collapsed = useUIStore((state) => state.sidebarCollapsed)
+  // 等用户填写的请求：这些会话不算“还在跑”，改成提示条数。
+  const pendingInputs = useInteractionStore((state) => state.pending)
   const visibleProjects = useMemo(() => projects.filter((project) => project.enabled), [projects])
   const recentSessions = useRecentSessions()
   const recentCollapsed = useSidebarSectionsStore((state) => state.recentCollapsed)
@@ -476,11 +479,13 @@ export default function SessionSidebar() {
                     onBlur={() => setHoveredSession(null)}
                   >
                     <span className="sidebar__item-status">
-                      {session.running
-                        ? <LoaderCircle className="sidebar__running" size={13} aria-label="正在运行" />
-                        : notice
-                          ? <span className={`sidebar__notice sidebar__notice--${notice}`} title={{ completed: '已完成，未查看', stopped: '已停止，未查看', error: '运行出错，未查看' }[notice]} />
-                          : null}
+                      {pendingInputs[session.id]
+                        ? <span className="sidebar__input-dot" title={`${pendingInputs[session.id]} 项信息等待填写`} aria-label={`${pendingInputs[session.id]} 项信息等待填写`} />
+                        : session.running
+                          ? <LoaderCircle className="sidebar__running" size={13} aria-label="正在运行" />
+                          : notice
+                            ? <span className={`sidebar__notice sidebar__notice--${notice}`} title={{ completed: '已完成，未查看', stopped: '已停止，未查看', error: '运行出错，未查看' }[notice]} />
+                            : null}
                     </span>
                     <div className="sidebar__item-info">
                       <div className="sidebar__item-title">{session.title}</div>
@@ -524,7 +529,9 @@ export default function SessionSidebar() {
           {!projectsCollapsed && visibleProjects.map((project) => {
             const projectSessions = sessions.filter((session) => session.project_id === project.hash_id)
             const isExpanded = expanded.has(project.hash_id)
-            const runningCount = projectSessions.filter((session) => session.running).length
+            // 等填写的会话仍然占着一次运行，但对用户来说已经是“撚到你了”，不再算进转圈数。
+            const runningCount = projectSessions.filter((session) => session.running && !pendingInputs[session.id]).length
+            const pendingCount = projectSessions.reduce((sum, session) => sum + (pendingInputs[session.id] || 0), 0)
             return (
               <section
                 className={`sidebar-project ${draggedProjectId === project.hash_id ? 'sidebar-project--dragging' : ''} ${dropTarget?.id === project.hash_id ? `sidebar-project--drop-${dropTarget.position}` : ''} ${sessionDropTarget === project.hash_id ? 'sidebar-project--session-drop' : ''}`}
@@ -556,6 +563,9 @@ export default function SessionSidebar() {
                       <span>{runningCount}</span>
                     </span>
                   )}
+                  {pendingCount > 0 && (
+                    <span className="sidebar__input-count" title={`${pendingCount} 项信息等待填写`}>{pendingCount}</span>
+                  )}
                   <span className="sidebar-project__actions">
                     <button className="sidebar-action" onPointerDown={(event) => { event.stopPropagation(); projectActionPointerDown.current = true }} onPointerUp={() => { projectActionPointerDown.current = false }} onPointerCancel={() => { projectActionPointerDown.current = false }} onClick={(event) => openMenu(event, 'project', project.hash_id)} title="更多项目操作" aria-label={`${project.name} 的更多操作`} aria-haspopup="menu" aria-expanded={menu?.kind === 'project' && menu.id === project.hash_id}><MoreHorizontal size={16} /></button>
                   </span>
@@ -577,15 +587,17 @@ export default function SessionSidebar() {
                       >
                         {/* 状态槽固定宽度：与最近区同一套行布局，标题始终从同一处开始。 */}
                         <span className="sidebar__item-status">
-                          {session.running
-                            ? <LoaderCircle className="sidebar__running" size={13} aria-label="正在运行" />
-                            : sessionNotices[session.id]
-                              ? <span
-                                  className={`sidebar__notice sidebar__notice--${sessionNotices[session.id]}`}
-                                  title={{ completed: '已完成，未查看', stopped: '已停止，未查看', error: '运行出错，未查看' }[sessionNotices[session.id]]}
-                                  aria-label={{ completed: '已完成，未查看', stopped: '已停止，未查看', error: '运行出错，未查看' }[sessionNotices[session.id]]}
-                                />
-                              : null}
+                          {pendingInputs[session.id]
+                            ? <span className="sidebar__input-dot" title={`${pendingInputs[session.id]} 项信息等待填写`} aria-label={`${pendingInputs[session.id]} 项信息等待填写`} />
+                            : session.running
+                              ? <LoaderCircle className="sidebar__running" size={13} aria-label="正在运行" />
+                              : sessionNotices[session.id]
+                                ? <span
+                                    className={`sidebar__notice sidebar__notice--${sessionNotices[session.id]}`}
+                                    title={{ completed: '已完成，未查看', stopped: '已停止，未查看', error: '运行出错，未查看' }[sessionNotices[session.id]]}
+                                    aria-label={{ completed: '已完成，未查看', stopped: '已停止，未查看', error: '运行出错，未查看' }[sessionNotices[session.id]]}
+                                  />
+                                : null}
                         </span>
                         <div className="sidebar__item-info">
                           <div className="sidebar__item-title">{session.title}</div>

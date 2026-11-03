@@ -33,6 +33,8 @@ function UserForm({ request, refresh }: { request: InteractionRequest; refresh: 
       const missing = status === 'submitted' && request.fields.find(field => field.required && field.type === 'multiselect' && !(normalized[field.name] as string[])?.length)
       if (missing) { setError(`请选择“${missing.label}”`); return }
       await api.respondInteraction(request.session_id, request.id, status, normalized, note)
+      // 让侧栏标记和任务栏角标立刻回落，不用等下一轮轮询。
+      window.dispatchEvent(new Event('selp-interactions'))
       setValues({})
       setNote('')
       setOpen(false)

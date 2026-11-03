@@ -20,12 +20,16 @@ import WorkspacePanel from '@/components/WorkspacePanel'
 import BackgroundLayer from '@/components/BackgroundLayer'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { applyTaskBadge } from '@/utils/taskBadge'
+import { useInteractionStore, watchPendingInteractions } from '@/stores/interactionStore'
 
 export default function App() {
   const [ready, setReady] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const currentSessionId = useSessionStore(state=>state.currentSessionId)
   const previewVisible = useWorkspaceStore((state) => state.visible)
+
+  // 等填写的请求一出现就要能被看到：侧栏标记、任务栏角标和系统通知都靠它。
+  useEffect(() => (ready ? watchPendingInteractions() : undefined), [ready])
 
   useEffect(() => {
     const receive = (state: import('@/types').BrowserState) => {useBrowserStore.setState(state);useWorkspaceStore.getState().syncBrowser(state)}
@@ -35,16 +39,23 @@ export default function App() {
 
   useEffect(() => window.electronAPI?.onWorkspaceLink((url) => useWorkspaceStore.getState().open(url)), [])
 
-  // 任务栏角标：只数“已完成且没看”的任务，切进会话后由 store 清掉条目，数字随之回落。
+  // 任务栏角标：待填写用橙色，其余“已完成且没看”用红色；两数相加后按“有待填写就用橙”显示。
   useEffect(() => {
     const sync = () => {
       const notices = useSessionStore.getState().sessionNotices
-      applyTaskBadge(Object.values(notices).filter((outcome) => outcome === 'completed').length)
+      const completed = Object.values(notices).filter((outcome) => outcome === 'completed').length
+      const waiting = useInteractionStore.getState().total
+      applyTaskBadge(completed + waiting, waiting > 0 ? 'input' : 'completed')
     }
     sync()
-    return useSessionStore.subscribe((state, previous) => {
+    const offSession = useSessionStore.subscribe((state, previous) => {
       if (state.sessionNotices !== previous.sessionNotices) sync()
     })
+    const offInteraction = useInteractionStore.subscribe(sync)
+    return () => {
+      offSession()
+      offInteraction()
+    }
   }, [])
 
   // 一旦用户真的在看当前会话（窗口回到前台、关掉设置或弹窗），就把它的未查看标记收掉。

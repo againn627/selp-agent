@@ -52,6 +52,12 @@ class InteractionService:
         rows = self.store.fetchall("SELECT * FROM interactions WHERE session_id = ? ORDER BY created_at", (session_id,))
         return [{**dict(row), "fields": json.loads(row["fields_json"])} for row in rows]
 
+    def list_pending(self) -> list[dict]:
+        """跨会话列出仍在等用户填写的请求，供侧栏标记、任务栏角标和系统通知使用。"""
+        rows = self.store.fetchall(
+            "SELECT id, session_id, title, created_at FROM interactions WHERE status = 'pending' ORDER BY created_at", ())
+        return [dict(row) for row in rows]
+
     def respond(self, request_id: str, session_id: str, status: str, values: dict, note: str = "") -> None:
         with self.lock:
             row = self.store.fetchone("SELECT * FROM interactions WHERE id = ? AND session_id = ?", (request_id, session_id))

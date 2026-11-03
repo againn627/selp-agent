@@ -42,6 +42,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('notification:open-session', listener)
     return () => ipcRenderer.removeListener('notification:open-session', listener)
   },
+  notifyInputRequired: (sessionId: string, title: string, sessionTitle: string) => (
+    ipcRenderer.send('notification:input-required', { sessionId, title, sessionTitle })
+  ),
   minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
   maximizeWindow: () => ipcRenderer.invoke('window:maximize'),
   closeWindow: () => ipcRenderer.invoke('window:close'),

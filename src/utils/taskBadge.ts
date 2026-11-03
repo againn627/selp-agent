@@ -8,7 +8,10 @@
 const SIZE = 64
 const cache = new Map<string, string | null>()
 
-function draw(text: string): string | null {
+/** 待填写用橙色，与已完成（红）一眼分开。 */
+export type TaskBadgeKind = 'completed' | 'input'
+
+function draw(text: string, kind: TaskBadgeKind): string | null {
   const canvas = document.createElement('canvas')
   canvas.width = SIZE
   canvas.height = SIZE
@@ -17,7 +20,7 @@ function draw(text: string): string | null {
   const center = SIZE / 2
   ctx.beginPath()
   ctx.arc(center, center, center - 4, 0, Math.PI * 2)
-  ctx.fillStyle = '#d93b46'
+  ctx.fillStyle = kind === 'input' ? '#d9861b' : '#d93b46'
   ctx.fill()
   // 浅色/深色任务栏上都要看得清，红底外加一圈白描边。
   ctx.lineWidth = 4
@@ -36,18 +39,19 @@ export function taskBadgeText(count: number): string {
   return count > 9 ? '9+' : String(count)
 }
 
-function badgeImage(count: number): string | null {
+function badgeImage(count: number, kind: TaskBadgeKind): string | null {
   const text = taskBadgeText(count)
-  if (cache.has(text)) return cache.get(text) ?? null
-  const image = draw(text)
-  cache.set(text, image)
+  const key = `${kind}:${text}`
+  if (cache.has(key)) return cache.get(key) ?? null
+  const image = draw(text, kind)
+  cache.set(key, image)
   return image
 }
 
 /** count <= 0 表示清除角标。 */
-export function applyTaskBadge(count: number): void {
+export function applyTaskBadge(count: number, kind: TaskBadgeKind = 'completed'): void {
   const api = window.electronAPI
   if (!api?.setTaskBadge) return
-  const image = count > 0 ? badgeImage(count) : null
+  const image = count > 0 ? badgeImage(count, kind) : null
   void api.setTaskBadge(image ? { count, image } : null).catch(() => undefined)
 }

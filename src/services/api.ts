@@ -394,6 +394,8 @@ export function releaseService(kind: string): Promise<{ ok: boolean; error?: str
 }
 
 export const listInteractions = (sessionId: string) => get<{requests: import('@/types').InteractionRequest[]}>(`/api/sessions/${sessionId}/interactions`)
+export interface PendingInteraction { id: string; session_id: string; title: string; created_at: number }
+export const listPendingInteractions = () => get<{requests: PendingInteraction[]}>('/api/interactions/pending')
 export const respondInteraction = (sessionId: string, id: string, status: string, values: Record<string, unknown>, note = '') => post(`/api/sessions/${sessionId}/interactions/${id}`, {status, values, note})
 export const listCredentials = () => get<{credentials: import('@/types').Credential[]}>('/api/credentials')
 export const getCredential = (id: string) => get<import('@/types').Credential>(`/api/credentials/${id}`)
