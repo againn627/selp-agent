@@ -25,7 +25,10 @@ def _tidy(result: dict[str, Any]) -> dict[str, Any]:
         turn.pop("error_message_id", None)
         if turn.get("status") == "completed":
             turn.pop("status", None)
-        for message in turn.get("messages", []):
+        if not isinstance(turn.get("messages"), list):
+            # 降级成轮次坐标时没有 messages 列表，只有 range 和工具调用计数。
+            continue
+        for message in turn["messages"]:
             if not message.get("attachments"):
                 message.pop("attachments", None)
             if message.get("tool_name") is None:
@@ -40,20 +43,10 @@ def _tidy(result: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def _tidy_tool_result(result: dict[str, Any]) -> dict[str, Any]:
-    """只保留内容、总长和翻页位置。"""
-    tidied = {"content": result["content"], "total_chars": result["total_chars"]}
-    if result.get("next_offset") is not None:
-        tidied["next_offset"] = result["next_offset"]
-    if result.get("offset"):
-        tidied["offset"] = result["offset"]
-    return tidied
-
-
-# 单次返回字符上限：超过就明确报错让模型缩小范围，不静默截断
+# 单次返回字符上限：full 超出预算会自动降级，这个上限只用于强制收窄 history_search
 MAX_RESULT_CHARS = 30000
-# 单次可读轮次上限；full 模式带完整过程，限制更严
-TURN_LIMITS = {"io": 5, "full": 2}
+# io 模式一次最多读几轮；full 的轮数不设上限，改为按字符预算逐级降级
+IO_TURN_LIMIT = 5
 
 
 def register_history_tools(registry: ToolRegistry, memory) -> None:
@@ -65,7 +58,7 @@ def register_history_tools(registry: ToolRegistry, memory) -> None:
         if len(text) > MAX_RESULT_CHARS:
             return ToolResult.error(
                 f"本次结果 {len(text)} 字符，超过单次上限 {MAX_RESULT_CHARS}；"
-                "请减小 count（或改用 mode=\"io\"）后重试，不要一次读取过多轮次。",
+                "请减小 limit 后重试，不要一次读取过多结果。",
                 "RESULT_TOO_LARGE",
             )
         return text
@@ -86,31 +79,34 @@ def register_history_tools(registry: ToolRegistry, memory) -> None:
         session_id = (context or {}).get("session_id", "")
         if not session_id:
             return ToolResult.error("缺少会话上下文", "INVALID_CONTEXT")
-        if mode not in TURN_LIMITS:
+        if mode not in {"io", "full"}:
             return ToolResult.error("mode 必须是 io 或 full", "INVALID_ARGUMENT")
         if direction not in {"forward", "backward"}:
             return ToolResult.error("direction 必须是 forward 或 backward", "INVALID_ARGUMENT")
-        count = min(max(int(count), 1), TURN_LIMITS[mode])
+        count = max(int(count), 1)
+        if mode == "io":
+            count = min(count, IO_TURN_LIMIT)
         try:
             result = history.read_turns(
                 session_id, int(anchor_message_id), count, mode, direction, None, None,
+                max_chars=MAX_RESULT_CHARS,
             )
         except ValueError as exc:
             return ToolResult.error(str(exc), "INVALID_ARGUMENT")
-        return _dumps(_tidy(result))
+        return json.dumps(_tidy(result), ensure_ascii=False)
 
-    def read_tool_result(message_id: int, offset: int = 0, max_chars: int = 4000,
-                         context: dict | None = None) -> str | ToolResult:
+    def read_call_records(ids: list[int], part: str = "both", offset: int = 0,
+                          max_chars: int = 4000, context: dict | None = None) -> str | ToolResult:
         session_id = (context or {}).get("session_id", "")
         if not session_id:
             return ToolResult.error("缺少会话上下文", "INVALID_CONTEXT")
         try:
-            result = history.read_tool_result(
-                session_id, int(message_id), max(int(offset), 0), min(max(int(max_chars), 1), 8000),
+            result = history.read_call_records(
+                session_id, ids, part, int(offset), int(max_chars),
             )
         except ValueError as exc:
             return ToolResult.error(str(exc), "INVALID_ARGUMENT")
-        return _dumps(_tidy_tool_result(result))
+        return json.dumps(result, ensure_ascii=False)
 
     registry.register(ToolDef(
         name="history_search",
@@ -142,8 +138,10 @@ def register_history_tools(registry: ToolRegistry, memory) -> None:
         name="read_conversation_turns",
         description=(
             "按轮读取本会话的历史原文，包含已被摘要压缩的部分。"
-            "默认读最近 3 轮的用户输入和最终答复（io）；full 模式额外返回工具调用名称、完整参数"
-            "和工具结果引用，单次最多 2 轮、io 最多 5 轮。"
+            "默认读最近 3 轮的用户输入和最终答复（io，一次最多 5 轮）；"
+            "full 模式额外返回过程，工具调用和它的结果合并成一条记录，参数和结果做了截断，"
+            "带 read_with 的记录可用 read_call_records 读完整内容。"
+            "full 不限制轮数，过程过多时会自动降级并在 truncated_note 里说明。"
             "anchor_message_id 定位轮次（用 history_search 或翻页返回的 turn_id），"
             "不传则读最近轮次；direction 决定向前还是向后。"
             "用 previous_turn_id / next_turn_id 继续翻页，不要重复读同一段。"
@@ -156,9 +154,10 @@ def register_history_tools(registry: ToolRegistry, memory) -> None:
                     "minimum": 0,
                     "description": "定位消息所属轮次，优先使用返回的 turn_id 翻页 ID；不传读最近轮次",
                 },
-                "count": {"type": "integer", "minimum": 1, "maximum": 5,
-                          "description": "轮数：io 最多 5，full 最多 2，默认 3"},
-                "mode": {"type": "string", "enum": ["io", "full"], "description": "io=输入和最终答复，full=含过程"},
+                "count": {"type": "integer", "minimum": 1,
+                          "description": "轮数，默认 3；io 一次最多 5 轮，full 不限"},
+                "mode": {"type": "string", "enum": ["io", "full"],
+                         "description": "io=输入和最终答复，full=含工具调用与结果"},
                 "direction": {"type": "string", "enum": ["forward", "backward"],
                               "description": "forward 向较新轮次，backward 向更早轮次"},
             },
@@ -168,21 +167,25 @@ def register_history_tools(registry: ToolRegistry, memory) -> None:
     ))
 
     registry.register(ToolDef(
-        name="read_tool_result",
+        name="read_call_records",
         description=(
-            "按字符范围读取某条工具结果的原文，包括另存文件的大结果；"
-            "用轮次记录里的 result_message_id 定位，返回 next_offset 继续读取。"
-            "摘要覆盖的旧工具结果同样可以读取。"
+            "读取工具调用的入参与结果原文。ids 可一次传 1–10 个消息 ID，"
+            "传调用记录 ID 或结果记录 ID 都行，后端按同一次调用配对返回。"
+            "part 选 both / args / result，只关心其中一半时用它收窄。"
+            "正文超过 max_chars 时用 offset 配合返回的 next_offset 继续读。"
+            "轮次记录里带 read_with 的条目就是从这里读完整内容。"
         ),
         parameters={
             "type": "object",
             "properties": {
-                "message_id": {"type": "integer", "description": "工具结果消息 ID（result_message_id）"},
-                "offset": {"type": "integer", "minimum": 0},
-                "max_chars": {"type": "integer", "minimum": 1, "maximum": 8000, "description": "默认 4000"},
+                "ids": {"type": "array", "items": {"type": "integer"}, "minItems": 1,
+                        "maxItems": 10, "description": "消息 ID，1–10 个"},
+                "part": {"type": "string", "enum": ["both", "args", "result"], "description": "默认 both"},
+                "offset": {"type": "integer", "minimum": 0, "description": "默认 0"},
+                "max_chars": {"type": "integer", "minimum": 1, "maximum": 15000, "description": "默认 4000"},
             },
-            "required": ["message_id"],
+            "required": ["ids"],
             "additionalProperties": False,
         },
-        handler=read_tool_result,
+        handler=read_call_records,
     ))

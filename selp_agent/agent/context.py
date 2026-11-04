@@ -67,7 +67,7 @@ SYSTEM_PROMPT_TEMPLATE = """\
 
 ## 会话历史
 - 会话摘要只是提纲。回答“之前改了什么、当时怎么定的、具体报错是什么”这类问题时，先 history_search 定位轮次，再用 read_conversation_turns 读原文，不要只凭摘要作答。
-- 需要命令、参数或工具输出细节时，用 mode="full" 或 read_tool_result 取原文。
+- 需要命令、参数或工具输出细节时，用 mode="full" 看过程；轮次里的参数和结果有截断，完整内容用 read_call_records 按消息 ID 定向读取。
 - 结论中引用具体 message_id 或 turn_id，便于核对。
 - 一次提问内不做无目的的反复翻页，同一段内容不重复读取。
 
@@ -229,7 +229,7 @@ def _build_compaction_notice(
         if summary_scope_end > 0:
             blocks.append(
                 "压缩区内的工具调用与工具输出未进摘要：需要改动内容、命令、报错或当时的结论时，"
-                "用 history_search、read_conversation_turns 和 read_tool_result 检索原文，不要只凭交接说明作答。"
+                "用 history_search、read_conversation_turns 和 read_call_records 检索原文，不要只凭交接说明作答。"
             )
 
     return "\n\n".join(blocks)

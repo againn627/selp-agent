@@ -114,7 +114,7 @@ MEMORY_RECALL_PROMPT = """你是 Selp Agent 的记忆查询 Agent。调用方是
 
 三、核对原文
 搜索结果足够回答时直接整理；需要具体做法、原因或结果时，读取最相关事件的正文。
-结论涉及当前代码或当前状态，或者几条事件互相冲突时，读取来源会话核对：默认 io 模式，需要核对中间过程时再用 full。大工具结果仅在必要时用 read_tool_result 定向读取。
+结论涉及当前代码或当前状态，或者几条事件互相冲突时，读取来源会话核对：默认 io 模式，需要核对中间过程时再用 full。full 里的参数和结果做了截断，需要完整入参或输出时用 read_call_records 定向读取。
 翻到 background_summary 后停止向前读取，不推断摘要缺失的细节。
 只检索与任务相关的会话和事件，不随意查看无关消息。
 
@@ -285,7 +285,8 @@ class MemoryAgent:
                        mode: str = "io", direction: str = "forward") -> str:
             until = check_history_access(session_id)
             summary = history_summary(session_id, until)
-            return json.dumps(self.history.read_turns(session_id, anchor_message_id, count, mode, direction, until, summary), ensure_ascii=False)
+            return json.dumps(self.history.read_turns(session_id, anchor_message_id, count, mode, direction, until, summary,
+                                                       max_chars=30000), ensure_ascii=False)
 
         def history_summary(session_id: str, until: int | None) -> dict | None:
             if session_id not in summaries:
@@ -293,21 +294,22 @@ class MemoryAgent:
                 summaries[session_id] = self.history.get_summary(session_id, until, before_message_id=before)
             return summaries[session_id]
 
-        def read_tool_result(session_id: str, message_id: int, offset: int = 0, max_chars: int = 4000) -> str | ToolResult:
+        def read_calls(session_id: str, ids: list[int], part: str = "both", offset: int = 0,
+                       max_chars: int = 4000) -> str | ToolResult:
             until = check_history_access(session_id)
-            if until is not None and message_id > until:
-                return ToolResult.error("该消息晚于本次任务边界")
+            if until is not None and any(item > until for item in ids):
+                return ToolResult.error("其中有消息晚于本次任务边界")
             summary = history_summary(session_id, until)
-            if summary and message_id <= summary["source_until_message_id"]:
-                return ToolResult.error("该消息已被历史摘要覆盖，不能读取更早原文；请用 read_conversation_turns 查看摘要")
-            return json.dumps(self.history.read_tool_result(session_id, message_id, offset, max_chars), ensure_ascii=False)
+            if summary and any(item <= summary["source_until_message_id"] for item in ids):
+                return ToolResult.error("其中有消息已被历史摘要覆盖，不能读取更早原文；请用 read_conversation_turns 查看摘要")
+            return json.dumps(self.history.read_call_records(session_id, ids, part, offset, max_chars), ensure_ascii=False)
 
         definitions = [
             ("read_memory", "读取全局或当前项目的完整长期记忆。返回 content、revision、chars（当前字符数）、max_chars（上限）和 remaining（剩余额度）。", {"scope": {"type": "string", "enum": ["global", "project"]}}, ["scope"], read_scope),
             ("search_event_memories", "事件关键词 OR 查询：用空格分隔 1–8 个完整关键词，匹配标题、摘要、关键词或正文；不扩展同义词。事件记忆全局共享、不区分项目，直接检索即可。默认返回 5 条，最多 10 条。证据足够即停止，不遍历事件列表。", {"query": {"type": "string", "minLength": 1, "maxLength": 200}, "limit": {"type": "integer", "minimum": 1, "maximum": 10}}, ["query"], search_events),
             ("read_event_memory", "读取一条事件的完整内容和来源。", {"event_id": {"type": "string"}}, ["event_id"], read_event),
-            ("read_conversation_turns", "按轮读取未被摘要覆盖的会话；turn_id 通常是用户消息 ID，摘要截断轮次时是剩余首条消息 ID。默认最近 3 轮输入和最终答复；anchor_message_id 定位消息所属轮次（包含该轮）。direction 决定方向，count=0 读取该方向全部可读轮次。full 包含过程但排除思考，大工具结果只给引用。用 previous_turn_id / next_turn_id 翻页。到达摘要边界时返回 background_summary、history_start_reached=true 和 previous_turn_id=null，必须停止向前翻页；直接定位摘要覆盖的旧消息也只返回摘要，不返回旧原文。", {"session_id": {"type": "string"}, "anchor_message_id": {"type": "integer", "description": "定位消息所属轮次；优先使用返回的翻页 ID，不传则取最近轮次"}, "count": {"type": "integer", "minimum": 0, "description": "默认 3 轮；0 表示全部可读轮次，不能跨越摘要边界读取原文"}, "mode": {"type": "string", "enum": ["io", "full"]}, "direction": {"type": "string", "enum": ["forward", "backward"], "description": "forward 向较新轮次，backward 向更早轮次，到摘要为止"}}, ["session_id"], read_turns),
-            ("read_tool_result", "只在需要具体证据时按字符范围读取工具结果原文，包括另存文件的大结果；使用轮次记录中的 result_message_id，返回 next_offset 供继续读取。摘要覆盖的旧工具结果不能读取。", {"session_id": {"type": "string"}, "message_id": {"type": "integer"}, "offset": {"type": "integer", "minimum": 0}, "max_chars": {"type": "integer", "minimum": 1, "maximum": 15000}}, ["session_id", "message_id"], read_tool_result),
+            ("read_conversation_turns", "按轮读取未被摘要覆盖的会话；turn_id 通常是用户消息 ID，摘要截断轮次时是剩余首条消息 ID。默认最近 3 轮输入和最终答复；anchor_message_id 定位消息所属轮次（包含该轮）。direction 决定方向，count=0 读取该方向全部可读轮次。full 包含过程但排除思考，工具调用和它的结果合并成一条，参数和结果做了截断，带 read_with 的用 read_call_records 读完整内容；过程过多时自动降级并在 truncated_note 里说明。用 previous_turn_id / next_turn_id 翻页。到达摘要边界时返回 background_summary、history_start_reached=true 和 previous_turn_id=null，必须停止向前翻页；直接定位摘要覆盖的旧消息也只返回摘要，不返回旧原文。", {"session_id": {"type": "string"}, "anchor_message_id": {"type": "integer", "description": "定位消息所属轮次；优先使用返回的翻页 ID，不传则取最近轮次"}, "count": {"type": "integer", "minimum": 0, "description": "默认 3 轮；0 表示全部可读轮次，不能跨越摘要边界读取原文"}, "mode": {"type": "string", "enum": ["io", "full"]}, "direction": {"type": "string", "enum": ["forward", "backward"], "description": "forward 向较新轮次，backward 向更早轮次，到摘要为止"}}, ["session_id"], read_turns),
+            ("read_call_records", "读取工具调用的入参与结果原文。ids 可一次传 1–10 个消息 ID，传调用记录 ID 或结果记录 ID 都行，后端按同一次调用配对返回。part 选 both / args / result。正文超过 max_chars 时用 offset 配合 next_offset 继续读。摘要覆盖的旧记录不能读取。", {"session_id": {"type": "string"}, "ids": {"type": "array", "items": {"type": "integer"}, "minItems": 1, "maxItems": 10}, "part": {"type": "string", "enum": ["both", "args", "result"]}, "offset": {"type": "integer", "minimum": 0}, "max_chars": {"type": "integer", "minimum": 1, "maximum": 15000}}, ["session_id", "ids"], read_calls),
         ]
 
         if not readonly:

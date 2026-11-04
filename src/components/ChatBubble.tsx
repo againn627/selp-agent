@@ -1,5 +1,5 @@
 import ContentImages from './ContentImages'
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { marked } from 'marked'
 import { deriveStatus } from '@/utils/toolStatus'
 import {
@@ -132,7 +132,7 @@ export function MarkdownContent({ content, className = '', basePath }: { content
     if (preview) return `<img src="${preview}" alt="${alt}" data-local-path="${escapeHtml(filePath)}">`
     return `<span class="markdown-image-placeholder">${preview === null ? '图片无法读取' : '正在加载图片'}：${alt || escapeHtml(filePath)}</span>`
   }
-  const html = marked.parse(normalizeWindowsImageLinks(content), { async: false, renderer: imageRenderer }) as string
+  const html = useMemo(() => marked.parse(normalizeWindowsImageLinks(content), { async: false, renderer: imageRenderer }) as string, [content, basePath, previews])
 
   useEffect(() => {
     for (const filePath of localPaths) {
@@ -253,7 +253,7 @@ const TOOL_DISPLAY: Record<string, ToolDisplayConfig> = {
   remember_memory: { label: '提交记忆', icon: Save },
   history_search: { label: '检索历史', icon: Search },
   read_conversation_turns: { label: '读取历史轮次', icon: BookOpen },
-  read_tool_result: { label: '读取工具结果', icon: FileText },
+  read_call_records: { label: '读取调用记录', icon: FileText },
   plan: { label: '更新计划', icon: Wrench },
 }
 
@@ -513,7 +513,7 @@ function MessageMeta({ content, timestamp, canEdit, onEdit, eventIds, canFork, o
   )
 }
 
-export default function ChatBubble({ bubble, showMeta = true, canEdit, onEdit, canFork, onFork }: Props) {
+function ChatBubbleInner({ bubble, showMeta = true, canEdit, onEdit, canFork, onFork }: Props) {
   if (bubble.role === 'user') return <UserBubble bubble={bubble} showMeta={showMeta} canEdit={canEdit} onEdit={onEdit} />
 
   if (bubble.role === 'assistant') {
@@ -532,6 +532,8 @@ export default function ChatBubble({ bubble, showMeta = true, canEdit, onEdit, c
   if (bubble.role === 'sub_agent') return <SubAgentCard bubble={bubble} />
   return null
 }
+
+export default memo(ChatBubbleInner)
 
 function DisclosureIcon({ expanded }: { expanded: boolean }) {
   return <span className={`disclosure-icon ${expanded ? 'disclosure-icon--open' : ''}`} aria-hidden="true" />
@@ -733,7 +735,7 @@ function SubAgentCard({ bubble }: { bubble: ChatBubbleType }) {
       </button>
       {expanded && hasDetails && (
         <div className="process-item__body process-item__children">
-          {bubble.children?.map((child, index) => <ChatBubble key={child.id || index} bubble={child} showMeta={false} />)}
+          {bubble.children?.map((child, index) => <ChatBubbleInner key={child.id || index} bubble={child} showMeta={false} />)}
           {bubble.final_text && (
             <MarkdownContent content={bubble.final_text} />
           )}
@@ -742,3 +744,4 @@ function SubAgentCard({ bubble }: { bubble: ChatBubbleType }) {
     </div>
   )
 }
+

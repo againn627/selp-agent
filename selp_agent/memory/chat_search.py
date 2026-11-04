@@ -30,7 +30,7 @@ CHAT_SCORE_SQL = "CASE WHEN kind IN (" + ", ".join("'%s'" % kind for kind in CHA
 
 # 这些工具的输出是“读消息”本身（历史检索、全局搜索自己的回显），
 # 里面必然把关键词再列一遍，带工具搜时会把真正的出处顶下去，直接排除。
-ECHO_TOOLS = ("history_search", "read_conversation_turns", "read_tool_result", "search_messages")
+ECHO_TOOLS = ("history_search", "read_conversation_turns", "read_call_records", "search_messages")
 
 
 def _terms(query: str) -> list[str]:

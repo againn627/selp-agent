@@ -11,9 +11,40 @@ from ..config import USER_DATA_DIR
 from ..timefmt import format_timestamp
 
 
-LARGE_RESULT_CHARS = 4000
 # 单次检索返回的条数上限，避免一次把整段历史拉进上下文
 SEARCH_MAX_LIMIT = 20
+
+# full 模式下工具调用和工具结果合成一条记录，参数和结果默认截断，
+# 完整内容用 read_call_records 按消息 ID 定向读取。
+FULL_ARGS_CHARS = 200
+FULL_RESULT_CHARS = 200
+# 预算不够时参数先降到这个长度、再退到 0；完整内容由 read_call_records 查
+FULL_ARGS_MIN = 100
+# full 渲染时工具结果只从库里取这么长，避免为了截断把几十 k 的正文整个读进内存
+FULL_RESULT_HEAD = 1200
+# 截断后的记录里标出完整内容的入口，模型只认这一个工具名
+READ_CALL_TOOL = "read_call_records"
+# read_call_records 单次分页默认长度与上限、单次批量返回的字符预算
+READ_PAGE_DEFAULT = 4000
+READ_PAGE_MAX = 15000
+READ_BUDGET_CHARS = 20000
+READ_BATCH_MAX = 10
+
+
+def _clip(text: str, limit: int) -> tuple[str, bool]:
+    """按字符数截断，返回（正文，是否被截断）。limit<=0 表示不返回正文。"""
+    if limit <= 0:
+        return "", bool(text)
+    if len(text) <= limit:
+        return text, False
+    return text[:limit] + "…", True
+
+
+def _keep_code(row, item: dict[str, Any]) -> None:
+    """code=OK 是每条常态，不占字符；只有失败的 code 对模型有判断价值。"""
+    code = row["code"]
+    if code and code != "OK":
+        item["code"] = code
 
 
 class ConversationHistory:
@@ -89,9 +120,8 @@ class ConversationHistory:
             })
         return turns
 
-    def render(self, session_id: str, turn: dict[str, Any], mode: str = "io") -> dict[str, Any]:
-        if mode not in {"io", "full"}:
-            raise ValueError("mode 必须是 io 或 full")
+    def _turn_rows(self, session_id: str, turn: dict[str, Any], mode: str):
+        """取一轮要渲染的消息：io 只取首尾正文，full 取整轮过程。"""
         if mode == "io":
             ids = []
             if not turn.get("truncated_start"):
@@ -107,39 +137,107 @@ class ConversationHistory:
         else:
             condition = "id >= ? AND id <= ? AND kind != 'thinking'"
             params = (turn["start_message_id"], turn["end_message_id"])
-        rows = self.store.fetchall(
+        return self.store.fetchall(
             """SELECT id, role, kind, created_at, code, attachments, tool_name, tool_call_id, tool_args_json,
                       LENGTH(content) AS total_chars,
-                      CASE WHEN kind = 'tool_result' AND LENGTH(content) > ? THEN '' ELSE content END AS content
+                      CASE WHEN kind = 'tool_result' THEN SUBSTR(content, 1, ?) ELSE content END AS content
                FROM messages WHERE session_id = ? AND """ + condition + " ORDER BY id",
-            (LARGE_RESULT_CHARS, session_id, *params),
+            (FULL_RESULT_HEAD, session_id, *params),
         )
-        messages = []
+
+    def render(self, session_id: str, turn: dict[str, Any], mode: str = "io",
+               args_chars: int = FULL_ARGS_CHARS,
+               result_chars: int = FULL_RESULT_CHARS,
+               rows: list | None = None) -> dict[str, Any]:
+        if mode not in {"io", "full"}:
+            raise ValueError("mode 必须是 io 或 full")
+        if rows is None:
+            rows = self._turn_rows(session_id, turn, mode)
+        if mode == "io":
+            return {**turn, "mode": mode, "messages": [self._io_message(row) for row in rows]}
+        # full：工具调用与结果合成一条证据，时刻放到轮次上，省掉每条消息重复的时间戳。
+        rendered = {**turn, "mode": mode,
+                    "messages": self._full_messages(session_id, rows, args_chars, result_chars)}
+        if rows:
+            rendered["at"] = self._timestamp(rows[0]["created_at"])
+        return rendered
+
+    def _io_message(self, row) -> dict[str, Any]:
+        """一轮的首尾正文；空字段不占位。"""
+        item = {"id": row["id"], "role": row["role"], "kind": row["kind"],
+                "created_at": self._timestamp(row["created_at"]), "content": row["content"]}
+        _keep_code(row, item)
+        attachments = json.loads(row["attachments"] or "[]")
+        if attachments:
+            item["attachments"] = attachments
+        return item
+
+    def _full_messages(self, session_id: str, rows, args_chars: int,
+                       result_chars: int) -> list[dict[str, Any]]:
+        """把一轮过程压成证据列表：同一次工具调用与它的结果合并为一条。
+
+        参数和结果默认截断，被截断或另存文件的记录带 read_with，模型据此用
+        read_call_records 读取完整内容，不需要在轮次里再翻一遍原文。
+        """
+        messages: list[dict[str, Any]] = []
+        index: dict[str, dict[str, Any]] = {}
         for row in rows:
-            item = {key: row[key] for key in ("id", "role", "kind", "created_at", "content", "code")}
-            item["attachments"] = json.loads(row["attachments"] or "[]")
-            if row["kind"] == "tool_call":
-                # 正文是空串（参数全在 tool_args_json），不输出空字段占位
-                item.pop("content", None)
-                item.update(tool_name=row["tool_name"], arguments=json.loads(row["tool_args_json"] or "{}"))
-            elif row["kind"] == "tool_result":
-                path = self._result_path(session_id, row["tool_call_id"] or "")
-                external = path is not None and path.is_file()
-                archived = str(row["content"] or "").startswith("工具结果超过 50000 字符")
-                item["tool_name"] = row["tool_name"]
-                if external or archived or (row["total_chars"] or 0) > LARGE_RESULT_CHARS:
-                    item.pop("content")
-                    item.update(body_omitted=True, result_message_id=row["id"],
-                                stored_chars=row["total_chars"],
-                                read_with="read_tool_result")
-                    if archived and not external:
-                        item["original_unavailable"] = True
+            kind = row["kind"]
+            if kind == "tool_call":
+                arguments = row["tool_args_json"] or "{}"
+                item = {"id": row["id"], "kind": "tool", "tool_name": row["tool_name"] or ""}
+                shown, truncated = _clip(arguments, args_chars)
+                if shown:
+                    item["arguments"] = shown
+                if truncated:
+                    item["arguments_chars"] = len(arguments)
+                    item["read_with"] = READ_CALL_TOOL
+                messages.append(item)
+                if row["tool_call_id"]:
+                    index[row["tool_call_id"]] = item
+                continue
+            if kind == "tool_result":
+                call_id = row["tool_call_id"] or ""
+                item = index.get(call_id)
+                if item is None:
+                    # 调用记录被摘要切在轮外时只剩结果，单独成条仍可读取。
+                    item = {"id": row["id"], "kind": "tool", "tool_name": row["tool_name"] or ""}
+                    messages.append(item)
+                    if call_id:
+                        index[call_id] = item
+                item["result_id"] = row["id"]
+                self._attach_result(session_id, row, item, result_chars)
+                continue
+            item = {"id": row["id"], "role": row["role"], "content": row["content"] or ""}
+            attachments = json.loads(row["attachments"] or "[]")
+            if attachments:
+                item["attachments"] = attachments
+            _keep_code(row, item)
             messages.append(item)
-        return {**turn, "mode": mode, "messages": messages}
+        return messages
+
+    def _attach_result(self, session_id: str, row, item: dict[str, Any], result_chars: int) -> None:
+        """把工具结果并进调用记录；正文超长或另存文件时给出可读的开头 + 完整读取入口。"""
+        body = str(row["content"] or "")
+        total = int(row["total_chars"] or 0)
+        path = self._result_path(session_id, row["tool_call_id"] or "")
+        external = path is not None and path.is_file()
+        archived = body.startswith("工具结果超过 50000 字符")
+        shown, truncated = _clip(body, result_chars)
+        if result_chars > 0:
+            item["result"] = shown
+        # total 比取回来的正文长，说明库里还有更多内容，给读取入口。
+        if truncated or archived or total > len(body):
+            item["result_chars"] = total or None
+            item["read_with"] = READ_CALL_TOOL
+        if archived and not external:
+            item["original_unavailable"] = True
 
     def read_turns(self, session_id: str, anchor_message_id: int = 0, count: int = 3,
                    mode: str = "io", direction: str = "forward",
-                   until_message_id: int | None = None, summary: dict | None = None) -> dict[str, Any]:
+                   until_message_id: int | None = None, summary: dict | None = None,
+                   max_chars: int | None = None) -> dict[str, Any]:
+        """按轮读取原文；full 超出字符预算时逐级降级，不报错让调用方重试。"""
         if count < 0 or direction not in {"forward", "backward"}:
             raise ValueError("count 必须非负；direction 必须是 forward 或 backward")
         if mode not in {"io", "full"}:
@@ -169,9 +267,8 @@ class ConversationHistory:
                     selected = turns[max(0, position - count + 1):position + 1] if count else turns[:position + 1]
         first = turns.index(selected[0]) if selected else 0
         last = turns.index(selected[-1]) if selected else -1
-        return {
+        result = {
             "session_id": session_id,
-            "turns": [self.render(session_id, turn, mode) for turn in selected],
             "previous_turn_id": turns[first - 1]["turn_id"] if selected and first > 0 else None,
             "next_turn_id": turns[0]["turn_id"] if summary_only and turns else (
                 turns[last + 1]["turn_id"] if selected and last + 1 < len(turns) else None),
@@ -179,6 +276,39 @@ class ConversationHistory:
             "summary_boundary_message_id": summary_end or None,
             "history_start_reached": first == 0,
         }
+        # full 的预算从宽到严：先截参数和结果，再只留参数，参数再缩短，最后退到纯索引；
+        # io 只有一轮的首尾正文，不做降级。
+        if mode == "io":
+            return {**result, "turns": [self.render(session_id, turn, "io") for turn in selected]}
+        loaded = [(turn, self._turn_rows(session_id, turn, mode)) for turn in selected]
+        budgets = [(FULL_ARGS_CHARS, FULL_RESULT_CHARS), (FULL_ARGS_CHARS, 0), (FULL_ARGS_MIN, 0), (0, 0)]
+        for args_chars, result_chars in budgets:
+            payload = {**result, "turns": [
+                self.render(session_id, turn, mode, args_chars, result_chars, rows)
+                for turn, rows in loaded
+            ]}
+            size = len(json.dumps(payload, ensure_ascii=False))
+            if max_chars is None or size <= max_chars:
+                return payload
+        # 装不下时只给轮次坐标和工具调用计数，不再逐条列空记录，避免硬报错把路堵死。
+        payload = {**result, "turns": [self._turn_index(turn, rows) for turn, rows in loaded]}
+        payload["truncated_note"] = (
+            "这些轮次的过程记录过多，只返回了轮次坐标和工具调用次数；需要具体过程时"
+            f"缩小 count，或按消息 ID 用 {READ_CALL_TOOL} 定向读取。"
+        )
+        return payload
+
+    def _turn_index(self, turn: dict[str, Any], rows) -> dict[str, Any]:
+        """只给轮次坐标和按工具名聚合的调用次数，不给正文。"""
+        counts: dict[str, int] = {}
+        for row in rows:
+            if row["kind"] == "tool_call":
+                name = row["tool_name"] or "未知工具"
+                counts[name] = counts.get(name, 0) + 1
+        return {"turn_id": turn["turn_id"],
+                "messages": f"#{turn['start_message_id']}–#{turn['end_message_id']}",
+                "at": self._timestamp(rows[0]["created_at"]) if rows else "",
+                "tools": counts}
 
     def context(self, session_id: str, start: int, end: int, summary: dict | None = None,
                 extract: bool = True) -> dict[str, Any]:
@@ -208,25 +338,94 @@ class ConversationHistory:
             "history_start_reached": len(selected) == len(prior),
         }
 
-    def read_tool_result(self, session_id: str, message_id: int, offset: int = 0,
-                         max_chars: int = 4000) -> dict[str, Any]:
-        row = self.store.fetchone(
-            "SELECT kind, content, tool_name, tool_call_id FROM messages WHERE session_id = ? AND id = ?",
-            (session_id, message_id),
+    def read_call_records(self, session_id: str, ids: list[int], part: str = "both",
+                          offset: int = 0, max_chars: int = READ_PAGE_DEFAULT) -> dict[str, Any]:
+        """读取工具调用的入参和结果，支持一次读多条。
+
+        ids 给调用记录 ID 或结果记录 ID 都可以：后端按 tool_call_id 把两半配成
+        一条记录返回。part 选 both / args / result；offset 和 max_chars 控制
+        单条正文的分页，结果另存文件时直接读文件。
+        """
+        wanted = list(dict.fromkeys(int(item) for item in ids or [] if int(item) > 0))
+        if not wanted:
+            raise ValueError("ids 至少要有一个消息 ID")
+        if len(wanted) > READ_BATCH_MAX:
+            raise ValueError(f"一次最多读取 {READ_BATCH_MAX} 条调用记录")
+        if part not in {"both", "args", "result"}:
+            raise ValueError("part 必须是 both、args 或 result")
+        placeholders = ", ".join("?" * len(wanted))
+        rows = self.store.fetchall(
+            f"""SELECT id, kind, content, tool_name, tool_call_id, tool_args_json
+                FROM messages WHERE session_id = ? AND id IN ({placeholders})""",
+            (session_id, *wanted),
         )
-        if not row or row["kind"] != "tool_result":
-            raise ValueError("message_id 必须是该会话的工具结果消息 ID")
+        found = {int(row["id"]): row for row in rows}
+        missing = [item for item in wanted if item not in found]
+        if missing:
+            raise ValueError(f"这些消息不属于本会话：{missing}")
+        # 同一 tool_call_id 的调用与结果两半一起取回，模型给哪一个 ID 都能读到。
+        call_ids = [row["tool_call_id"] for row in rows if row["tool_call_id"]]
+        paired: dict[str, list] = {}
+        if call_ids:
+            marks = ", ".join("?" * len(call_ids))
+            for row in self.store.fetchall(
+                f"""SELECT id, kind, content, tool_name, tool_call_id, tool_args_json
+                    FROM messages WHERE session_id = ? AND tool_call_id IN ({marks})
+                    ORDER BY id""",
+                (session_id, *call_ids),
+            ):
+                paired.setdefault(row["tool_call_id"], []).append(row)
+        page = min(max(int(max_chars), 1), READ_PAGE_MAX,
+                   max(READ_BUDGET_CHARS // len(wanted), 1))
+        start = max(int(offset), 0)
+        records = []
+        for message_id in wanted:
+            row = found[message_id]
+            group = paired.get(row["tool_call_id"] or "", [row])
+            call = next((item for item in group if item["kind"] == "tool_call"), None)
+            result = next((item for item in group if item["kind"] == "tool_result"), None)
+            if call is None and result is None:
+                raise ValueError(f"消息 #{message_id} 不是工具调用或工具结果")
+            record: dict[str, Any] = {
+                "id": int(call["id"]) if call else None,
+                "result_id": int(result["id"]) if result else None,
+                "tool_name": (call or result)["tool_name"] or "",
+            }
+            if part in {"both", "args"}:
+                if call is None:
+                    record["arguments_note"] = "这次调用的入参记录已不在会话里"
+                else:
+                    arguments = str(call["tool_args_json"] or "{}")
+                    record["arguments"], record["arguments_chars"], record["args_next_offset"] = \
+                        self._paginate(arguments, start, page)
+            if part in {"both", "result"}:
+                if result is None:
+                    record["result_note"] = "这次调用没有保存工具结果"
+                else:
+                    body, note = self._call_result_body(session_id, result)
+                    if note:
+                        record["result_note"] = note
+                    else:
+                        record["result"], record["result_chars"], record["next_offset"] = \
+                            self._paginate(body, start, page)
+            records.append(record)
+        return {"records": records}
+
+    def _call_result_body(self, session_id: str, row) -> tuple[str, str]:
+        """工具结果原文：另存到文件时读文件，文件丢了返回说明而不是假装读到。"""
         content = str(row["content"] or "")
         path = self._result_path(session_id, row["tool_call_id"] or "")
         if path is not None and path.is_file():
-            content = path.read_text(encoding="utf-8")
-        elif content.startswith("工具结果超过 50000 字符"):
-            raise ValueError("完整工具结果文件已不存在，无法读取原文")
-        start, size = max(0, offset), min(max(max_chars, 1), 15000)
-        stop = min(len(content), start + size)
-        return {"message_id": message_id, "tool_name": row["tool_name"], "total_chars": len(content),
-                "offset": start, "content": content[start:stop],
-                "next_offset": stop if stop < len(content) else None}
+            return path.read_text(encoding="utf-8"), ""
+        if content.startswith("工具结果超过 50000 字符"):
+            return "", "完整工具结果文件已不存在，只能看到预览"
+        return content, ""
+
+    @staticmethod
+    def _paginate(text: str, start: int, page: int) -> tuple[str, int, int | None]:
+        begin = min(start, len(text))
+        end = min(len(text), begin + page)
+        return text[begin:end], len(text), end if end < len(text) else None
 
     # ------------------------------------------------------------------
     # 历史检索：只在最新摘要覆盖的区间内定位用户输入和最终答复
@@ -277,7 +476,9 @@ class ConversationHistory:
 
     @staticmethod
     def _timestamp(value: Any) -> str:
-        """把 REAL 时间戳转成可读的本地时间，避免模型看到浮点数。"""
+        """把 REAL 时间戳转成可读的本地时间，避免模型看到浮点数；已格式化值原样返回。"""
+        if isinstance(value, str):
+            return value
         return format_timestamp(value)
 
     def _history_index(self, session_id: str, scope_end: int, limit: int, offset: int) -> dict[str, Any]:
