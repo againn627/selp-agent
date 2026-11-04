@@ -38,6 +38,21 @@ from .supplement import (
     format_supplement_text,
 )
 
+# 无副作用、可并发执行的只读工具。写文件、跑命令、提计划等有顺序或副作用，
+# 必须保持顺序屏障；run_shell 可能改盘或启进程，不能并发。
+PARALLEL_READ_TOOLS = frozenset({
+    "read_file",
+    "read_image",
+    "read_skill",
+    "list_files",
+    "glob_files",
+    "grep_files",
+    "history_search",
+    "read_conversation_turns",
+    "read_call_records",
+    "web_fetch",
+})
+
 
 # 安全上限，防止异常情况下无限循环
 class _StopLoop(Exception):
@@ -467,7 +482,7 @@ def _execute_turn(
                         "parallel": bool(
                             not is_sub_agent and llm_factory and name == "call_agent"
                             and runs_in_parallel(str(args.get("agent_type", "")))
-                        ),
+                        ) or (not is_sub_agent and name in PARALLEL_READ_TOOLS),
                     })
                 for call in prepared:
                     _emit(
@@ -553,8 +568,8 @@ def _execute_turn(
                         else ToolResult(display_result, attachments=result.attachments).model_content(),
                     })
 
-                # 相邻的只读探索 Agent 并行；其他工具是顺序屏障。
-                with ThreadPoolExecutor(max_workers=3, thread_name_prefix="explore-agent") as pool:
+                # 相邻的只读工具和只读探索 Agent 并行；写操作、命令仍是顺序屏障。
+                with ThreadPoolExecutor(max_workers=4, thread_name_prefix="tool-parallel") as pool:
                     pending = []
                     for call in prepared:
                         if call["parallel"]:

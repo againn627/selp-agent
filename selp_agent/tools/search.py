@@ -75,6 +75,41 @@ def _entries(output, root: Path, mode: str) -> Iterator[dict]:
             yield {"path": str((root / line).resolve())}
 
 
+def _grouped_content(shown: list[dict]) -> list[dict]:
+    """把命中行按文件分组，路径只出现一次。
+
+    同一次搜索里一个文件常命中几十行，逐条重复绝对路径是纯浪费；分组后
+    路径保持绝对形式，模型可以直接拿去调 read_file，不受搜索根影响。
+    """
+    order: list[str] = []
+    groups: dict[str, list[dict]] = {}
+    for entry in shown:
+        path = entry.get("path", "")
+        if path not in groups:
+            groups[path] = []
+            order.append(path)
+        item: dict = {"line": entry.get("line"), "text": entry.get("text", "")}
+        # kind/text_truncated 取默认值时省略：context_lines=0 时 kind 恒为 match，
+        # 未截断时 text_truncated 恒为 false，逐条写出只是重复恒定值。
+        if entry.get("kind") == "context":
+            item["kind"] = "context"
+        if entry.get("text_truncated"):
+            item["text_truncated"] = True
+        groups[path].append(item)
+    return [{"path": path, "matches": groups[path]} for path in order]
+
+
+def _render_page(metadata: dict, shown: list[dict], mode: str) -> str:
+    """渲染一页结果；content 模式按文件分组，其余模式保持扁平列表。"""
+    if mode == "content":
+        data = {**metadata, "files": _grouped_content(shown)}
+    else:
+        data = {**metadata, "results": shown}
+    if any(entry.get("text_truncated") for entry in shown):
+        data["note"] = "部分超长行仅显示前 4000 字符；请按 path 和 line 调用 read_file 查看原文。"
+    return json.dumps(data, ensure_ascii=False, indent=2)
+
+
 def _result_page(entries: Iterable[dict], *, root: Path, pattern: str, mode: str,
                  offset: int, head_limit: int, include_hidden: bool, respect_ignore: bool,
                  search_path: Path | None = None) -> ToolResult:
@@ -99,10 +134,7 @@ def _result_page(entries: Iterable[dict], *, root: Path, pattern: str, mode: str
     while True:
         metadata.update(returned=len(shown), has_more=has_more,
                         next_offset=offset + len(shown) if has_more else None)
-        data = {**metadata, "results": shown}
-        if any(entry.get("text_truncated") for entry in shown):
-            data["note"] = "部分超长行仅显示前 4000 字符；请按 path 和 line 调用 read_file 查看原文。"
-        text = json.dumps(data, ensure_ascii=False, indent=2)
+        text = _render_page(metadata, shown, mode)
         if len(text) <= _MAX_PAGE_CHARS:
             return ToolResult(text)
         if len(shown) <= 1:
@@ -258,7 +290,8 @@ def register_search_tools(registry: ToolRegistry) -> None:
     registry.register(ToolDef(
         name="grep_files",
         description="按文件内容搜索，支持正则表达式。"
-                    "content 返回绝对路径、真实行号和 match/context；默认每页 50 条。"
+                    "content 按文件分组返回 files: [{path, matches: [{line, text}]}]，path 是绝对路径，可直接传给 read_file；"
+                    "带 context_lines 时上下文行才有 kind=context，行被截断时才有 text_truncated。默认每页 50 条。"
                     "结果按路径排序，head_limit 是全局条目上限（包含上下文行）；has_more=true 时不能视为完整结果。",
         parameters={
             "type": "object",

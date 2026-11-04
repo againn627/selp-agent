@@ -42,16 +42,19 @@ DEDUP_TOOLS = {
     "read_file",
     "read_skill",
     "list_files",
+    # 同参数重搜结果完全相同；一次会话里同一关键词常被反复搜多轮
+    "grep_files",
+    "glob_files",
     # 同参数重读同一段历史内容完全相同，只保留最后一次
     "read_conversation_turns",
     "history_search",
-    "read_tool_result",
+    "read_call_records",
 }
 
 # 会话摘要是写给"接手同一个任务的另一个模型"的交接说明，不是给用户看的报告。
 # 用户原话会在压缩后作为原文另行注入，所以摘要不复述用户要求——转述必错，且与原文重复。
 # 工具调用参数和工具输出属于过程痕迹，原文完整保存在 messages 表里，需要时用
-# history_search / read_conversation_turns / read_tool_result 检索，不必让摘要承载。
+# history_search / read_conversation_turns / read_call_records 检索，不必让摘要承载。
 SUMMARY_RULES = """\
 材料范围：
 - 只依据下面给出的对话正文（用户消息和助手回复），不要引入记忆内容、系统配置或工具输出；
@@ -95,7 +98,7 @@ COMPACTED_USER_MESSAGE_MAX_TOKENS = 4_000
 #    以 role='user' 单独注入。注意：原话可重算，摘要不可重算（调模型生成），
 #    因此摘要不能当成可丢弃的缓存；
 # 3. 压缩只是把原文挤出上下文，原文从未删表：被压消息仍在 messages 里，
-#    靠 history_search / read_conversation_turns / read_tool_result 取回。
+#    靠 history_search / read_conversation_turns / read_call_records 取回。
 # 4. 摘要边界（source_until_message_id）是压缩覆盖到的最后一条消息 id，语义是“闭区间”。
 #    边界之后的原文进上下文，边界及之前的只靠摘要 + 原话回放。
 #    分支、回退、重新编辑都依赖这个语义，改动时三处要一起看。
@@ -847,7 +850,7 @@ class MemoryManager:
                 return existing_summary.strip()
             return (
                 "（本段历史只有工具调用、记忆查询和推理过程，没有用户提问或助手答复正文；"
-                "需要细节时用 history_search、read_conversation_turns 和 read_tool_result 检索原文。）"
+                "需要细节时用 history_search、read_conversation_turns 和 read_call_records 检索原文。）"
             )
 
         if existing_summary and existing_summary.strip():
@@ -894,7 +897,7 @@ class MemoryManager:
             self.logger.warning("摘要模型返回空正文，沿用原摘要")
             return (existing_summary or "").strip() or (
                 "（本段历史的摘要生成失败，仅有工具调用和推理过程；需要细节时用 history_search、"
-                "read_conversation_turns 和 read_tool_result 检索原文。）"
+                "read_conversation_turns 和 read_call_records 检索原文。）"
             )
         # 只存正文；展示时的【当前会话摘要】标题与检索提示由 build_context 统一添加。
         return cleaned
