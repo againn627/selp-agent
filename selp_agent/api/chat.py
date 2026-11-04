@@ -132,29 +132,23 @@ def _callbacks(bridge: _EventBridge) -> dict[str, Any]:
     }
 
 
-@router.post("/api/sessions/{session_id}/messages")
-async def send_message(session_id: str, req: SendMessageReq) -> StreamingResponse:
-    backend = get_backend()
-    attachments = _prepare_attachments(req.attachments)
-    text = req.text.strip()
-    if not text and not attachments:
-        raise HTTPException(400, "消息内容不能为空")
-    try:
-        run = backend.create_run(session_id)
-    except ValueError as exc:
-        raise HTTPException(409 if "正在运行" in str(exc) else 400, str(exc)) from exc
+def _stream_run(
+    backend,
+    run,
+    session_id: str,
+    text: str,
+    message_id: int,
+    user_event: dict | None,
+) -> StreamingResponse:
+    """启动 Agent 并把事件流回给前端。
 
-    try:
-        message_id = run.memory.record_user_message(session_id, text, attachments)
-        # 新一轮请求开始后，旧上下文值只保留在前端暂时展示；完成后由实际 usage 或估算值覆盖。
-        run.memory.store.sessions.invalidate_context_tokens(session_id)
-    except Exception:
-        backend.run_manager.finish(run.run_id, "error", "保存用户消息失败")
-        raise
-
+    user_event 为 None 表示本条 SSE 不新增用户消息（重试沿用已有的一轮），
+    此时 text 为空，模型直接接着上一次失败前落库的上下文继续请求。
+    """
     event_queue: queue.Queue = queue.Queue()
     bridge = _EventBridge(event_queue, run.run_id, run.project.project_id, session_id)
-    bridge._put({"type": "user_message", "message_id": message_id, "text": text, "attachments": attachments})
+    if user_event is not None:
+        bridge._put({"type": "user_message", "message_id": message_id, **user_event})
 
     # 补充消息与当前 SSE 流共用同一队列；落库在交付那一刻发生，保证 DB 顺序
     # 等于模型实际看到的顺序。
@@ -253,6 +247,61 @@ async def send_message(session_id: str, req: SendMessageReq) -> StreamingRespons
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Run-Id": run.run_id},
     )
+
+
+@router.post("/api/sessions/{session_id}/messages")
+async def send_message(session_id: str, req: SendMessageReq) -> StreamingResponse:
+    backend = get_backend()
+    attachments = _prepare_attachments(req.attachments)
+    text = req.text.strip()
+    if not text and not attachments:
+        raise HTTPException(400, "消息内容不能为空")
+    try:
+        run = backend.create_run(session_id)
+    except ValueError as exc:
+        raise HTTPException(409 if "正在运行" in str(exc) else 400, str(exc)) from exc
+
+    try:
+        message_id = run.memory.record_user_message(session_id, text, attachments)
+        # 新一轮请求开始后，旧上下文值只保留在前端暂时展示；完成后由实际 usage 或估算值覆盖。
+        run.memory.store.sessions.invalidate_context_tokens(session_id)
+    except Exception:
+        backend.run_manager.finish(run.run_id, "error", "保存用户消息失败")
+        raise
+    return _stream_run(
+        backend, run, session_id, text, message_id,
+        {"text": text, "attachments": attachments},
+    )
+
+
+@router.post("/api/sessions/{session_id}/retry")
+async def retry_session(session_id: str) -> StreamingResponse:
+    """重试失败的那一轮：不新建用户消息，接着本轮已有上下文继续请求。"""
+    backend = get_backend()
+    sessions = backend.store.sessions
+    if not sessions.get_session(session_id):
+        raise HTTPException(404, "会话不存在")
+    last_kind = sessions.get_last_message_kind(session_id)
+    # error：末尾是失败记录；user：消息刚落库、还没产生任何回复（启动失败或流断开）。
+    # 两者都说明这一轮停在半路，可以接着已有上下文继续请求。正在跑的任务前面已由 create_run 拦住。
+    if last_kind not in ("error", "user"):
+        raise HTTPException(409, "只有执行失败的轮次可以重试")
+    last_user = sessions.get_last_user_message(session_id)
+    if not last_user:
+        raise HTTPException(400, "没有可重试的对话")
+    try:
+        run = backend.create_run(session_id)
+    except ValueError as exc:
+        raise HTTPException(409 if "正在运行" in str(exc) else 400, str(exc)) from exc
+    try:
+        # 重试成功后不应继续挂着旧的失败提示；重试再失败会重新落一条。
+        sessions.drop_last_error_message(session_id)
+        # 重试复用这一轮，上下文 token 同样需要重新估算。
+        run.memory.store.sessions.invalidate_context_tokens(session_id)
+    except Exception:
+        backend.run_manager.finish(run.run_id, "error", "重试准备失败")
+        raise
+    return _stream_run(backend, run, session_id, "", last_user["id"], None)
 
 
 @router.post("/api/sessions/{session_id}/supplement")

@@ -267,7 +267,7 @@ function buildTurnUnits(segments: TurnSegment[], active: boolean): TurnUnit[] {
  * 一轮对话只有一个状态标题：状态、用时、总步骤都按整轮算，
  * 补充只把这一轮切成几段过程，不再各自冒出第二个“已完成”。
  */
-function TurnProcess({ segments, active, paused, stopped, failed, startedAt, completedAt, canFork, onFork }: {
+function TurnProcess({ segments, active, paused, stopped, failed, startedAt, completedAt, canFork, onFork, canRetry, onRetry }: {
   segments: TurnSegment[]
   active: boolean
   paused: boolean
@@ -277,6 +277,8 @@ function TurnProcess({ segments, active, paused, stopped, failed, startedAt, com
   completedAt?: number
   canFork: boolean
   onFork: (messageId: number) => void
+  canRetry: boolean
+  onRetry: () => void
 }) {
   const [expanded, setExpanded] = useState(true)
   const [now, setNow] = useState(() => Date.now() / 1000)
@@ -359,7 +361,12 @@ function TurnProcess({ segments, active, paused, stopped, failed, startedAt, com
         )
       })}
       {errorText && !active && (
-        <div className="turn-error" role="status">{errorText}</div>
+        <div className="turn-error" role="status">
+          <span className="turn-error__text">{errorText}</span>
+          {canRetry && (
+            <button type="button" className="turn-error__retry" onClick={onRetry} title="沿本轮上下文继续请求">重试</button>
+          )}
+        </div>
       )}
     </>
   )
@@ -373,11 +380,14 @@ interface TurnSectionProps {
   failed: boolean
   canEdit: boolean
   flash: boolean
+  /** 最后一轮：只有它才能重试（接着本轮上下文继续请求）。 */
+  isLastTurn: boolean
   change?: api.ChangeSummary
   sessionId: string
   registerTurn: (id: number, node: HTMLElement | null) => void
   onFork: (messageId: number) => void
   onEdit: (messageId: number, content: string) => void
+  onRetry: () => void
 }
 
 /**
@@ -385,7 +395,7 @@ interface TurnSectionProps {
  * 不去重建几百个轮次的 DOM 与派生数据。
  */
 const TurnSection = memo(function TurnSection({
-  turn, active, paused, stopped, failed, canEdit, flash, change, sessionId, registerTurn, onFork, onEdit,
+  turn, active, paused, stopped, failed, canEdit, flash, isLastTurn, change, sessionId, registerTurn, onFork, onEdit, onRetry,
 }: TurnSectionProps) {
   const segments = useMemo(() => segmentTurn(turn.items), [turn.items])
   const lastItem = turn.items[turn.items.length - 1]
@@ -417,6 +427,9 @@ const TurnSection = memo(function TurnSection({
         // 分支只受这一轮是否还在跑影响：历史轮次即使整会话仍在运行也照常给按钮。
         canFork={!active}
         onFork={onFork}
+        // 重试只在最后一轮：只能接着本轮最新的上下文继续请求。
+        canRetry={!active && isLastTurn}
+        onRetry={onRetry}
       />
       {turn.user?.message_id && change && <ChangeReview sessionId={sessionId} summary={change} />}
     </section>
@@ -438,6 +451,7 @@ export default function ChatPanel() {
   const loadUntilMessage = useChatStore((state) => state.loadUntilMessage)
   const turnSummaries = useChatStore((state) => state.turnSummaries)
   const startEditing = useChatStore((state) => state.startEditing)
+  const retryMessage = useChatStore((state) => state.retryMessage)
   const messageSessionId = useChatStore((state) => state.messageSessionId)
   const currentSessionId = useSessionStore((state) => state.currentSessionId)
   const draftActive = useNewSessionDraftStore((state) => state.active)
@@ -808,6 +822,11 @@ export default function ChatPanel() {
     if (currentSessionId) startEditing(currentSessionId, messageId, content)
   }, [currentSessionId, startEditing])
 
+  // 重试也包一层保住引用稳定：它会直接透传给 memo 化的每一轮。
+  const retryLastTurn = useCallback(() => {
+    if (currentSessionId) void retryMessage(currentSessionId)
+  }, [currentSessionId, retryMessage])
+
   const jumpToTurn = async (messageId: number) => {
     if (!currentSessionId) return
     // 导航条上的 id 是用户消息的 message_id，而 turnRefs 用气泡内部 id 作键，
@@ -912,11 +931,13 @@ export default function ChatPanel() {
                   failed={failed}
                   canEdit={canEdit}
                   flash={flashTurnId === turn.id}
+                  isLastTurn={lastTurn}
                   change={turn.user?.message_id ? changes[turn.user.message_id] : undefined}
                   sessionId={currentSessionId}
                   registerTurn={registerTurn}
                   onFork={requestFork}
                   onEdit={editTurn}
+                  onRetry={retryLastTurn}
                 />
               )
             })}

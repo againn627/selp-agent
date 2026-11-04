@@ -210,6 +210,7 @@ interface ChatState {
   withdrawSupplement: (sessionId: string, pendingId: number) => Promise<boolean>
   consumeRejectedSupplement: (sessionId: string, id: number) => void
   stopMessage: (sessionId: string) => Promise<void>
+  retryMessage: (sessionId: string) => Promise<void>
   startEditing: (sessionId: string, messageId: number, content: string) => void
   cancelEditing: () => void
   rewindMessage: (sessionId: string, messageId: number) => Promise<void>
@@ -243,6 +244,84 @@ function view(chat: SessionChat, sessionId: string) {
 export const useChatStore = create<ChatState>((set, get) => {
   const sync = (sessionId: string) => {
     if (useSessionStore.getState().currentSessionId === sessionId) set(view(chatFor(sessionId), sessionId))
+  }
+
+  /**
+   * 发起一次 Agent 请求并消费它的 SSE 流。发新消息和重试失败轮次走同一条链路，
+   * 区别只在请求地址与请求体。
+   */
+  const runChat = async ({ sessionId, path, body, onStarted }: {
+    sessionId: string
+    path: string
+    body: unknown
+    onStarted?: () => void
+  }) => {
+    const chat = chatFor(sessionId)
+    if (chat.loading) return
+    chat.loading = true
+    chat.statusText = '思考中...'
+    chat.thinkingId = null
+    chat.assistantId = null
+    chat.toolIds.clear()
+    chat.subAgents.clear()
+    chat.pendingSupplements = []
+    chat.paused = false
+    useSessionStore.getState().setSessionRunning(sessionId, true)
+    // 开跑就把它顶到“最近”最前面：不等任务结束、也不等列表刷新。
+    useSessionStore.getState().markSessionTalked(sessionId)
+    sync(sessionId)
+
+    const controller = new AbortController()
+    controllers.set(sessionId, controller)
+    try {
+      const response = await fetch(`${api.getBackendUrl()}${path}`, {
+        method: 'POST', headers: { ...api.backendHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify(body), signal: controller.signal,
+      })
+      if (!response.ok) {
+        const detail = await response.text().catch(() => response.statusText)
+        get().handleSSEEvent(sessionId, { type: 'error', error: `请求失败: ${response.status} ${detail}` })
+        return
+      }
+      onStarted?.()
+      const reader = response.body?.getReader()
+      if (!reader) throw new Error('无法读取响应流')
+      const decoder = new TextDecoder()
+      let buffer = ''
+      let terminal = false
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        const lines = buffer.split('\n')
+        buffer = lines.pop() || ''
+        for (const line of lines) {
+          const trimmed = line.trim()
+          if (!trimmed.startsWith('data: ')) continue
+          try {
+            const event = JSON.parse(trimmed.slice(6)) as SSEEvent
+            if (event.type === 'finished' || event.type === 'error' || event.type === 'cancelled') terminal = true
+            get().handleSSEEvent(sessionId, event)
+          } catch (error) {
+            window.electronAPI?.logError(`SSE event parse failed: session=${sessionId} error=${String(error)}`)
+          }
+        }
+      }
+      if (!terminal && !controller.signal.aborted) {
+        get().handleSSEEvent(sessionId, { type: 'error', error: '服务器连接已断开，未收到完整响应' })
+      }
+    } catch (error: any) {
+      if (error?.name !== 'AbortError') get().handleSSEEvent(sessionId, { type: 'error', error: error?.message || String(error) })
+    } finally {
+      controllers.delete(sessionId)
+      // The backend closes the SSE stream only after it clears the run's
+      // running state. Refreshing on the earlier "finished" event races it.
+      try {
+        await useSessionStore.getState().fetchSessions()
+      } catch {
+        // The local terminal event has already updated this session's status.
+      }
+    }
   }
 
   const updateSubChildren = (chat: SessionChat, bubbleId: number, updater: (children: ChatBubble[]) => ChatBubble[]) => {
@@ -343,82 +422,36 @@ export const useChatStore = create<ChatState>((set, get) => {
     },
 
     sendMessage: async (sessionId, text, attachments = []) => {
-      const chat = chatFor(sessionId)
-      if (chat.loading) return
-      chat.loading = true
-      chat.statusText = '思考中...'
-      chat.thinkingId = null
-      chat.assistantId = null
-      chat.toolIds.clear()
-      chat.subAgents.clear()
-      chat.pendingSupplements = []
-      chat.paused = false
-      useSessionStore.getState().setSessionRunning(sessionId, true)
-      // 开跑就把它顶到“最近”最前面：不等任务结束、也不等列表刷新。
-      useSessionStore.getState().markSessionTalked(sessionId)
-      sync(sessionId)
-
       const title = useSessionStore.getState().sessions.find((session) => session.id === sessionId)?.title || ''
       const shouldGenerateTitle = ['默认会话', '新会话', ''].includes(title.trim())
-      const controller = new AbortController()
-      controllers.set(sessionId, controller)
-      try {
-        const response = await fetch(`${api.getBackendUrl()}/api/sessions/${sessionId}/messages`, {
-          method: 'POST', headers: { ...api.backendHeaders(), 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text, attachments }), signal: controller.signal,
-        })
-        if (!response.ok) {
-          const detail = await response.text().catch(() => response.statusText)
-          get().handleSSEEvent(sessionId, { type: 'error', error: `请求失败: ${response.status} ${detail}` })
-          return
-        }
-        if (shouldGenerateTitle) {
-          void api.generateSessionTitle(sessionId, text).then(({ title: generated }) => {
-            const sessionStore = useSessionStore.getState()
-            const currentTitle = sessionStore.sessions.find((session) => session.id === sessionId)?.title.trim()
-            if (generated && (currentTitle === '' || currentTitle === '默认会话' || currentTitle === '新会话')) {
-              sessionStore.updateSessionTitle(sessionId, generated)
-            }
-          }).catch(() => undefined)
-        }
-        const reader = response.body?.getReader()
-        if (!reader) throw new Error('无法读取响应流')
-        const decoder = new TextDecoder()
-        let buffer = ''
-        let terminal = false
-        while (true) {
-          const { done, value } = await reader.read()
-          if (done) break
-          buffer += decoder.decode(value, { stream: true })
-          const lines = buffer.split('\n')
-          buffer = lines.pop() || ''
-          for (const line of lines) {
-            const trimmed = line.trim()
-            if (!trimmed.startsWith('data: ')) continue
-            try {
-              const event = JSON.parse(trimmed.slice(6)) as SSEEvent
-              if (event.type === 'finished' || event.type === 'error' || event.type === 'cancelled') terminal = true
-              get().handleSSEEvent(sessionId, event)
-            } catch (error) {
-              window.electronAPI?.logError(`SSE event parse failed: session=${sessionId} error=${String(error)}`)
-            }
+      await runChat({ sessionId, path: `/api/sessions/${sessionId}/messages`, body: { text, attachments }, onStarted: () => {
+        if (!shouldGenerateTitle) return
+        void api.generateSessionTitle(sessionId, text).then(({ title: generated }) => {
+          const sessionStore = useSessionStore.getState()
+          const currentTitle = sessionStore.sessions.find((session) => session.id === sessionId)?.title.trim()
+          if (generated && (currentTitle === '' || currentTitle === '默认会话' || currentTitle === '新会话')) {
+            sessionStore.updateSessionTitle(sessionId, generated)
           }
-        }
-        if (!terminal && !controller.signal.aborted) {
-          get().handleSSEEvent(sessionId, { type: 'error', error: '服务器连接已断开，未收到完整响应' })
-        }
-      } catch (error: any) {
-        if (error?.name !== 'AbortError') get().handleSSEEvent(sessionId, { type: 'error', error: error?.message || String(error) })
-      } finally {
-        controllers.delete(sessionId)
-        // The backend closes the SSE stream only after it clears the run's
-        // running state. Refreshing on the earlier "finished" event races it.
-        try {
-          await useSessionStore.getState().fetchSessions()
-        } catch {
-          // The local terminal event has already updated this session's status.
-        }
+        }).catch(() => undefined)
+      } })
+    },
+
+    retryMessage: async (sessionId) => {
+      const chat = chatFor(sessionId)
+      if (chat.loading) return
+      // 重试沿用本轮：只有末尾仍停在失败记录上才接着请求。
+      const last = chat.bubbles[chat.bubbles.length - 1]
+      if (!last?.error) {
+        useUIStore.getState().showNotice('只有执行失败结束的轮次可以重试', 'error')
+        return
       }
+      // 后端同样会撤掉这条失败记录（重试再失败会重新落一条），
+      // 先把末尾的失败气泡摘掉，否则重试成功后这一轮仍显示“执行失败”。
+      while (chat.bubbles.length && chat.bubbles[chat.bubbles.length - 1].error) {
+        chat.bubbles = chat.bubbles.slice(0, -1)
+      }
+      sync(sessionId)
+      await runChat({ sessionId, path: `/api/sessions/${sessionId}/retry`, body: {} })
     },
 
     stopMessage: async (sessionId) => {

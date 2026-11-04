@@ -519,6 +519,9 @@
 
 /* 失败原因：已落库，重载会话后仍显示在这一轮末尾。 */
 .turn-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
   margin: 2px 0 0;
   padding: 9px 12px;
   border: 1px solid #f1cdd1;
@@ -527,8 +530,33 @@
   color: var(--red);
   font-size: var(--font-sm);
   line-height: 1.6;
+}
+
+.turn-error__text {
+  flex: 1;
+  min-width: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* 重试：接着本轮已有上下文继续请求，不重复发用户消息。 */
+.turn-error__retry {
+  flex: 0 0 auto;
+  align-self: flex-start;
+  padding: 1px 8px;
+  border: 1px solid color-mix(in srgb, var(--red) 28%, transparent);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--red);
+  font-size: var(--font-xs);
+  line-height: 1.6;
+  cursor: pointer;
+  transition: background var(--transition), border-color var(--transition);
+}
+
+.turn-error__retry:hover {
+  border-color: var(--red);
+  background: color-mix(in srgb, var(--red) 8%, transparent);
 }
 
 .process-step-group__summary {

@@ -257,6 +257,54 @@ class SessionStore:
         )
         return self._row_to_message(row) if row else None
 
+    def get_last_user_message(self, session_id: str) -> dict[str, Any] | None:
+        """取最近一条用户消息：重试要沿用它作为这一轮的起点。"""
+        row = self.db.fetchone(
+            """
+            SELECT id, role, kind, content, code, attachments, event_ids, tool_name, tool_args_json, tool_call_id, sub_session_id, created_at
+            FROM messages
+            WHERE session_id = ? AND role = 'user' AND kind = 'user'
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (session_id,),
+        )
+        return self._row_to_message(row) if row else None
+
+    def get_last_message_kind(self, session_id: str) -> str | None:
+        """最后一条消息的 kind：kind='error' 表示这轮以执行失败结束，可以重试。"""
+        row = self.db.fetchone(
+            """
+            SELECT kind FROM messages
+            WHERE session_id = ?
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (session_id,),
+        )
+        return row["kind"] if row else None
+
+    def drop_last_error_message(self, session_id: str) -> int | None:
+        """删掉末尾的失败提示（kind='error'）。
+
+        它只是界面提示，不进模型上下文也不进摘要；重试这一轮时一并撤掉，
+        否则重试成功后界面还会挂着“执行失败”。重试再失败会重新落一条。
+        """
+        row = self.db.fetchone(
+            """
+            SELECT id, kind FROM messages
+            WHERE session_id = ?
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (session_id,),
+        )
+        if not row or row["kind"] != "error":
+            return None
+        self.db.execute("DELETE FROM messages WHERE id = ?", (row["id"],))
+        self.logger.info("重试前撤掉失败提示: session_id=%s message_id=%s", session_id, row["id"])
+        return int(row["id"])
+
     def rewind_latest_user_message(
         self,
         session_id: str,
