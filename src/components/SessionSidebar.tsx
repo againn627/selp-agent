@@ -25,6 +25,9 @@ function formatRelativeTime(timestamp?: number): string {
 
 type SidebarMenu = { kind: 'project' | 'session'; id: string; top: number; left: number }
 
+/** 悬停多久才弹预览：太短会让滚动时鼠标掠过就弹，太长又显得迟。 */
+const SESSION_PREVIEW_DELAY = 350
+
 export default function SessionSidebar() {
   const { sessions, currentSessionId, sessionNotices, startNewSession, deleteSession, archiveSession, moveSession, updateSessionTitle } = useSessionStore()
   const { projects, currentProjectHashId, selectProject, reorderProjects, fetchProjects, setProjectEnabled } = useAppStore()
@@ -43,6 +46,17 @@ export default function SessionSidebar() {
   const recentHeight = useSidebarSectionsStore((state) => state.recentHeight)
   const setRecentHeight = useSidebarSectionsStore((state) => state.setRecentHeight)
   const projectNames = useMemo(() => new Map(projects.map((project) => [project.hash_id, project.name])), [projects])
+  // 每个项目一行，原来逐项目 sessions.filter 是 O(项目×会话)，而且每次重渲染都重算；
+  // 改成一次性分组，会话或项目变了才重建。
+  const sessionsByProject = useMemo(() => {
+    const grouped = new Map<string, Session[]>()
+    for (const session of sessions) {
+      const list = grouped.get(session.project_id)
+      if (list) list.push(session)
+      else grouped.set(session.project_id, [session])
+    }
+    return grouped
+  }, [sessions])
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [draggedProjectId, setDraggedProjectId] = useState<string | null>(null)
   const [dropTarget, setDropTarget] = useState<{ id: string; position: 'before' | 'after' } | null>(null)
@@ -54,6 +68,10 @@ export default function SessionSidebar() {
   const [editingSession, setEditingSession] = useState<{ id: string; title: string } | null>(null)
   const [savingTitleId, setSavingTitleId] = useState<string | null>(null)
   const projectPreviewTimer = useRef<number | null>(null)
+  // 会话悬停预览也要延迟：侧栏滚动时鼠标会一路滑过很多行，
+  // 每行都立刻 setHoveredSession 就会带着整个侧栏跟着重渲染。
+  const sessionPreviewTimer = useRef<number | null>(null)
+  const sessionPreviewRaf = useRef(0)
   const recentListRef = useRef<HTMLDivElement | null>(null)
   /** 拖动中的临时高度；松开鼠标才写回 store。 */
   const recentDrag = useRef<{ startY: number; startHeight: number; full: number; min: number; height: number } | null>(null)
@@ -124,8 +142,23 @@ export default function SessionSidebar() {
     }
   }, [hoveredProject])
 
+  // 预览浮层是 position: fixed，不跟着列表滚：一旦列表开始滚就收起，
+  // 否则它会挂着不动、还跟着重绘。
+  useEffect(() => {
+    if (!hoveredSession) return
+    const close = () => setHoveredSession(null)
+    window.addEventListener('scroll', close, true)
+    window.addEventListener('resize', close)
+    return () => {
+      window.removeEventListener('scroll', close, true)
+      window.removeEventListener('resize', close)
+    }
+  }, [hoveredSession])
+
   useEffect(() => () => {
     if (projectPreviewTimer.current !== null) window.clearTimeout(projectPreviewTimer.current)
+    if (sessionPreviewTimer.current !== null) window.clearTimeout(sessionPreviewTimer.current)
+    if (sessionPreviewRaf.current) cancelAnimationFrame(sessionPreviewRaf.current)
   }, [])
 
   /**
@@ -318,8 +351,35 @@ export default function SessionSidebar() {
   const showSessionPreview = (session: Session, element: HTMLElement) => {
     if (menu) return
     setHoveredProject(null)
-    const rect = element.getBoundingClientRect()
-    setHoveredSession({ session, left: Math.min(rect.right + 8, window.innerWidth - 330), top: Math.min(rect.top, window.innerHeight - 190) })
+    if (sessionPreviewTimer.current !== null) window.clearTimeout(sessionPreviewTimer.current)
+    // 先延迟 350ms，指针只是滑过就什么都不做；量位置放 rAF 里，不阻塞本次滚动帧。
+    sessionPreviewTimer.current = window.setTimeout(() => {
+      sessionPreviewTimer.current = null
+      if (!element.isConnected) return
+      if (sessionPreviewRaf.current) cancelAnimationFrame(sessionPreviewRaf.current)
+      sessionPreviewRaf.current = requestAnimationFrame(() => {
+        sessionPreviewRaf.current = 0
+        if (!element.isConnected) return
+        const rect = element.getBoundingClientRect()
+        setHoveredSession({
+          session,
+          left: Math.min(rect.right + 8, window.innerWidth - 330),
+          top: Math.min(rect.top, window.innerHeight - 190),
+        })
+      })
+    }, SESSION_PREVIEW_DELAY)
+  }
+
+  const hideSessionPreview = () => {
+    if (sessionPreviewTimer.current !== null) {
+      window.clearTimeout(sessionPreviewTimer.current)
+      sessionPreviewTimer.current = null
+    }
+    if (sessionPreviewRaf.current) {
+      cancelAnimationFrame(sessionPreviewRaf.current)
+      sessionPreviewRaf.current = 0
+    }
+    setHoveredSession(null)
   }
 
   const showProjectPreview = (project: ProjectConfig, element: HTMLElement) => {
@@ -474,9 +534,9 @@ export default function SessionSidebar() {
                     className={`sidebar__item sidebar-recent__item ${isCurrent ? 'sidebar__item--active' : ''} ${menu?.kind === 'session' && menu.id === session.id ? 'sidebar__item--menu-open' : ''}`}
                     onClick={() => { if (!isCurrent) void handleSelect(session.id) }}
                     onMouseEnter={(event) => showSessionPreview(session, event.currentTarget)}
-                    onMouseLeave={() => setHoveredSession(null)}
+                    onMouseLeave={hideSessionPreview}
                     onFocus={(event) => showSessionPreview(session, event.currentTarget)}
-                    onBlur={() => setHoveredSession(null)}
+                    onBlur={hideSessionPreview}
                   >
                     <span className="sidebar__item-status">
                       {pendingInputs[session.id]
@@ -527,7 +587,7 @@ export default function SessionSidebar() {
         </div>
         <div className="sidebar__list">
           {!projectsCollapsed && visibleProjects.map((project) => {
-            const projectSessions = sessions.filter((session) => session.project_id === project.hash_id)
+            const projectSessions = sessionsByProject.get(project.hash_id) || []
             const isExpanded = expanded.has(project.hash_id)
             // 等填写的会话仍然占着一次运行，但对用户来说已经是“撚到你了”，不再算进转圈数。
             const runningCount = projectSessions.filter((session) => session.running && !pendingInputs[session.id]).length
@@ -578,9 +638,9 @@ export default function SessionSidebar() {
                         className={`sidebar__item ${session.id === currentSessionId ? 'sidebar__item--active' : ''} ${menu?.kind === 'session' && menu.id === session.id ? 'sidebar__item--menu-open' : ''}`}
                         onClick={() => void handleSelect(session.id)}
                         onMouseEnter={(event) => showSessionPreview(session, event.currentTarget)}
-                        onMouseLeave={() => setHoveredSession(null)}
+                        onMouseLeave={hideSessionPreview}
                         onFocus={(event) => showSessionPreview(session, event.currentTarget)}
-                        onBlur={() => setHoveredSession(null)}
+                        onBlur={hideSessionPreview}
                         draggable={!session.running}
                         onDragStart={(event) => handleSessionDragStart(event, session.id)}
                         onDragEnd={handleSessionDragEnd}
@@ -702,7 +762,7 @@ export default function SessionSidebar() {
     {previewProject && hoveredProject && !menu && createPortal(
       <div className="sidebar-project-preview" style={{ left: hoveredProject.left, top: hoveredProject.top }} role="tooltip" onMouseEnter={() => { if (projectPreviewTimer.current !== null) window.clearTimeout(projectPreviewTimer.current) }} onMouseLeave={() => setHoveredProject(null)}>
         <div className="sidebar-project-preview__heading"><Folder size={16} /><strong>{previewProject.name}</strong></div>
-        <div className="sidebar-project-preview__count">{sessions.filter((session) => session.project_id === previewProject.hash_id).length} 个会话</div>
+        <div className="sidebar-project-preview__count">{(sessionsByProject.get(previewProject.hash_id) || []).length} 个会话</div>
         <div className="sidebar-project-preview__directories">
           {previewProject.path ? <div className="sidebar-project-preview__directory"><span>主目录</span><div>{previewProject.path}</div></div> : <div className="sidebar-project-preview__empty">未设置固定目录</div>}
           {(previewProject.auxiliary_paths || []).map((path, index) => <div className="sidebar-project-preview__directory" key={`${index}-${path}`}><span>辅助目录 {index + 1}</span><div>{path}</div></div>)}

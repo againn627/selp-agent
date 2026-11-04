@@ -144,10 +144,18 @@ function messagesToBubbles(messages: Message[]): ChatBubble[] {
       created_at: message.created_at,
     }
     if (!existing) bubbles.push(tool)
+    // 子 Agent 的工具结果由后端合到 tool_call 那一条上（同一轮里两条消息归一条），
+    // 所以结果既可能来自 tool_result 消息，也可能直接挂在 tool_call 消息上。
+    const resultText = kind === 'tool_result' ? (message.tool_result || message.content) : message.tool_result
+    if (resultText !== undefined) {
+      tool.tool_result = resultText
+      tool.code = message.code ?? tool.code
+      tool.attachments = message.attachments ?? tool.attachments
+      // 列表页的工具结果被后端截断：只记下完整字符数，界面用它提示“已截断”。
+      const total = message.content_chars ?? message.tool_result_chars
+      if (total && total > resultText.length) tool.tool_result_chars = total
+    }
     if (kind === 'tool_result') {
-      tool.tool_result = message.tool_result || message.content
-      tool.code = message.code
-      tool.attachments = message.attachments
       if (message.tool_name === 'call_agent' && message.code) {
         const status = deriveStatus(message.code)
         const subAgent = bubbles.find((bubble) => bubble.role === 'sub_agent' && bubble.tool_call_id === message.tool_call_id)

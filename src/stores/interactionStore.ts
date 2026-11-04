@@ -22,14 +22,19 @@ function notifyNew(request: api.PendingInteraction): void {
   window.electronAPI?.notifyInputRequired(request.session_id, request.title, session?.title || '')
 }
 
-export const useInteractionStore = create<InteractionState>((set) => ({
+export const useInteractionStore = create<InteractionState>((set, get) => ({
   pending: {},
   total: 0,
   refresh: async () => {
     const { requests } = await api.listPendingInteractions()
     const pending: Record<string, number> = {}
     for (const request of requests) pending[request.session_id] = (pending[request.session_id] || 0) + 1
-    set({ pending, total: requests.length })
+    const current = get()
+    if (current.total !== requests.length
+      || Object.keys(current.pending).length !== Object.keys(pending).length
+      || Object.entries(pending).some(([id, count]) => current.pending[id] !== count)) {
+      set({ pending, total: requests.length })
+    }
     // 首次只登记、不提示：别把启动前就在等的请求当成新消息弹一遍。
     const first = !seeded
     for (const request of requests) {

@@ -7,6 +7,8 @@
 
 const SIZE = 64
 const cache = new Map<string, string | null>()
+let lastBadgeKey: string | null = null
+let badgeRequestVersion = 0
 
 /** 待填写用橙色，与已完成（红）一眼分开。 */
 export type TaskBadgeKind = 'completed' | 'input'
@@ -52,6 +54,16 @@ function badgeImage(count: number, kind: TaskBadgeKind): string | null {
 export function applyTaskBadge(count: number, kind: TaskBadgeKind = 'completed'): void {
   const api = window.electronAPI
   if (!api?.setTaskBadge) return
+  count = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0
+  // 轮询会重复发布同样的状态。Windows 的 setOverlayIcon 是同步原生调用，
+  // 无变化时连“清空角标”也不要反复发 IPC，否则会周期性阻塞主进程输入处理。
+  const key = count > 0 ? `${kind}:${count}` : 'clear'
+  if (lastBadgeKey === key) return
   const image = count > 0 ? badgeImage(count, kind) : null
-  void api.setTaskBadge(image ? { count, image } : null).catch(() => undefined)
+  lastBadgeKey = key
+  const version = ++badgeRequestVersion
+  void api.setTaskBadge(image ? { count, image } : null).catch(() => {
+    // 只允许最新请求解除去重，旧请求失败不能覆盖后来已提交的角标状态。
+    if (version === badgeRequestVersion) lastBadgeKey = null
+  })
 }

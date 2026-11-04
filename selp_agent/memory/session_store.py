@@ -11,6 +11,15 @@ from typing import Any
 FORK_TITLE_SUFFIX = " · 分支"
 FORK_TITLE_MAX_CHARS = 60
 
+# 消息页按“轮”取：一次取最近 5 轮，单页最多 200 条消息兜底。
+# 按轮取保证翻页边界落在用户提问上，聊天区一次渲染的是一整段对话而不是半截工具输出。
+# 简单问答一屏可能装下不止 5 轮，页数多少不影响渲染正确性：每页都是完整的轮次切片。
+TURN_PAGE_TURNS = 5
+TURN_PAGE_MAX_MESSAGES = 200
+# tool_result 进浏览器前先截断：单条平均 1.2 KB、最大 49 KB，
+# 完整内容只留在库里给模型用，界面只按长度提示“已截断，共 N 字符”。
+TOOL_RESULT_PREVIEW_CHARS = 2000
+
 
 def fork_title(title: str) -> str:
     """分支会话标题：原标题加后缀，过长时截断原标题。"""
@@ -132,25 +141,56 @@ class SessionStore:
         )
         return message_id
 
-    def get_recent_messages(
+    def get_messages_page(
         self,
         session_id: str,
-        limit: int = 30,
+        turns: int = TURN_PAGE_TURNS,
+        max_messages: int = TURN_PAGE_MAX_MESSAGES,
         before_message_id: int | None = None,
-    ) -> list[dict[str, Any]]:
+        result_preview: int = TOOL_RESULT_PREVIEW_CHARS,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """取一页消息：从 before_message_id 往前数指定轮数，返回（消息, 是否还有更早）。
+
+        页内最新消息贴着 before_message_id；如果这几轮的消息超过 max_messages，
+        只返回最新的 max_messages 条，剩下的由下一次翻页继续取，不会漏消息。
+        """
+        turn_sql = "SELECT id FROM messages WHERE session_id = ? AND role = 'user' AND kind = 'user'"
+        turn_params: list[Any] = [session_id]
+        if before_message_id is not None:
+            turn_sql += " AND id < ?"
+            turn_params.append(before_message_id)
+        turn_sql += " ORDER BY id DESC LIMIT ?"
+        turn_params.append(max(1, turns))
+        turn_rows = self.db.fetchall(turn_sql, tuple(turn_params))
+        # 起点钉在最早那一轮的提问上，页首尽量对齐轮次边界；
+        # 还没有任何提问（或点到会话开头之前）时 start_id 为 None，就按普通分页取最新的几条。
+        start_id = int(turn_rows[-1]["id"]) if turn_rows else None
         sql = """
-            SELECT id, role, kind, content, code, attachments, event_ids, tool_name, tool_args_json, tool_call_id, sub_session_id, created_at
+            SELECT id, role, kind, code, attachments, event_ids, tool_name, tool_args_json,
+                   tool_call_id, sub_session_id, created_at,
+                   LENGTH(content) AS content_chars,
+                   CASE WHEN kind = 'tool_result' THEN SUBSTR(content, 1, ?) ELSE content END AS content
             FROM messages
             WHERE session_id = ?
         """
-        params: list[Any] = [session_id]
+        params: list[Any] = [result_preview, session_id]
+        if start_id is not None:
+            sql += " AND id >= ?"
+            params.append(start_id)
         if before_message_id is not None:
             sql += " AND id < ?"
             params.append(before_message_id)
         sql += " ORDER BY id DESC LIMIT ?"
-        params.append(limit)
+        params.append(max_messages)
         rows = self.db.fetchall(sql, tuple(params))
-        return [self._row_to_message(row) for row in reversed(rows)]
+        messages = [self._row_to_message(row) for row in reversed(rows)]
+        if not messages:
+            return [], False
+        older = self.db.fetchone(
+            "SELECT 1 AS found FROM messages WHERE session_id = ? AND id < ? LIMIT 1",
+            (session_id, messages[0]["id"]),
+        )
+        return messages, bool(older)
 
     def count_user_messages(self, session_id: str) -> int:
         row = self.db.fetchone(
@@ -623,11 +663,12 @@ class SessionStore:
         return [dict(row) for row in rows]
 
     def _row_to_message(self, row) -> dict[str, Any]:
-        return {
+        content = row["content"] or ""
+        item = {
             "id": row["id"],
             "role": row["role"],
             "kind": row["kind"],
-            "content": row["content"] or "",
+            "content": content,
             "code": row["code"],
             "attachments": json.loads(row["attachments"] or "[]"),
             "event_ids": json.loads(row["event_ids"] or "[]"),
@@ -637,3 +678,9 @@ class SessionStore:
             "sub_session_id": row["sub_session_id"],
             "created_at": row["created_at"],
         }
+        # content_chars 是库里的完整字符数；正文被截断时它大于实际返回长度，
+        # 前端凭这一个字段判断“要不要给查看完整内容的入口”，不自己再截一次。
+        total = row["content_chars"] if "content_chars" in row.keys() else None
+        if total is not None and int(total) > len(content):
+            item["content_chars"] = int(total)
+        return item

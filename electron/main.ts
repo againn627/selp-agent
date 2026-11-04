@@ -377,20 +377,26 @@ function setupIPC(): void {
     }
   })
   ipcMain.handle('window:minimize', () => mainWindow?.minimize())
+  let appliedBadge: { window: BrowserWindow; key: string } | null = null
   ipcMain.handle('window:set-badge', (event, payload: { count?: unknown; image?: unknown } | null) => {
     const window = mainWindow
     if (!window || window.isDestroyed() || event.sender !== window.webContents) return
     // 任务栏角标是 Windows 专有；其它平台不处理，不留无意义调用。
     if (process.platform !== 'win32' || typeof window.setOverlayIcon !== 'function') return
     const count = typeof payload?.count === 'number' && Number.isFinite(payload.count) ? Math.floor(payload.count) : 0
+    const key = count > 0 && typeof payload?.image === 'string' ? `${count}:${payload.image}` : 'clear'
+    // 渲染页重载或其它调用方仍可能重复发送；同一窗口的相同角标只应用一次。
+    if (appliedBadge?.window === window && appliedBadge.key === key) return
     const image = count > 0 && typeof payload?.image === 'string'
       ? nativeImage.createFromDataURL(payload.image)
       : null
     if (!image || image.isEmpty()) {
-      window.setOverlayIcon(null, '')
+      if (appliedBadge?.window !== window || appliedBadge.key !== 'clear') window.setOverlayIcon(null, '')
+      appliedBadge = { window, key: 'clear' }
       return
     }
     window.setOverlayIcon(image, `${count} 个待处理`)
+    appliedBadge = { window, key }
   })
   ipcMain.handle('window:maximize', () => {
     if (mainWindow?.isMaximized()) mainWindow.unmaximize()

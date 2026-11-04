@@ -31,6 +31,8 @@ export function mergeSplitToolBubbles(bubbles: ChatBubble[]): ChatBubble[] {
       tool_name: existing.tool_name || bubble.tool_name,
       tool_args: existing.tool_args && existing.tool_args !== '{}' ? existing.tool_args : bubble.tool_args,
       tool_result: existing.tool_result || bubble.tool_result,
+      // 被截断的工具结果：合并后仍要能取全文，带上全长与结果消息 id。
+      tool_result_chars: existing.tool_result_chars ?? bubble.tool_result_chars,
       code: existing.code || bubble.code,
       attachments: existing.attachments || bubble.attachments,
       loading: existing.loading && bubble.loading,

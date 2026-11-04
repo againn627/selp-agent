@@ -81,27 +81,29 @@
 }
 
 .chat-turn-nav__item span {
-  width: 6px;
+  /* 固定布局宽度，高亮只缩放，避免滚动时 width 动画逐帧触发布局。 */
+  width: 16px;
   height: 2px;
   border-radius: 999px;
   background: var(--text-dim);
   opacity: 0.42;
-  transition: width var(--transition), background var(--transition), opacity var(--transition);
+  transform: scaleX(0.375);
+  transition: transform var(--transition), background var(--transition), opacity var(--transition);
 }
 
 /* 轨迹本身很细（2px 高），点击热区靠按钮的 20×14 撑开；鼠标手感上给 pointer 与一点放大。 */
 .chat-turn-nav__item { cursor: pointer; }
 .chat-turn-nav__item:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
-.chat-turn-nav__item:active span { width: 14px; background: var(--blue); opacity: 1; }
+.chat-turn-nav__item:active span { transform: scaleX(0.875); background: var(--blue); opacity: 1; }
 
 .chat-turn-nav__item:hover span {
-  width: 12px;
+  transform: scaleX(0.75);
   opacity: 0.85;
   background: var(--text-sub);
 }
 
 .chat-turn-nav__item--active span {
-  width: 16px;
+  transform: scaleX(1);
   opacity: 1;
   background: var(--blue);
 }
@@ -696,6 +698,14 @@ code.process-item__preview { font-family: var(--font-mono); }
 .process-item__label {
   color: var(--text-dim);
   font-family: var(--font-sans);
+}
+
+/* 被后端截断的工具结果：只标出事实和完整字符数，不提供取全文入口。 */
+.process-item__truncated {
+  justify-self: start;
+  color: var(--text-dim);
+  font-family: var(--font-sans);
+  font-size: var(--font-xs);
 }
 
 .process-item__children {

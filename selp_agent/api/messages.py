@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Query
 
 from .._backend_ref import get_backend
+from ..memory.session_store import TOOL_RESULT_PREVIEW_CHARS, TURN_PAGE_MAX_MESSAGES, TURN_PAGE_TURNS
 from ..memory.sub_manager import SubMemory
 
 
@@ -50,7 +51,7 @@ def _enrich_sub_agent(messages: list[dict], sub_memory: SubMemory) -> None:
         item["sub_agent_type"] = info["agent_type"]
         children: list[dict] = []
         pending: dict[str, dict] = {}
-        for message in sub_memory.get_messages_since(sub_session_id):
+        for message in sub_memory.get_messages_since(sub_session_id, result_preview=TOOL_RESULT_PREVIEW_CHARS):
             kind = message.get("kind") or message.get("role")
             if kind == "thinking":
                 children.append({
@@ -90,8 +91,13 @@ def _enrich_sub_agent(messages: list[dict], sub_memory: SubMemory) -> None:
                     pending[key]["tool_result"] = message.get("content", "")
                     pending[key]["code"] = message.get("code", "OK")
                     pending[key]["attachments"] = message.get("attachments") or []
+                    # 子 Agent 的工具结果同样被截断，带上完整字符数，前端只显示这个数字。
+                    if message.get("content_chars"):
+                        pending[key]["tool_result_chars"] = message["content_chars"]
+                        # 子 Agent 的结果在 sub_messages 表里，id 与主表不同源，要带 scope 区分。
+                        pending[key]["tool_result_scope"] = "sub"
                 else:
-                    children.append({
+                    child = {
                         "id": message.get("id"),
                         "role": "tool_result",
                         "kind": "tool_result",
@@ -101,7 +107,10 @@ def _enrich_sub_agent(messages: list[dict], sub_memory: SubMemory) -> None:
                         "created_at": message.get("created_at"),
                         "code": message.get("code", "OK"),
                         "attachments": message.get("attachments") or [],
-                    })
+                    }
+                    if message.get("content_chars"):
+                        child["content_chars"] = message["content_chars"]
+                    children.append(child)
         item["sub_agent_messages"] = children
 
 
@@ -114,18 +123,17 @@ def get_turns(session_id: str) -> dict:
 @router.get("/api/sessions/{session_id}/messages")
 def get_messages(
     session_id: str,
-    limit: int = Query(200, ge=1, le=500),
+    turns: int = Query(TURN_PAGE_TURNS, ge=1, le=20),
+    limit: int = Query(TURN_PAGE_MAX_MESSAGES, ge=1, le=500),
     before_id: int | None = Query(None, ge=1),
 ) -> dict:
     b = get_backend()
-    messages = b.store.sessions.get_recent_messages(
+    messages, has_more = b.store.sessions.get_messages_page(
         session_id=session_id,
-        limit=limit + 1,
+        turns=turns,
+        max_messages=limit,
         before_message_id=before_id,
     )
-    has_more = len(messages) > limit
-    if has_more:
-        messages = messages[-limit:]
     tool_calls = {
         message.get("tool_call_id"): message
         for message in messages
@@ -137,6 +145,9 @@ def get_messages(
             call = tool_calls.get(message.get("tool_call_id"))
             if call is not None:
                 call["sub_session_id"] = sub_session_id
+                # 工具调用气泡显示的是结果正文：完整字符数挂到调用上，前端用它提示被截断。
+                if message.get("content_chars"):
+                    call["tool_result_chars"] = message["content_chars"]
     _enrich_sub_agent(messages, SubMemory(b.store))
     return {
         "session_id": session_id,

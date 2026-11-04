@@ -51,7 +51,9 @@ export default function App() {
     const offSession = useSessionStore.subscribe((state, previous) => {
       if (state.sessionNotices !== previous.sessionNotices) sync()
     })
-    const offInteraction = useInteractionStore.subscribe(sync)
+    const offInteraction = useInteractionStore.subscribe((state, previous) => {
+      if (state.total !== previous.total) sync()
+    })
     return () => {
       offSession()
       offInteraction()

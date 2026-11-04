@@ -88,6 +88,10 @@ export interface Message {
   sub_agent_status?: string
   sub_agent_type?: string
   sub_agent_messages?: Message[]
+  /** 库里完整字符数：大于 content 长度说明正文被后端截断。 */
+  content_chars?: number
+  /** 子 Agent 的工具结果被后端合到 tool_call 消息上，长度标记也挂在这条上。 */
+  tool_result_chars?: number
 }
 
 // ─── SSE 事件 ─────────────────────────────────
@@ -148,6 +152,8 @@ export interface ChatBubble {
   attachments?: ContentPart[]
   event_ids?: string[]
   tool_result?: string
+  /** 工具结果完整长度；大于 tool_result.length 说明已截断，界面只提示这个数字。 */
+  tool_result_chars?: number
   tool_call_id?: string
   agent_type?: string
   sub_session_id?: string

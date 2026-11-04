@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, Atom, ChevronDown, FileText, LoaderCircle, MessagesSquare, Terminal, Wrench } from 'lucide-react'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
@@ -33,7 +33,7 @@ interface ChatTurn {
   items: ChatBubbleType[]
 }
 
-function groupIntoTurns(bubbles: ChatBubbleType[]): ChatTurn[] {
+function groupIntoTurns(bubbles: ChatBubbleType[], previous: ChatTurn[] = []): ChatTurn[] {
   const turns: ChatTurn[] = []
   let current: ChatTurn | null = null
 
@@ -53,7 +53,17 @@ function groupIntoTurns(bubbles: ChatBubbleType[]): ChatTurn[] {
     current.items.push(bubble)
   }
 
-  return turns
+  // 补页和状态同步不应让所有历史轮次的 memo 失效。
+  // 仅复用用户气泡、过程气泡都未变的轮次；被补全或流式更新的轮次仍正常更新。
+  const previousById = new Map(previous.map((turn) => [turn.id, turn]))
+  return turns.map((turn) => {
+    const existing = previousById.get(turn.id)
+    return existing
+      && existing.user === turn.user
+      && existing.items.length === turn.items.length
+      && existing.items.every((item, index) => item === turn.items[index])
+      ? existing : turn
+  })
 }
 
 interface TurnSegment {
@@ -277,15 +287,20 @@ function TurnProcess({ segments, active, paused, stopped, failed, startedAt, com
     return () => window.clearInterval(timer)
   }, [active, startedAt])
 
-  const units = buildTurnUnits(segments, active)
-  const processItems = units.flatMap((unit) => unit.process || [])
-  const steps = countSteps(processItems)
-  const failures = countToolFailures(processItems)
-  // 失败原因已落库，重载会话后也照样能标出“执行失败”。
-  const rawErrors = units.map((unit) => unit.errorText || '').filter(Boolean)
-  const errorText = rawErrors.join('\n')
-  // 补充属于这一轮的过程：折叠时跟步骤一起收起，标题上只留条数。
-  const supplements = units.filter((unit) => unit.supplement).length
+  // 这几个派生值原来是渲染期现算：整条时间线每次重渲染都要重新分组建轮、数步骤，
+  // 滚一下导航高亮就全量算一遍。segments 来自 memo 化的轮次组件，引用稳定，可以直接缓住。
+  const units = useMemo(() => buildTurnUnits(segments, active), [segments, active])
+  const { steps, failures, errorText, supplements } = useMemo(() => {
+    const processItems = units.flatMap((unit) => unit.process || [])
+    return {
+      steps: countSteps(processItems),
+      failures: countToolFailures(processItems),
+      // 失败原因已落库，重载会话后也照样能标出“执行失败”。
+      errorText: units.map((unit) => unit.errorText || '').filter(Boolean).join('\n'),
+      // 补充属于这一轮的过程：折叠时跟步骤一起收起，标题上只留条数。
+      supplements: units.filter((unit) => unit.supplement).length,
+    }
+  }, [units])
   const elapsed = startedAt && (active || completedAt)
     ? formatElapsed((active ? now : completedAt!) - startedAt)
     : null
@@ -350,6 +365,64 @@ function TurnProcess({ segments, active, paused, stopped, failed, startedAt, com
   )
 }
 
+interface TurnSectionProps {
+  turn: ChatTurn
+  active: boolean
+  paused: boolean
+  stopped: boolean
+  failed: boolean
+  canEdit: boolean
+  flash: boolean
+  change?: api.ChangeSummary
+  sessionId: string
+  registerTurn: (id: number, node: HTMLElement | null) => void
+  onFork: (messageId: number) => void
+  onEdit: (messageId: number, content: string) => void
+}
+
+/**
+ * 单轮对话。memo 化后滚一下只重渲染导航/滚动按钮，
+ * 不去重建几百个轮次的 DOM 与派生数据。
+ */
+const TurnSection = memo(function TurnSection({
+  turn, active, paused, stopped, failed, canEdit, flash, change, sessionId, registerTurn, onFork, onEdit,
+}: TurnSectionProps) {
+  const segments = useMemo(() => segmentTurn(turn.items), [turn.items])
+  const lastItem = turn.items[turn.items.length - 1]
+  const lastAnswer = useMemo(
+    () => [...turn.items].reverse().find((item) => item.role === 'assistant' && !item.error && item.content.trim()),
+    [turn.items],
+  )
+  return (
+    <section
+      className={`chat-turn ${flash ? 'chat-turn--flash' : ''}`}
+      data-turn-id={turn.id}
+      ref={(node) => registerTurn(turn.id, node)}
+    >
+      {turn.user && (
+        <ChatBubble
+          bubble={turn.user}
+          canEdit={canEdit}
+          onEdit={() => turn.user?.message_id && onEdit(turn.user.message_id, turn.user.content)}
+        />
+      )}
+      <TurnProcess
+        segments={segments}
+        active={active}
+        paused={paused && active}
+        stopped={stopped}
+        failed={failed}
+        startedAt={turn.user?.created_at}
+        completedAt={lastAnswer?.created_at || lastItem?.created_at}
+        // 分支只受这一轮是否还在跑影响：历史轮次即使整会话仍在运行也照常给按钮。
+        canFork={!active}
+        onFork={onFork}
+      />
+      {turn.user?.message_id && change && <ChangeReview sessionId={sessionId} summary={change} />}
+    </section>
+  )
+})
+
 export default function ChatPanel() {
   const bubbles = useChatStore((state) => state.bubbles)
   const changesVersion = useChatStore((state) => state.changesVersion)
@@ -359,6 +432,7 @@ export default function ChatPanel() {
   const loadingOlderMessages = useChatStore((state) => state.loadingOlderMessages)
   const olderMessagesError = useChatStore((state) => state.olderMessagesError)
   const hasMoreMessages = useChatStore((state) => state.hasMoreMessages)
+  const oldestMessageId = useChatStore((state) => state.oldestMessageId)
   const loadOlderMessages = useChatStore((state) => state.loadOlderMessages)
   const loadMessages = useChatStore((state) => state.loadMessages)
   const loadUntilMessage = useChatStore((state) => state.loadUntilMessage)
@@ -381,6 +455,7 @@ export default function ChatPanel() {
   const atBottomRef = useRef(true)
   const prependScrollRef = useRef<{ height: number; top: number; anchorId: number | null; anchorMessageId: number | null; anchorTop: number } | null>(null)
   const turnRefs = useRef(new Map<number, HTMLElement>())
+  const turnNavRef = useRef<HTMLElement>(null)
   const [showScrollToBottom, setShowScrollToBottom] = useState(false)
   const [activeTurnId, setActiveTurnId] = useState<number | null>(null)
   // 跳转后闪一下目标轮次，否则列表很长时光靠滚到位看不出落在哪。
@@ -395,7 +470,16 @@ export default function ChatPanel() {
     .map((bubble) => bubble.tool_result?.match(/记忆任务已异步提交（([0-9a-f]{32})）/)?.[1])
     .filter(Boolean)
     .join(','), [bubbles])
-  const turns = useMemo(() => groupIntoTurns(bubbles), [bubbles])
+  const previousTurns = useRef<ChatTurn[]>([])
+  const turns = useMemo(() => groupIntoTurns(bubbles, previousTurns.current), [bubbles])
+  useEffect(() => { previousTurns.current = turns }, [turns])
+  // 轮次集合的签名：流式输出时 bubbles 每帧都变，但轮次并没有增减，
+  // 用它当依赖，重建观察器才不会跟着每个文字增量跑一遍。
+  const turnKey = useMemo(() => turns.map((turn) => turn.id).join(','), [turns])
+  // 每次 scroll 都全量 getBoundingClientRect 会强制同步布局，滚动直接掉帧；
+  // 改成 rAF 内最多算一次，状态没变就不 setState，避免整个 ChatPanel 重渲染。
+  const scrollFrame = useRef(0)
+  const lastScrollMetrics = useRef({ bottom: true })
 
   useEffect(() => {
     setChanges({})
@@ -453,23 +537,53 @@ export default function ChatPanel() {
     flashTimer.current = window.setTimeout(() => setFlashTurnId(null), 1600)
   }
 
-  const updateActiveTurn = () => {
-    const element = scrollRef.current
-    if (!element || turns.length === 0) return
-    const top = element.getBoundingClientRect().top + 120
-    let visible = turns[0].user?.message_id ?? null
-    for (const turn of turns) {
-      const node = turnRefs.current.get(turn.id)
-      if (node && node.getBoundingClientRect().top <= top) visible = turn.user?.message_id ?? visible
+  // 当前轮次改用 IntersectionObserver 维护：只在轮次跳进/跳出观察区时回调，
+  // 不再在 scroll 里逐帧量全部轮次的布局（那样会强制同步布局）。
+  useEffect(() => {
+    const panel = scrollRef.current
+    if (!panel || turns.length === 0) return
+    // 观察区 = 面板顶部往下 100px 到底部。取最后一个与观察区相交的轮次：
+    // 它上面的轮次已经整段滑出上边界，它下面的是还没读到的，和原来“最后一个跨过顶部线的轮次”一致。
+    const intersecting = new Map<number, boolean>()
+    const recompute = () => {
+      let visible: number | null = null
+      for (const turn of turns) {
+        if (intersecting.get(turn.id)) visible = turn.user?.message_id ?? visible
+      }
+      // 全都滑到上方了（还没开始观察或已看完全部）：高亮落到最后一轮。
+      if (visible === null) visible = turns[turns.length - 1].user?.message_id ?? null
+      setActiveTurnId((current) => current === visible ? current : visible)
     }
-    setActiveTurnId((current) => current === visible ? current : visible)
-  }
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const id = Number((entry.target as HTMLElement).dataset.turnId)
+        if (!Number.isFinite(id)) continue
+        intersecting.set(id, entry.isIntersecting)
+      }
+      recompute()
+    }, { root: panel, rootMargin: '-100px 0px 0px 0px', threshold: 0 })
+    for (const node of turnRefs.current.values()) observer.observe(node)
+    return () => observer.disconnect()
+  }, [turnKey])
+
+  // 导航条高不过 60%，轮次一多内部就滚动，默认停在最前面（第 1 轮）。
+  // 打开会话时正文停在最新一轮，导航也应该跟着露出高亮那一根，否则看起来像从头开始。
+  useEffect(() => {
+    const nav = turnNavRef.current
+    if (!nav || activeTurnId === null) return
+    const item = nav.querySelector<HTMLElement>(`[data-turn-id="${activeTurnId}"]`)
+    if (!item) return
+    const top = item.offsetTop
+    const bottom = top + item.offsetHeight
+    // 已经在可见范围里就不动，避免正文滚动时导航条自己抖。
+    if (top >= nav.scrollTop && bottom <= nav.scrollTop + nav.clientHeight) return
+    nav.scrollTop = Math.max(0, top - (nav.clientHeight - item.offsetHeight) / 2)
+  }, [activeTurnId, turnSummaries])
 
   useEffect(() => {
     if (atBottomRef.current && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight
     }
-    updateActiveTurn()
   }, [bubbles])
 
   // 发送新消息时无论之前停留在哪一轮，都回到底部查看最新回复。
@@ -592,22 +706,62 @@ export default function ChatPanel() {
       })
   }
 
-  const handleScroll = () => {
-    if (!scrollRef.current) return
+  // 一页只有几轮，碰上短问答时内容可能还填不满视口：没有滚动条就没有 scroll 事件，
+  // 用户上滑也加载不到更早消息。这里在每页渲染后量一次高度，填不满就接着补一页。
+  // fillCursor 记下“这个位置已经补过”，补不出新消息就不再重试，避免空转拉同一个 before_id。
+  const fillCursor = useRef('')
+  useEffect(() => {
     const element = scrollRef.current
-    atBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 30
-    setShowScrollToBottom(!atBottomRef.current)
-    updateActiveTurn()
-    if (
-      element.scrollTop < 80
-      && hasMoreMessages
-      && !loadingOlderMessages
-      && !olderMessagesError
-      && currentSessionId
-    ) {
-      requestOlderMessages()
+    if (!element || !currentSessionId) return
+    // 面板还没布局（隐藏或切换中）时高度是 0，不能当成“填不满”而把全部历史拉下来。
+    if (element.clientHeight === 0) return
+    if (!hasMoreMessages || loadingOlderMessages || olderMessagesError) return
+    if (prependScrollRef.current) return
+    if (element.scrollHeight - element.clientHeight > 40) {
+      fillCursor.current = ''
+      return
     }
+    const cursor = `${currentSessionId}:${oldestMessageId}`
+    if (fillCursor.current === cursor) return
+    // 等本轮 DOM 落定再量，避免读到上一页的高度。
+    const frame = window.requestAnimationFrame(() => {
+      const panel = scrollRef.current
+      if (!panel || prependScrollRef.current) return
+      if (panel.scrollHeight - panel.clientHeight > 40) return
+      fillCursor.current = cursor
+      requestOlderMessages()
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [turnKey, currentSessionId, hasMoreMessages, loadingOlderMessages, olderMessagesError, oldestMessageId])
+
+  const handleScroll = () => {
+    // scroll 事件一帧内可能触发多次，全部挤到下一帧算一次。
+    if (scrollFrame.current) return
+    scrollFrame.current = requestAnimationFrame(() => {
+      scrollFrame.current = 0
+      const element = scrollRef.current
+      if (!element) return
+      const bottom = element.scrollHeight - element.scrollTop - element.clientHeight < 30
+      const previous = lastScrollMetrics.current
+      lastScrollMetrics.current = { bottom }
+      // 值没变就不 setState：向下滚时 bottom 始终为 false，不该每帧触发重渲染。
+      if (bottom !== previous.bottom) setShowScrollToBottom(!bottom)
+      atBottomRef.current = bottom
+      if (
+        element.scrollTop < 80
+        && hasMoreMessages
+        && !loadingOlderMessages
+        && !olderMessagesError
+        && currentSessionId
+      ) {
+        requestOlderMessages()
+      }
+    })
   }
+
+  useEffect(() => () => {
+    if (scrollFrame.current) cancelAnimationFrame(scrollFrame.current)
+  }, [])
 
   const currentSession = sessions.find((session) => session.id === currentSessionId)
 
@@ -623,7 +777,7 @@ export default function ChatPanel() {
     })
   }
 
-  const requestFork = (messageId: number) => {
+  const requestFork = useCallback((messageId: number) => {
     if (!currentSessionId) return
     showConfirm({
       message: '请确认是否从这里创建新会话？',
@@ -641,7 +795,18 @@ export default function ChatPanel() {
         })()
       },
     })
-  }
+  }, [currentSessionId, showConfirm, fetchSessions, switchSession, loadMessages, showNotice])
+
+  // 轮次节点注册函数必须引用稳定：它是 TurnSection 的 props，换新引用会让 memo 失效。
+  const registerTurn = useCallback((id: number, node: HTMLElement | null) => {
+    if (node) turnRefs.current.set(id, node)
+    else turnRefs.current.delete(id)
+  }, [])
+
+  // 同理：startEditing 要拼会话 id，不能把原函数直接透给 memo 化的轮次。
+  const editTurn = useCallback((messageId: number, content: string) => {
+    if (currentSessionId) startEditing(currentSessionId, messageId, content)
+  }, [currentSessionId, startEditing])
 
   const jumpToTurn = async (messageId: number) => {
     if (!currentSessionId) return
@@ -674,10 +839,11 @@ export default function ChatPanel() {
 
       <div className="chat-scroll-shell">
         {turnSummaries.length > 1 && (
-          <nav className="chat-turn-nav" aria-label="会话轮次导航">
+          <nav className="chat-turn-nav" aria-label="会话轮次导航" ref={turnNavRef}>
             {turnSummaries.map((summary, index) => (
               <button
                 key={summary.id}
+                data-turn-id={summary.id}
                 className={`chat-turn-nav__item ${activeTurnId === summary.id ? 'chat-turn-nav__item--active' : ''}`}
                 onClick={() => void jumpToTurn(summary.id)}
                 onMouseEnter={(event) => showTurnTooltip(event, `第 ${index + 1} 轮${summary.content ? `：${summary.content.slice(0, 60)}` : ''}`)}
@@ -718,7 +884,6 @@ export default function ChatPanel() {
           <div className="chat-thread">
             {turns.map((turn, index) => {
               const active = loading && index === turns.length - 1
-              const lastItem = turn.items[turn.items.length - 1]
               const canEdit = Boolean(
                 turn.user?.message_id
                 && !loading
@@ -738,44 +903,21 @@ export default function ChatPanel() {
                   || (noAnswer && turn.items.some((item) => item.role === 'tool' && item.code === 'CANCELLED')))
               const failed = !active && !stopped && lastTurn && statusText === '错误'
               return (
-                <section
-                  className={`chat-turn ${flashTurnId === turn.id ? 'chat-turn--flash' : ''}`}
+                <TurnSection
                   key={turn.id}
-                  ref={(node) => {
-                    if (node) turnRefs.current.set(turn.id, node)
-                    else turnRefs.current.delete(turn.id)
-                  }}
-                >
-                  {turn.user && (
-                    <ChatBubble
-                      bubble={turn.user}
-                      canEdit={canEdit}
-                      onEdit={() => startEditing(currentSessionId, turn.user!.message_id!, turn.user!.content)}
-                    />
-                  )}
-                  {(() => {
-                    const turnSegments = segmentTurn(turn.items)
-                    const lastAnswer = [...turn.items].reverse().find((item) => item.role === 'assistant' && !item.error && item.content.trim())
-                    return (
-                      <TurnProcess
-                        segments={turnSegments}
-                        active={active}
-                        paused={paused && active}
-                        stopped={stopped}
-                        failed={failed}
-                        startedAt={turn.user?.created_at}
-                        completedAt={lastAnswer?.created_at || lastItem?.created_at}
-                        // 分支只受这一轮是否还在跑影响：历史轮次即使整会话仍在运行也照常给按钮。
-                        canFork={!active}
-                        onFork={requestFork}
-                      />
-                    )
-                  })()}
-                  {turn.user?.message_id && changes[turn.user.message_id] && <ChangeReview
-                    sessionId={currentSessionId}
-                    summary={changes[turn.user.message_id]}
-                  />}
-                </section>
+                  turn={turn}
+                  active={active}
+                  paused={paused}
+                  stopped={stopped}
+                  failed={failed}
+                  canEdit={canEdit}
+                  flash={flashTurnId === turn.id}
+                  change={turn.user?.message_id ? changes[turn.user.message_id] : undefined}
+                  sessionId={currentSessionId}
+                  registerTurn={registerTurn}
+                  onFork={requestFork}
+                  onEdit={editTurn}
+                />
               )
             })}
           </div>

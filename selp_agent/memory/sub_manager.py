@@ -110,15 +110,31 @@ class SubMemory:
             recent.append({"role": "user", "kind": "user", "content": user_input})
         return build_context(system_prompt=system_prompt, user_input="", recent_messages=recent)
 
-    def get_messages_since(self, session_id: str, after_message_id: int = 0) -> list[dict[str, Any]]:
+    def get_messages_since(self, session_id: str, after_message_id: int = 0,
+                           result_preview: int | None = None) -> list[dict[str, Any]]:
+        """取子会话消息。result_preview 只用于展示：给了就只取工具结果前 N 个字符，
+        并带出 content_chars 供前端判断是否被截断；模型上下文不传，保持完整。"""
+        if result_preview is None:
+            rows = self.store.fetchall(
+                """
+                SELECT id, role, kind, content, code, attachments, tool_name, tool_args_json, tool_call_id, created_at
+                FROM sub_messages
+                WHERE sub_session_id = ? AND id > ?
+                ORDER BY id ASC
+                """,
+                (session_id, after_message_id),
+            )
+            return [self._row_to_message(row) for row in rows]
         rows = self.store.fetchall(
             """
-            SELECT id, role, kind, content, code, attachments, tool_name, tool_args_json, tool_call_id, created_at
+            SELECT id, role, kind, code, attachments, tool_name, tool_args_json, tool_call_id, created_at,
+                   LENGTH(content) AS content_chars,
+                   CASE WHEN kind = 'tool_result' THEN SUBSTR(content, 1, ?) ELSE content END AS content
             FROM sub_messages
             WHERE sub_session_id = ? AND id > ?
             ORDER BY id ASC
             """,
-            (session_id, after_message_id),
+            (result_preview, session_id, after_message_id),
         )
         return [self._row_to_message(row) for row in rows]
 
@@ -155,11 +171,12 @@ class SubMemory:
 
     @staticmethod
     def _row_to_message(row) -> dict[str, Any]:
-        return {
+        content = row["content"] or ""
+        item = {
             "id": row["id"],
             "role": row["role"],
             "kind": row["kind"],
-            "content": row["content"] or "",
+            "content": content,
             "code": row["code"],
             "attachments": json.loads(row["attachments"] or "[]"),
             "tool_name": row["tool_name"],
@@ -167,3 +184,7 @@ class SubMemory:
             "tool_call_id": row["tool_call_id"],
             "created_at": row["created_at"],
         }
+        total = row["content_chars"] if "content_chars" in row.keys() else None
+        if total is not None and int(total) > len(content):
+            item["content_chars"] = int(total)
+        return item

@@ -661,6 +661,8 @@ function ToolCard({ bubble }: { bubble: ChatBubbleType }) {
   const memoryJobId = bubble.tool_name === 'remember_memory'
     ? bubble.tool_result?.match(/记忆任务已异步提交（([0-9a-f]{32})）/)?.[1]
     : undefined
+  // 截断只由后端做：列表只返回前 2000 字符，并带出完整字符数，这里只把事实标出来。
+  const truncated = Boolean(bubble.tool_result_chars && bubble.tool_result_chars > (bubble.tool_result?.length || 0))
 
   return (
     <div className="process-item">
@@ -671,7 +673,8 @@ function ToolCard({ bubble }: { bubble: ChatBubbleType }) {
         <div className="process-item__body process-item__body--tool">
           {bubble.tool_args && <><span className="process-item__label">参数</span><pre>{bubble.tool_args}</pre></>}
           {bubble.attachments?.length ? <ContentImages parts={bubble.attachments}/> : null}
-          {bubble.tool_result && <><span className="process-item__label">结果</span><pre>{bubble.tool_result.slice(0, 3000)}{bubble.tool_result.length > 3000 ? '\n...(已截断)' : ''}</pre></>}
+          {bubble.tool_result && <><span className="process-item__label">结果</span><pre>{bubble.tool_result}</pre></>}
+          {truncated && <span className="process-item__truncated">已截断，共 {bubble.tool_result_chars} 字符</span>}
           {memoryTool && <button className="process-item__memory-link" onClick={() => openMemoryActivity(memoryJobId)}>查看记忆 Agent 执行记录</button>}
         </div>
       )}
