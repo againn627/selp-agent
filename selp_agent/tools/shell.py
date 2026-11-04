@@ -36,6 +36,7 @@ RUN_SHELL_DESCRIPTION = """\
 - command 必传；timeout 为超时秒数，默认 30。
 - 超时或用户停止任务时，终止完整进程树。
 - 服务器、代理、watch、开发服务器等常驻程序使用 manage_background_process；直接运行 npx vite 等也属于常驻程序，不能放在前台等待退出。
+- 互不依赖的查询命令标 mode="parallel" 一次全部发出，并行执行；有先后依赖的命令（如 install 后再 build、改完再跑测试）不标并行，按顺序发。
 - 多步骤操作先确认前一步成功且必要输出非空，再进行 JSON、正则或文件解析；输出为空时先查上游，不要直接解析。
 - 排查失败时保留 stderr，不要使用 2>$null 隐藏诊断。GUI 程序需要等待退出时使用 Start-Process -Wait -PassThru（Windows 加 -WindowStyle Hidden），并显式检查 ExitCode 和输出文件。
 - Python 项目使用该项目自己的解释器与依赖；共享 Python 不保证安装目标项目的依赖。复杂脚本优先通过 write_file 写入临时脚本后执行，避免多层引号与转义。
@@ -217,9 +218,14 @@ def _shell_result(environment: dict[str, str], exit_code: int | None, stdout: by
 def _run_shell(
     command: str,
     timeout: int = 30,
+    mode: str = "serial",
     context: dict[str, Any] | None = None,
 ) -> ToolResult:
-    """Run a foreground command that is expected to exit."""
+    """Run a foreground command that is expected to exit.
+
+    mode 只由调度层消费：parallel 表示本条可与同批其它工具并发，serial 表示独占。
+    单条命令内部始终是一个进程，这里不按 mode 分支。
+    """
     environment = shared_runtime.shell.environment(get_work_dir((context or {}).get("project")))
     if not command.strip():
         return _shell_result(environment, None, code="INVALID_ARGUMENT", message="command 不能为空。")
@@ -569,6 +575,15 @@ def register_shell_tools(registry: ToolRegistry) -> None:
             "properties": {
                 "command": {"type": "string", "description": "要执行的 shell 命令"},
                 "timeout": {"type": "integer", "minimum": 1, "default": 30, "description": "超时秒数"},
+                "mode": {
+                    "type": "string",
+                    "enum": ["serial", "parallel"],
+                    "default": "serial",
+                    "description": (
+                        "parallel：这条命令与同批其它 parallel 命令互不依赖，可同时跑；"
+                        "serial（默认）：独占执行，等前面的并行命令全部完成后再开始"
+                    ),
+                },
             },
             "required": ["command"],
             "additionalProperties": False,

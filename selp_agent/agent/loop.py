@@ -38,8 +38,10 @@ from .supplement import (
     format_supplement_text,
 )
 
-# 无副作用、可并发执行的只读工具。写文件、跑命令、提计划等有顺序或副作用，
-# 必须保持顺序屏障；run_shell 可能改盘或启进程，不能并发。
+# 无副作用、可并发执行的只读工具。写文件、改代码、提计划等有顺序或副作用，
+# 必须保持顺序屏障。run_shell 不在这里：命令能否并行取决于命令本身（可能是 install、
+# 也可能是只读查询），由模型在调用上标 mode=parallel 声明，未标则独占。
+# 主 Agent 和子 Agent 一视同仁：explore 本来就是只读查询，它的多个读取工具同样并行。
 PARALLEL_READ_TOOLS = frozenset({
     "read_file",
     "read_image",
@@ -479,10 +481,14 @@ def _execute_turn(
                     prepared.append({
                         "name": name, "id": tool_call_id, "args": args,
                         "error": tool_call_argument_errors.get(tool_call_id, ""),
-                        "parallel": bool(
+                        "parallel": (
+                            # run_shell 能否并行取决于命令本身：由模型在调用上标 mode。
+                            # 不标就是串行，模型拿不准时退回安全的一侧。
+                            name == "run_shell" and args.get("mode") == "parallel"
+                        ) or bool(
                             not is_sub_agent and llm_factory and name == "call_agent"
                             and runs_in_parallel(str(args.get("agent_type", "")))
-                        ) or (not is_sub_agent and name in PARALLEL_READ_TOOLS),
+                        ) or (name in PARALLEL_READ_TOOLS),
                     })
                 for call in prepared:
                     _emit(
@@ -568,8 +574,10 @@ def _execute_turn(
                         else ToolResult(display_result, attachments=result.attachments).model_content(),
                     })
 
-                # 相邻的只读工具和只读探索 Agent 并行；写操作、命令仍是顺序屏障。
-                with ThreadPoolExecutor(max_workers=4, thread_name_prefix="tool-parallel") as pool:
+                # 相邻的只读工具、只读探索 Agent 和标记了 mode=parallel 的命令并行；
+                # 其余工具（含未标 mode 的命令、写文件、改代码）仍是顺序屏障。
+                # max_workers 要跟得上模型一批发出的工具数，否则一批 6 条命令只能 4 并发。
+                with ThreadPoolExecutor(max_workers=10, thread_name_prefix="tool-parallel") as pool:
                     pending = []
                     for call in prepared:
                         if call["parallel"]:

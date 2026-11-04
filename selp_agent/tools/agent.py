@@ -71,8 +71,8 @@ def register_agent_tools(registry: ToolRegistry) -> None:
     registry.register(ToolDef(
         name="call_agent",
         description=(
-            "调用指定类型的子 Agent 完成独立任务。当前支持只读的 explore，"
-            "用于检索和分析项目代码并返回带来源的报告。子 Agent 不能继续调用其他 Agent。"
+            "调用子 Agent 执行独立任务。agent_type 决定能力：explore 为只读代码探索，"
+            "返回带文件行号的结论。子 Agent 看不到当前会话，且不能再调用其他 Agent。"
         ),
         parameters={
             "type": "object",
