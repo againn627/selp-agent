@@ -9,8 +9,9 @@
     </oai-mem-citation>
 
 提示词要求写在最后，但这里不依赖位置：标记可出现在任意位置，可出现多次。
-块内没有合法事件 ID 的标记按普通文本原样保留，不吞正文；写了事件 ID 但未闭合的
-标记在文本结束时丢弃。
+Markdown 行内代码和围栏代码中的标记按示例原样显示，不作为引用。
+块内没有合法事件 ID 的标记（包括未闭合的标记）按普通文本原样保留，不吞正文；
+含合法事件 ID 的引用块隐藏并记录 ID。
 
 清理可见文本和提取引用 ID 使用同一份解析结果（``MemoryCitationStream``），
 避免"删除用一套正则、计数用另一套"造成的错位。
@@ -28,6 +29,36 @@ _HEX32 = re.compile(r"[0-9a-f]{32}")
 _IDS_SEPARATORS = re.compile(r"[\s,，;；]+")
 
 
+def _inside_markdown_code(text: str) -> bool:
+    """判断文本末尾是否在代码中；只在发现引用开头时扫描，支持跨流分片。"""
+    fence = ""
+    span_size = 0
+    for line in text.splitlines():
+        if fence:
+            if re.fullmatch(r" {0,3}" + re.escape(fence[0]) +
+                            "{" + str(len(fence)) + r",}[ \t]*", line):
+                fence = ""
+            continue
+        opening = re.match(r" {0,3}(`{3,}|~{3,})(.*)", line)
+        if not span_size and opening:
+            marker, info = opening.groups()
+            if marker[0] == "~" or "`" not in info:
+                fence = marker
+                continue
+        if not line.strip():
+            span_size = 0
+        for match in re.finditer(r"`+", line):
+            if not span_size:
+                # 代码外反斜杠可以转义反引号；代码内反斜杠按字面解释。
+                before = line[:match.start()]
+                if (len(before) - len(before.rstrip("\\"))) % 2:
+                    continue
+                span_size = len(match.group())
+            elif len(match.group()) == span_size:
+                span_size = 0
+    return bool(fence or span_size)
+
+
 class MemoryCitationStream:
     """增量过滤隐藏引用标记，同时记录每个标记的内容。
 
@@ -39,6 +70,7 @@ class MemoryCitationStream:
         self._buffer = ""
         self._inside = False
         self._active_content = ""
+        self._visible_text = ""
         self.blocks: list[str] = []
 
     def _pending_prefix_len(self) -> int:
@@ -61,24 +93,34 @@ class MemoryCitationStream:
         self._active_content = ""
         if _ids_from_block(content):
             self.blocks.append(content)
-        elif closed:
-            out.append(CITATION_OPEN + content + CITATION_CLOSE)
+        else:
+            out.append(CITATION_OPEN + content + (CITATION_CLOSE if closed else ""))
 
     def _drain(self, final: bool) -> str:
         out: list[str] = []
         while True:
             if self._inside:
-                index = self._buffer.find(CITATION_CLOSE)
+                self._active_content += self._buffer
+                self._buffer = ""
+                index = self._active_content.find(CITATION_CLOSE)
+                nested = self._active_content.find(CITATION_OPEN)
+                if nested >= 0 and (index < 0 or nested < index):
+                    prefix = self._active_content[:nested]
+                    if not _ids_from_block(prefix):
+                        # 先前只是未闭合的格式说明，不能连后面的真正引用一起吞掉。
+                        out.append(CITATION_OPEN + prefix)
+                        self._buffer = self._active_content[nested:]
+                        self._active_content = ""
+                        self._inside = False
+                        continue
                 if index < 0:
-                    self._active_content += self._buffer
-                    self._buffer = ""
                     if not final:
                         break
-                    # EOF 仍未闭合：有合法 ID 就当引用块收下，否则丢弃这段未完成的标记。
+                    # EOF 未闭合且没有合法 ID 时还原正文，不能把格式说明吞掉。
                     self._close_active(out, closed=False)
                     break
-                self._active_content += self._buffer[:index]
-                self._buffer = self._buffer[index + len(CITATION_CLOSE):]
+                self._buffer = self._active_content[index + len(CITATION_CLOSE):]
+                self._active_content = self._active_content[:index]
                 self._close_active(out)
                 continue
 
@@ -86,6 +128,9 @@ class MemoryCitationStream:
             if index >= 0:
                 out.append(self._buffer[:index])
                 self._buffer = self._buffer[index + len(CITATION_OPEN):]
+                if _inside_markdown_code(self._visible_text + "".join(out) + CITATION_OPEN):
+                    out.append(CITATION_OPEN)
+                    continue
                 self._inside = True
                 self._active_content = ""
                 continue
@@ -103,7 +148,9 @@ class MemoryCitationStream:
                 out.append(self._buffer)
                 self._buffer = ""
             break
-        return "".join(out)
+        visible = "".join(out)
+        self._visible_text += visible
+        return visible
 
 
 def _ids_from_block(content: str) -> list[str]:
