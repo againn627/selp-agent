@@ -118,8 +118,8 @@ class EventStore:
     @staticmethod
     def keywords(query: str) -> list[str]:
         terms = list(dict.fromkeys(term.lower() for term in re.split(r"[\s,，;；]+", query.strip()) if term))
-        if not terms or len(terms) > 5:
-            raise ValueError("请输入 1–5 个关键词，用空格分隔")
+        if not terms or len(terms) > 8:
+            raise ValueError("请输入 1–8 个关键词，用空格分隔")
         return terms
 
     def page(self, query: str = "", offset: int = 0, limit: int | None = 100) -> dict[str, Any]:

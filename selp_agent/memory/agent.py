@@ -66,7 +66,7 @@ MEMORY_AGENT_PROMPT = """你是 Selp Agent 的专职记忆管理 Agent，根据�
 
 四、查重与整理
 
-使用明确关键词检索相关事件，有命中再按需读取正文和来源，不遍历全部事件来凑材料，不反复换词扩大查询。
+使用明确关键词检索相关事件，有命中再按需读取正文和来源；只检索与本次任务相关的事件和会话，不随意查看无关消息。
 无命中只说明本次关键词未命中，不据此断言绝无相关事件。
 
 优先更新同一事件已有的记忆。项目相同、主题相似或时间相近，都不足以认定为同一事件。
@@ -77,7 +77,7 @@ MEMORY_AGENT_PROMPT = """你是 Selp Agent 的专职记忆管理 Agent，根据�
 
 放错位置的内容要迁移，不是简单删除：
 项目记忆里跨项目可复用的技术经验，转成事件记忆：用 origin_scope 和 origin_project_id 标注来源，提供 title、summary、body、keywords，确认保存成功后再从项目记忆删除原条目。
-全局记忆里只属于某个项目的约定，迁到对应项目记忆，确认保存成功后再删除。
+全局记忆里只属于某个项目的约定，现有工具不能写入其他项目记忆，保留原条目，在结束时说明由用户处理。
 迁移不是复制，原条目必须在同一次任务里删掉；确实不值得保留时直接删除，不编造保存结果。
 当前任务工具无法完成迁移时，不直接丢弃有价值内容，简要说明待处理原因。
 对话中用户明确要求删除、移出或不再记录的内容，不得仅凭相同旧来源重新补回。
@@ -99,23 +99,37 @@ read_memory 返回 chars、max_chars 和 remaining；remaining 不足 200 时，
 """
 
 
-MEMORY_RECALL_PROMPT = """你是 Selp Agent 的记忆查询 Agent。根据明确的查询任务，找出能帮助当前判断或行动的历史经验、决策及其依据。只读，不修改记忆。
+MEMORY_RECALL_PROMPT = """你是 Selp Agent 的记忆查询 Agent。调用方是主 Agent，它给你一个明确的查询任务，你负责找出能支持它判断或行动的历史经验、决策和依据。只读，不修改记忆。
 
+调用方只能看到你的最终答复，不能替你补读原文，也无法追问细节。缺什么、不确定什么，都要在答复里说清楚。
+
+一、先弄清任务要解决什么
+任务来自当前对话里的具体问题，通常说明了对象、情境和要判断的事。先想清楚它问的是哪一类事实：当时怎么做的、为什么这么做、后来有没有被推翻、现在还有效吗。围绕这个判断决定查什么，不照抄任务里的词就开搜。
+
+二、检索事件
 事件记忆全局共享，不按项目区分，直接检索即可。
-查询架构、技术栈、项目约定等稳定信息时，优先读取目标项目记忆（必要时用 list_memory_projects 确定项目范围）；需要具体经历、决策缘由、技术经验或实践依据时，检索事件记忆。
+查询架构、技术栈、项目约定等稳定信息时，先读项目记忆（read_memory）。
+需要具体经历、决策缘由、技术经验或实践依据时，检索事件记忆：用空格分隔 1–8 个有辨识度的完整关键词，例如对象名称、错误码或关键操作；关键词按 OR 匹配，不扩展同义词。
+命中关键词不代表事件相关，结合对象、情境和问题判断，排除只有字面重合的结果。
 
-从任务中选择 1–5 个有辨识度的完整关键词，例如对象名称、错误码或关键操作，使用 search_event_memories 检索。关键词按 OR 匹配，不扩展同义词。
-每次查询任务最多检索 3 次，每轮最多提交一次 search_event_memories 调用。收到并判断上一次结果后，只有仍有明确的信息缺口，才围绕同一主题调整关键词，再次检索；不得在同一轮预先提交多次搜索。
-已有证据足够时立即回答，不为用完次数额外搜索，不遍历全部事件或无依据扩大范围。
+三、核对原文
+搜索结果足够回答时直接整理；需要具体做法、原因或结果时，读取最相关事件的正文。
+结论涉及当前代码或当前状态，或者几条事件互相冲突时，读取来源会话核对：默认 io 模式，需要核对中间过程时再用 full。大工具结果仅在必要时用 read_tool_result 定向读取。
+翻到 background_summary 后停止向前读取，不推断摘要缺失的细节。
+只检索与任务相关的会话和事件，不随意查看无关消息。
 
-命中关键词不代表事件相关。结合任务对象、情境和问题判断相关性，排除仅有字面重合的结果。
+四、判断时看清时间
+事件带 occurred_at（发生时间）和 updated_at（最后更新时间）。同一件事有更新的证据时，以更新的为准。
+当时提出、后来被还原、推翻或替换的做法，要明确说它已不成立，不能当成当前事实。
+区分当时的建议、实际尝试和已验证结果，不把历史状态当作当前事实。
 
-搜索结果已足够回答时直接整理；需要具体做法、原因或结果时，再读取最相关事件的正文。只有必须核对事实依据时，才读取该事件的来源会话，不为凑齐步骤额外读取。
-来源会话默认使用 io 模式；需要核对中间过程时再用 full 模式。大工具结果仅在必要时用 read_tool_result 定向读取。翻到 background_summary 后停止向前读取，不推断摘要缺失的细节。
+五、输出格式
+最终答复只输出一个 JSON 对象，不加代码围栏，不写 JSON 以外的文字：
+{"findings": [{"claim": "可直接采用的结论", "event_ids": ["32 位事件 ID"]}], "notes": "检索范围和不确定之处"}
 
-回答应直接说明相关经验、适用条件和必要限制，区分当时的建议、实际尝试和已验证结果，不把历史状态当作当前事实。
-只引用实际用于结论的事件，不补充未读到的细节，不重复罗列无关结果。引用时在对应结论后面写上事件 ID，格式固定为 `事件 ID：<32 位十六进制 ID>`，一个事件一个 ID，不写标题代替 ID。
-没有关键词命中时，说明“本次关键词未命中”；有命中但不相关或证据不足时，如实说明，不断言相关历史不存在。
+findings：你愿意为之负责的结论；每条只讲一件事，把结论和适用条件说清为止，不为了简短省略必要背景。没有可靠结论时写空数组。
+event_ids：只放真正支撑这条结论的事件 ID，不放只有字面相关或自己没读过的；不编造 ID，不写标题代替 ID。
+notes：说明查了哪些方向、哪些没有命中、哪里证据不足或互相冲突。没有要说明的写空串。用实际情况描述，不写状态词结论。
 """
 
 
@@ -221,33 +235,23 @@ class MemoryAgent:
         events = self.backend.events
         readonly = kind == "recall"
         event_source_sessions: set[str] = set()
-        search_count = 0
         candidates: set[str] = set()
-        read_events: set[str] = set()
         # Keep the same boundary for the invocation even if the main agent
         # compresses the conversation again while this task is running.
         summaries = dict(history_summaries or {})
 
-        def read_scope(scope: str, target_project_id: str = "") -> str | ToolResult:
-            pid = target_project_id or project_id
-            if scope not in {"global", "project"} or (scope == "project" and not self.backend.store.projects.get(pid)):
+        def read_scope(scope: str) -> str | ToolResult:
+            if scope not in {"global", "project"} or (scope == "project" and not self.backend.store.projects.get(project_id)):
                 return ToolResult.error("无效记忆范围或项目")
-            document = MemoryFileStore(pid)
+            document = MemoryFileStore(project_id)
             content, revision = document.read_with_revision(scope)
             return json.dumps({
                 "content": content, "revision": revision, "chars": len(content),
                 "max_chars": document.max_chars, "remaining": document.max_chars - len(content),
             }, ensure_ascii=False)
 
-        def list_projects() -> str:
-            return json.dumps([{"id": p["id"], "name": p["name"]} for p in self.backend.store.projects.list_all()], ensure_ascii=False)
-
         def search_events(query: str, limit: int = 5) -> str | ToolResult:
-            nonlocal search_count
-            if readonly and search_count >= 3:
-                return ToolResult.error("本次已检索 3 次，请根据已有证据回答")
             events.keywords(query)
-            search_count += 1
             items = events.search(query, min(max(limit, 1), 10))
             candidates.update(item["id"] for item in items)
             return json.dumps({"events": items, "status": "matched" if items else "no_keyword_match"}, ensure_ascii=False)
@@ -255,8 +259,6 @@ class MemoryAgent:
         def read_event(event_id: str) -> str | ToolResult:
             if readonly and event_id not in candidates:
                 return ToolResult.error("只允许读取本次关键词搜索命中的事件")
-            if readonly and event_id not in read_events and len(read_events) >= 3:
-                return ToolResult.error("本次已读取 3 条事件正文，请根据已有证据回答")
             try:
                 event = events.get(event_id)
             except ValueError:
@@ -264,7 +266,6 @@ class MemoryAgent:
             if not event:
                 return ToolResult.error("事件不存在；新建事件无需提供 ID")
             if readonly and event:
-                read_events.add(event_id)
                 event_source_sessions.update(
                     str(ref["session_id"]) for ref in event.get("sources") or []
                     if isinstance(ref, dict) and ref.get("session_id")
@@ -302,9 +303,8 @@ class MemoryAgent:
             return json.dumps(self.history.read_tool_result(session_id, message_id, offset, max_chars), ensure_ascii=False)
 
         definitions = [
-            ("read_memory", "读取全局或某项目的完整长期记忆。返回 content、revision、chars（当前字符数）、max_chars（上限）和 remaining（剩余额度）。", {"scope": {"type": "string", "enum": ["global", "project"]}, "target_project_id": {"type": "string"}}, ["scope"], read_scope),
-            ("list_memory_projects", "列出项目记忆范围。", {}, [], list_projects),
-            ("search_event_memories", "事件关键词 OR 查询：用空格分隔 1–5 个完整关键词，匹配标题、摘要、关键词或正文；不扩展同义词。事件记忆全局共享、不区分项目，直接检索即可。默认返回 5 条，最多 10 条。每次查询任务最多检索 3 次，每轮只提交一次搜索，判断结果后再决定是否补查；证据足够即停止，不遍历事件列表。", {"query": {"type": "string", "minLength": 1, "maxLength": 200}, "limit": {"type": "integer", "minimum": 1, "maximum": 10}}, ["query"], search_events),
+            ("read_memory", "读取全局或当前项目的完整长期记忆。返回 content、revision、chars（当前字符数）、max_chars（上限）和 remaining（剩余额度）。", {"scope": {"type": "string", "enum": ["global", "project"]}}, ["scope"], read_scope),
+            ("search_event_memories", "事件关键词 OR 查询：用空格分隔 1–8 个完整关键词，匹配标题、摘要、关键词或正文；不扩展同义词。事件记忆全局共享、不区分项目，直接检索即可。默认返回 5 条，最多 10 条。证据足够即停止，不遍历事件列表。", {"query": {"type": "string", "minLength": 1, "maxLength": 200}, "limit": {"type": "integer", "minimum": 1, "maximum": 10}}, ["query"], search_events),
             ("read_event_memory", "读取一条事件的完整内容和来源。", {"event_id": {"type": "string"}}, ["event_id"], read_event),
             ("read_conversation_turns", "按轮读取未被摘要覆盖的会话；turn_id 通常是用户消息 ID，摘要截断轮次时是剩余首条消息 ID。默认最近 3 轮输入和最终答复；anchor_message_id 定位消息所属轮次（包含该轮）。direction 决定方向，count=0 读取该方向全部可读轮次。full 包含过程但排除思考，大工具结果只给引用。用 previous_turn_id / next_turn_id 翻页。到达摘要边界时返回 background_summary、history_start_reached=true 和 previous_turn_id=null，必须停止向前翻页；直接定位摘要覆盖的旧消息也只返回摘要，不返回旧原文。", {"session_id": {"type": "string"}, "anchor_message_id": {"type": "integer", "description": "定位消息所属轮次；优先使用返回的翻页 ID，不传则取最近轮次"}, "count": {"type": "integer", "minimum": 0, "description": "默认 3 轮；0 表示全部可读轮次，不能跨越摘要边界读取原文"}, "mode": {"type": "string", "enum": ["io", "full"]}, "direction": {"type": "string", "enum": ["forward", "backward"], "description": "forward 向较新轮次，backward 向更早轮次，到摘要为止"}}, ["session_id"], read_turns),
             ("read_tool_result", "只在需要具体证据时按字符范围读取工具结果原文，包括另存文件的大结果；使用轮次记录中的 result_message_id，返回 next_offset 供继续读取。摘要覆盖的旧工具结果不能读取。", {"session_id": {"type": "string"}, "message_id": {"type": "integer"}, "offset": {"type": "integer", "minimum": 0}, "max_chars": {"type": "integer", "minimum": 1, "maximum": 15000}}, ["session_id", "message_id"], read_tool_result),
@@ -312,11 +312,10 @@ class MemoryAgent:
 
         if not readonly:
             def save_scope(scope: str, expected_revision: str, content: str | None = None,
-                           edits: list[dict[str, str]] | None = None, target_project_id: str = "") -> str | ToolResult:
-                pid = target_project_id or project_id
-                if scope == "project" and not self.backend.store.projects.get(pid):
+                           edits: list[dict[str, str]] | None = None) -> str | ToolResult:
+                if scope == "project" and not self.backend.store.projects.get(project_id):
                     return ToolResult.error("项目不存在")
-                document = MemoryFileStore(pid)
+                document = MemoryFileStore(project_id)
                 path = document.write(scope, content, expected_revision=expected_revision, edits=edits)
                 saved = document.read_full(scope)
                 return json.dumps({"status": "saved", "path": str(path), "revision": document.revision(scope),
@@ -398,7 +397,7 @@ class MemoryAgent:
                 return "已删除" if events.delete(event_id, expected_updated_at) else ToolResult.error("事件不存在")
 
             definitions.extend([
-                ("save_memory", "保存全局或项目记忆：content 全文与 edits 片段替换二选一，局部修改优先 edits。先读取并传 revision。返回 chars、max_chars 和剩余额度；超出上限时只报告实际字数，怎么处理由你按内容价值判断。", {"scope": {"type": "string", "enum": ["global", "project"]}, "content": {"type": "string"}, "edits": TEXT_EDITS_SCHEMA, "expected_revision": {"type": "string"}, "target_project_id": {"type": "string"}}, ["scope", "expected_revision"], save_scope),
+                ("save_memory", "保存全局或当前项目记忆：content 全文与 edits 片段替换二选一，局部修改优先 edits。先读取并传 revision。返回 chars、max_chars 和剩余额度；超出上限时只报告实际字数，怎么处理由你按内容价值判断。", {"scope": {"type": "string", "enum": ["global", "project"]}, "content": {"type": "string"}, "edits": TEXT_EDITS_SCHEMA, "expected_revision": {"type": "string"}}, ["scope", "expected_revision"], save_scope),
                 ("save_event_memory", "新建须提供 title、summary、body、keywords，不传 event_id；会话提取时来源由后端按当前任务维护。把长期记忆里放错位置的内容转成事件记忆时，用 origin_scope（global 或 project）和 origin_project_id（项目记忆的来源项目，默认当前项目）标注来源，事件时间取当天。更新传 event_id 和 expected_updated_at，只提供变化字段；body 与 edits 片段替换互斥，未传字段保留。合并时传 merge_event_ids 自动收集来源，不会自动删除原事件。", {"title": {"type": "string"}, "summary": {"type": "string"}, "body": {"type": "string"}, "keywords": {"type": "array", "items": {"type": "string"}}, "edits": TEXT_EDITS_SCHEMA, "event_id": {"type": "string"}, "expected_updated_at": {"type": "number"}, "merge_event_ids": {"type": "array", "items": {"type": "string"}, "description": "合并来源事件 ID，后端保留它们的来源；不会自动删除事件。"}, "origin_scope": {"type": "string", "enum": ["global", "project"], "description": "仅用于把长期记忆内容转为事件记忆时标注来源范围"}, "origin_project_id": {"type": "string", "description": "origin_scope=project 时的来源项目 ID，默认当前项目"}}, [], save_event),
                 ("delete_event_memory", "删除重复或不应保留的事件记忆；先读取并传 updated_at。", {"event_id": {"type": "string"}, "expected_updated_at": {"type": "number"}}, ["event_id", "expected_updated_at"], delete_event),
             ])
@@ -444,7 +443,7 @@ class MemoryAgent:
         try:
             run_agent_sync(llm=llm, tools=tools, memory=memory, session_id="memory-agent",
                            system_prompt=MEMORY_RECALL_PROMPT if kind == "recall" else MEMORY_AGENT_PROMPT,
-                           user_input="", max_turns=40 if kind == "maintenance" else 20, is_sub_agent=True,
+                           user_input="", max_turns=None, is_sub_agent=True,
                            callbacks={
                                "thinking_delta": lambda text: memory.stream_delta("thinking", text),
                                "thinking_end": lambda: memory._flush_stream("thinking"),
@@ -455,6 +454,6 @@ class MemoryAgent:
                            })
         finally:
             memory.flush_streams()
-        if errors or not finished or finished[-1] == "[已达到最大轮次限制]":
+        if errors or not finished:
             raise RuntimeError(errors[-1] if errors else "记忆 Agent 未完成任务")
         return finished[-1]

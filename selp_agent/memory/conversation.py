@@ -238,8 +238,8 @@ class ConversationHistory:
         terms = list(dict.fromkeys(
             term.lower() for term in re.split(r"[\s,，;；]+", query.strip()) if term
         ))
-        if not terms or len(terms) > 5:
-            raise ValueError("请输入 1–5 个关键词，用空格分隔")
+        if not terms or len(terms) > 8:
+            raise ValueError("请输入 1–8 个关键词，用空格分隔")
         return terms
 
     def _turn_ids(self, session_id: str, scope_end: int) -> list[int]:

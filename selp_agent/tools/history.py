@@ -52,8 +52,6 @@ def _tidy_tool_result(result: dict[str, Any]) -> dict[str, Any]:
 
 # 单次返回字符上限：超过就明确报错让模型缩小范围，不静默截断
 MAX_RESULT_CHARS = 30000
-# 每次用户提问的调用配额，防止无目的反复翻页把上下文顶爆
-QUOTAS = {"search": 6, "turns": 12, "tool_result": 8}
 # 单次可读轮次上限；full 模式带完整过程，限制更严
 TURN_LIMITS = {"io": 5, "full": 2}
 
@@ -61,20 +59,6 @@ TURN_LIMITS = {"io": 5, "full": 2}
 def register_history_tools(registry: ToolRegistry, memory) -> None:
     """注册本会话历史检索工具，与自动记忆开关无关。"""
     history = ConversationHistory(memory.store)
-
-    def _calls(name: str) -> int:
-        counters = getattr(memory, "_history_calls", None)
-        if counters is None:
-            counters = {}
-            memory._history_calls = counters
-        return int(counters.get(name, 0))
-
-    def _spend(name: str) -> bool:
-        used = _calls(name)
-        if used >= QUOTAS[name]:
-            return False
-        memory._history_calls[name] = used + 1
-        return True
 
     def _dumps(payload: dict[str, Any]) -> str | ToolResult:
         text = json.dumps(payload, ensure_ascii=False)
@@ -91,12 +75,6 @@ def register_history_tools(registry: ToolRegistry, memory) -> None:
         session_id = (context or {}).get("session_id", "")
         if not session_id:
             return ToolResult.error("缺少会话上下文", "INVALID_CONTEXT")
-        if not _spend("search"):
-            return ToolResult.error(
-                f"本次提问已检索 {QUOTAS['search']} 次，请根据已有结果作答；"
-                "确实需要更多证据时改读具体轮次。",
-                "QUOTA_EXCEEDED",
-            )
         try:
             return _dumps(history.search(session_id, query, limit, offset))
         except ValueError as exc:
@@ -112,11 +90,6 @@ def register_history_tools(registry: ToolRegistry, memory) -> None:
             return ToolResult.error("mode 必须是 io 或 full", "INVALID_ARGUMENT")
         if direction not in {"forward", "backward"}:
             return ToolResult.error("direction 必须是 forward 或 backward", "INVALID_ARGUMENT")
-        if not _spend("turns"):
-            return ToolResult.error(
-                f"本次提问已读取 {QUOTAS['turns']} 次轮次，请根据已有内容作答。",
-                "QUOTA_EXCEEDED",
-            )
         count = min(max(int(count), 1), TURN_LIMITS[mode])
         try:
             result = history.read_turns(
@@ -131,11 +104,6 @@ def register_history_tools(registry: ToolRegistry, memory) -> None:
         session_id = (context or {}).get("session_id", "")
         if not session_id:
             return ToolResult.error("缺少会话上下文", "INVALID_CONTEXT")
-        if not _spend("tool_result"):
-            return ToolResult.error(
-                f"本次提问已读取 {QUOTAS['tool_result']} 次工具结果原文，请根据已有内容作答。",
-                "QUOTA_EXCEEDED",
-            )
         try:
             result = history.read_tool_result(
                 session_id, int(message_id), max(int(offset), 0), min(max(int(max_chars), 1), 8000),
@@ -160,7 +128,7 @@ def register_history_tools(registry: ToolRegistry, memory) -> None:
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "1–5 个具体关键词，空格分隔，重要的词放前面；省略则返回轮次索引",
+                    "description": "1–8 个具体关键词，空格分隔，重要的词放前面；省略则返回轮次索引",
                 },
                 "limit": {"type": "integer", "minimum": 1, "maximum": 20, "description": "默认 8"},
                 "offset": {"type": "integer", "minimum": 0, "description": "配合 next_offset 翻页"},

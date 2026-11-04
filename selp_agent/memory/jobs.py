@@ -123,19 +123,19 @@ class MemoryJobs:
         )
         return {"jobs": [dict(row) for row in rows], "pending": pending is not None}
 
-    def recall(self, session_id: str, project_id: str, query: str) -> str:
+    def recall(self, session_id: str, project_id: str, task: str) -> str:
         job_id = uuid.uuid4().hex
         now = time.time()
         self.backend.store.execute(
             """INSERT INTO memory_jobs
                (id, kind, session_id, project_id, task, status, created_at, updated_at)
                VALUES (?, 'recall', ?, ?, ?, 'running', ?, ?)""",
-            (job_id, session_id, project_id, query, now, now),
+            (job_id, session_id, project_id, task, now, now),
         )
         try:
             answer = self.agent.run(
                 "recall",
-                "按主 Agent 提供的明确主题查找相关记忆，只返回有用结论、事件 ID 和可核对的来源。主题：" + query,
+                "主 Agent 交办的记忆查询任务：\n" + task,
                 project_id, job_id=job_id,
             )
         except Exception as exc:
