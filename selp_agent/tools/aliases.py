@@ -81,7 +81,7 @@ def normalize_arguments(
             if canonical:
                 args["file_type"] = canonical
     elif tool == "plan":
-        _normalize_plan(args)
+        _normalize_plan(args, notes)
     return args, "", notes
 
 
@@ -149,11 +149,25 @@ def _normalize_edit_file(args: dict[str, Any]) -> tuple[dict[str, Any], str]:
     return args, ""
 
 
-def _normalize_plan(args: dict[str, Any]) -> None:
-    """action / status 的大小写和空白容易写飘，先归一化再过 schema。"""
+def _normalize_plan(args: dict[str, Any], notes: list[str]) -> None:
+    """action / status 的大小写和空白容易写飘，先归一化再过 schema。
+
+    模型常直接给 plan_name + steps 而漏 action（description 里的“可选”被当成可省略）。
+    这里只在 action 缺失时按唯一可行的语义补齐：有 plan_name 只能是 create，
+    只有 steps 只能是 update；补齐事实回写到结果里，不静默改意图。
+    """
     action = args.get("action")
     if isinstance(action, str):
         args["action"] = action.strip().lower()
+    elif action is None:
+        inferred = ""
+        if str(args.get("plan_name") or "").strip():
+            inferred = "create"
+        elif isinstance(args.get("steps"), list):
+            inferred = "update"
+        if inferred:
+            args["action"] = inferred
+            notes.append(f"action 未传，已按 {inferred} 处理。")
     steps = args.get("steps")
     if not isinstance(steps, list):
         return

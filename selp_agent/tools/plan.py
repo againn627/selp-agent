@@ -113,7 +113,7 @@ def register_plan_tools(registry: ToolRegistry) -> None:
         name="plan",
         description=(
             "创建和管理执行计划（单会话同时只有一个当前计划）。\n"
-            "action 可选：\n"
+            "action 必填（每次调用都要写），取值：\n"
             "- create: 创建新计划，需 plan_name + steps；已有计划会被自动标记为已停止\n"
             "- update: 更新步骤。改已有步骤写 {\"id\":\"1\",\"status\":\"completed\"}，"
             "新增步骤写 {\"name\":\"新步骤\"}（不要写 id）；id 写错会报错并列出可用 id\n"

@@ -16,8 +16,8 @@ from .status import CODE_OK, derive_status
 REQUIRED_FIELD_HINTS: dict[str, dict[str, str]] = {
     "plan": {
         "action": (
-            "；可选 action=create（需 plan_name + steps）、action=update（只需 steps）、"
-            "action=finish、action=stop。"
+            "；action 必填，取值 create/update/finish/stop："
+            "create 需 plan_name + steps，update 只需 steps，finish、stop 不需要其它参数。"
             '首次创建：{"action":"create","plan_name":"任务名","steps":[{"name":"第一步"}]}'
         ),
     },
