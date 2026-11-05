@@ -40,3 +40,6 @@ Thumbs.db
 .DS_Store
 .tmp-runtime-check/ 
 .tmp-ui-data/
+
+# 本地设计文档，不进版本库
+docs/
