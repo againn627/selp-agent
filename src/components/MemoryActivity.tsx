@@ -6,8 +6,14 @@ import { MarkdownContent } from './ChatBubble'
 const KIND_LABEL: Record<MemoryJobRecord['kind'], string> = {
   remember: '主动记忆',
   extract: '会话提取',
-  maintenance: '每日整理',
+  maintenance: '全局整理',
   recall: '记忆查询',
+}
+
+// 提取任务的 task 存的是触发原因，不是任务描述。
+const EXTRACT_TRIGGER_LABEL: Record<string, string> = {
+  idle: '闲置提取',
+  catchup: '超时补提',
 }
 
 const STATUS_LABEL: Record<MemoryJobRecord['status'], string> = {
@@ -18,12 +24,12 @@ const STATUS_LABEL: Record<MemoryJobRecord['status'], string> = {
 }
 
 function jobTitle(job: MemoryJobRecord): string {
-  if (job.kind === 'extract') return job.task === 'daily' ? '每日提取' : '会话提取'
+  if (job.kind === 'extract') return EXTRACT_TRIGGER_LABEL[job.task] || '会话提取'
   return KIND_LABEL[job.kind]
 }
 
 function jobDescription(job: MemoryJobRecord): string {
-  if (job.kind === 'maintenance') return '检查记忆重复、冲突和过时内容'
+  if (job.kind === 'maintenance') return '超容量记忆文件压回上限，进展链分批体检'
   if (job.kind === 'extract') return job.session_title || '处理新增会话内容'
   return job.task || job.session_title || '处理会话记忆'
 }

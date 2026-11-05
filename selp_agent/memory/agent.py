@@ -23,7 +23,7 @@ MEMORY_AGENT_PROMPT = """你是 Selp Agent 的专职记忆管理 Agent，根据�
 
 进展记录的是“这件事发生了什么、结论变成了什么”，不是任务流水账。只记改变了什么的事：做出决策、定了方案、改了做法、找到原因、踩到坑、纠正之前的判断、产生可复用的经验。
 
-特别注意：用户只回一个“可以”“行”“就这个”，而它确认的是一个方案或决定时，这就是定案，要记下来，把定的是什么写清楚。不要因为对话短、字少就认为不值得记；反过来也不能凭自己的判断把它写成比实际更确定的结论。
+特别注意：用户只回一个“可以”“行”“就这个”时，不要把它本身当成定案证据。以模型的实际输出为准：输出里已经明确交代完成了什么、得出了什么结论，才按它记；模型还没输出、只说了打算做、或者只做了一半，就按实际进度写，不能写成已完成。不要因为对话短、字少就认为不值得记；反过来也不能凭自己的判断把它写成比实际更确定的结论。
 
 以下不产生进展：日常问答、查询信息、打招呼、试一下能不能跑、没有结论的讨论、只是确认了已知的事。本次对话没有这类内容时，回复“无需记录”，不为了交差而写一条。
 
@@ -371,6 +371,34 @@ class MemoryAgent:
                                       handler=handler))
         return registry
 
+    def _candidate_block(self, session_id: str) -> str:
+        """接续候选：本会话最近几步 + 沿分支链每个祖先会话在分支点之前的几步。
+
+        分支会话的进展全记在原会话 id 上，只看本会话会一条都查不到，模型就会另起一条链。
+        """
+        progress = self.backend.progress
+        seen: set[str] = set()
+        local = [item for item in progress.recently(session_id, 5) if item["id"] not in seen]
+        seen.update(item["id"] for item in local)
+        blocks = []
+        if local:
+            blocks.append("本会话最近产出的进展：\n" + json.dumps(local, ensure_ascii=False))
+        for ancestor in progress.fork_chain(session_id):
+            inherited = [item for item in progress.recently(
+                ancestor["session_id"], 5, before_message_id=ancestor["before_message_id"],
+            ) if item["id"] not in seen]
+            seen.update(item["id"] for item in inherited)
+            if inherited:
+                blocks.append(
+                    f"本会话是从会话 {ancestor['session_id']} 的消息 #{ancestor['before_message_id']} "
+                    "分支出来的，那边在此之前产出的进展（同一件事可能接着它们）：\n"
+                    + json.dumps(inherited, ensure_ascii=False)
+                )
+        if not blocks:
+            blocks.append("本会话还没有写过进展，也没有可接的分支来源。")
+        return ("\n\n接续候选（判断本次内容是它们的延续还是新开一件事；确实是延续就把那一步的 ID "
+                "填到 save_progress 的 prev_id）：\n" + "\n".join(blocks))
+
     def run(self, kind: str, task: str, project_id: str, source: dict[str, Any] | None = None,
             job_id: str | None = None, summary_snapshot: dict[str, Any] | None = None) -> str:
         # summary_snapshot 由调用方按「边界 <= 任务边界」从 session_summaries 版本历史预先选好
@@ -394,11 +422,7 @@ class MemoryAgent:
             task += f"\n\n来源会话: {session_id}; {boundary}\n会话历史（默认输入输出，需要过程时用 read_conversation_turns）：\n{json.dumps(context, ensure_ascii=False)}"
             if kind == "extract":
                 # 接线的候选直接放进任务：模型不需要先搜一遍也知道“刚才那件事接在哪一步”。
-                candidates = self.backend.progress.recently(session_id, 5)
-                task += (
-                    "\n\n本会话最近产出的进展（判断本次内容是它们的延续还是新开一件事）：\n"
-                    + (json.dumps(candidates, ensure_ascii=False) if candidates else "（本会话还没有写过进展）")
-                )
+                task += self._candidate_block(session_id)
         memory.record_user_message("memory-agent", task)
         tools = self._tools(project_id, source, kind)
         finished: list[str] = []

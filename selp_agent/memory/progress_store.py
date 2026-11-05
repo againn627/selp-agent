@@ -275,16 +275,53 @@ class ProgressStore:
         return {"items": items, "total": total,
                 "status": "matched" if items else ("no_keyword_match" if terms else "no_progress")}
 
-    def recently(self, session_id: str, limit: int = 5) -> list[dict[str, Any]]:
-        """本会话最近产出的进展，作为「接着哪一步」的候选。"""
+    def recently(self, session_id: str, limit: int = 5, before_message_id: int = 0) -> list[dict[str, Any]]:
+        """本会话最近产出的进展，作为「接着哪一步」的候选。
+
+        before_message_id > 0 时只要「结束消息 id ≤ 该值」的进展：分支会话用它去
+        原会话取分支点之前的步骤，不能把分支点之后（另一条支线）的事带过来。
+        end_message_id = 0 是手动整理写下的进展，没有区间，不受这条限制。
+        """
+        condition = "session_id = ?"
+        params: list[Any] = [session_id]
+        if int(before_message_id) > 0:
+            condition += " AND (end_message_id = 0 OR end_message_id <= ?)"
+            params.append(int(before_message_id))
         rows = self.db.fetchall(
-            """SELECT id, title, start_at, end_at, session_id FROM progress_memories
-               WHERE session_id = ? ORDER BY start_at DESC, id DESC LIMIT ?""",
-            (session_id, min(max(int(limit), 1), 10)),
+            f"""SELECT id, title, start_at, end_at, session_id FROM progress_memories
+               WHERE {condition} ORDER BY start_at DESC, id DESC LIMIT ?""",
+            (*params, min(max(int(limit), 1), 20)),
         )
         return [{"id": row["id"], "title": row["title"],
                  "at": ConversationHistory._timestamp(row["start_at"]),
                  "session_id": row["session_id"]} for row in rows]
+
+    def fork_chain(self, session_id: str) -> list[dict[str, Any]]:
+        """沿分支链向上找祖先会话及其分支点（分支可能嵌套多层）。
+
+        分支会话的记录都记在原会话 id 上；只看本会话会把它们全漏掉，模型接不上就
+        另起一条链。返回值是「直接父会话 → 更早的祖先」，每项带 before_message_id
+        作为截止位置。
+        """
+        chain: list[dict[str, Any]] = []
+        current, seen = session_id, {session_id}
+        while True:
+            row = self.db.fetchone(
+                "SELECT value FROM memory_job_state WHERE key = ?", (f"fork_from:{current}",)
+            )
+            if not row:
+                return chain
+            try:
+                data = json.loads(row["value"])
+                parent = str(data.get("session_id") or "")
+                cut = int(data.get("message_id") or 0)
+            except (TypeError, ValueError):
+                return chain
+            if not parent or parent in seen:
+                return chain
+            seen.add(parent)
+            chain.append({"session_id": parent, "before_message_id": cut})
+            current = parent
 
     def _item(self, item: dict[str, Any], terms: list[str]) -> dict[str, Any]:
         """一条检索结果：截片段 + 标出它在链上的位置。"""
