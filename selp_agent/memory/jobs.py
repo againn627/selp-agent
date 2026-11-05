@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import threading
 import time
 import uuid
+from datetime import datetime
 from typing import Any
 
 from ..logging_utils import get_logger
@@ -14,7 +14,10 @@ from .agent import MemoryAgent
 from .file_memory import MemoryFileStore
 
 
-IDLE_SECONDS = 60 * 60
+# 每天 0 点后的第一轮扫描触发一次提取；启动补漏把当天漏掉的会话补上。
+DAILY_KEY = "daily_extract:{}"
+# 单次扫描最多补入队多少个会话，剩下的下一轮继续。
+DAILY_BATCH = 5
 MAINTENANCE_SECONDS = 24 * 60 * 60
 # 记忆文件超过 70% 就安排整理，目标是压回 60%，留出后续写入的余量。
 CAPACITY_TRIGGER_RATIO = 0.7
@@ -57,7 +60,7 @@ class MemoryJobs:
             return not self._thread.is_alive()
         return True
 
-    def enqueue_extract(self, session_id: str, until_message_id: int, kind: str = "idle") -> str | None:
+    def enqueue_extract(self, session_id: str, until_message_id: int, kind: str = "daily") -> str | None:
         if not self.backend.memory_enabled:
             return None
         session = self.backend.store.sessions.get_session(session_id)
@@ -180,29 +183,50 @@ class MemoryJobs:
         )
         return [dict(row) for row in rows]
 
-    def _schedule_idle(self) -> None:
+    def _schedule_daily(self) -> None:
+        """当天有消息、游标还有未处理内容、今天还没提过的会话，入队提取。
+
+        日键按自然日 0 点算：跑成功才写，失败（尤其错）下一轮重试。
+        """
+        today = datetime.now().date().isoformat()
+        midnight = datetime.combine(datetime.now().date(), datetime.min.time()).timestamp()
         candidates = self.backend.store.fetchall(
             """SELECT s.id, MAX(m.id) AS last_id FROM sessions s
                JOIN messages m ON m.session_id = s.id
                LEFT JOIN memory_extraction_state state ON state.session_id = s.id
-               WHERE s.updated_at <= ?
+               WHERE m.created_at >= ?
                GROUP BY s.id
                HAVING MAX(m.id) > MAX(COALESCE(state.last_extracted_message_id, 0))
-               ORDER BY s.updated_at""",
-            (time.time() - IDLE_SECONDS,),
+               ORDER BY MAX(m.created_at) DESC""",
+            (midnight,),
         )
         selected = 0
         for row in candidates:
-            if selected >= 5:
+            if selected >= DAILY_BATCH:
                 break
+            key = DAILY_KEY.format(row["id"])
+            done = self.backend.store.fetchone("SELECT value FROM memory_job_state WHERE key = ?", (key,))
+            if done and done["value"] == today:
+                continue
+            # 已排队或在跑的不重复入队，否则每轮扫描都会吃掉一个补漏名额。
+            busy = self.backend.store.fetchone(
+                """SELECT id FROM memory_jobs WHERE session_id = ? AND kind = 'extract'
+                   AND status IN ('queued', 'running') LIMIT 1""",
+                (row["id"],),
+            )
+            if busy:
+                continue
             if self.backend.run_manager.is_running(row["id"]):
                 continue
-            if self.enqueue_extract(row["id"], row["last_id"], "idle"):
+            if self.enqueue_extract(row["id"], row["last_id"], "daily"):
                 selected += 1
 
-    def _event_fingerprint(self) -> str:
-        rows = self.backend.store.fetchall("SELECT id, updated_at FROM event_memories ORDER BY id")
-        return hashlib.sha256(json.dumps([tuple(row) for row in rows]).encode("utf-8")).hexdigest()
+    def _daily_done(self, session_id: str) -> None:
+        self.backend.store.execute(
+            "INSERT INTO memory_job_state(key, value) VALUES(?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (DAILY_KEY.format(session_id), datetime.now().date().isoformat()),
+        )
 
     def _oversized_memory(self) -> list[tuple[str, str]]:
         """Only memories close to the cap need work; smaller ones are left alone."""
@@ -232,10 +256,11 @@ class MemoryJobs:
         row = self.backend.store.fetchone(
             "SELECT value FROM memory_job_state WHERE key = 'event_review_fingerprint'"
         )
-        if row and row["value"] == self._event_fingerprint():
+        if row and row["value"] == self.backend.progress.fingerprint():
             return batches
-        event_ids = [item["id"] for item in self.backend.events.catalog()]
-        return batches + [{"kind": "events", "ids": event_ids[i:i + 30]} for i in range(0, len(event_ids), 30)]
+        # 整理只看每条链的起点：扫的量是链的条数，不是进展总数。
+        roots = [item["id"] for item in self.backend.progress.roots()]
+        return batches + [{"kind": "progress", "ids": roots[i:i + 30]} for i in range(0, len(roots), 30)]
 
     def _memory_task(self, batch: dict[str, Any]) -> str:
         scope, project_id = batch["scope"], batch["project_id"]
@@ -253,7 +278,7 @@ class MemoryJobs:
             "只修改目标文件，参考材料不得修改。\n"
             "保留标准：下次动手必须遵守的约束、入口和判断依据；一次性数字（体积、耗时、版本号、端口）、"
             "已完成任务的实现细节、排查过程和命令输出属于低价值密度内容。\n"
-            "处理顺序：删除已经不需要的条目，合并重复条目，把跨项目可复用的技术经验转成事件记忆"
+            "处理顺序：删除已经不需要的条目，合并重复条目，把跨项目可复用的技术经验转成进展"
             "（用 origin_scope 和 origin_project_id 标注来源，保存成功后删除原条目），最后压缩表述。\n"
             "不要通过缩写技术流程凑字数；结束时目标文件必须不超过目标字符数。\n"
             + json.dumps({"target": {"scope": scope, "project_id": project_id, "chars": len(content),
@@ -264,12 +289,14 @@ class MemoryJobs:
     def _maintenance_task(self, batch: dict[str, Any]) -> str:
         if batch["kind"] == "memory":
             return self._memory_task(batch)
-        index = {item["id"]: item for item in self.backend.events.catalog()}
-        catalog = [index[event_id] for event_id in batch["ids"] if event_id in index]
+        # 链体检：只给每条链的起点标题，让模型去判断哪些链其实是同一件事。
+        roots = {item["id"]: item for item in self.backend.progress.roots()}
+        catalog = [roots[progress_id] for progress_id in batch["ids"] if progress_id in roots]
         return (
-            "整理检查：逐条审视以下事件索引摘要，搜索整个索引中可能属于同一事件或互相冲突的记忆。"
-            "有疑点时读取事件正文和来源，再整合；时间相近本身不是合并依据。"
-            "没有疑点则不修改。\n" + json.dumps(catalog, ensure_ascii=False)
+            "链体检：下面是若干条进展链的起点。看看其中哪些链其实是同一件事的不同阶段，"
+            "或者链内有没有接错、重复的进展。有疑点时用 read_progress_thread 拉整条链核对，"
+            "确认后用 reconnect_progress 合并或改接；没疑点则不修改。时间相近本身不是合并依据。\n"
+            + json.dumps(catalog, ensure_ascii=False)
         )
 
     def _schedule_maintenance(self) -> None:
@@ -321,9 +348,6 @@ class MemoryJobs:
     def _run_job(self, job: dict[str, Any]) -> bool:
         kind = job["kind"]
         if kind == "maintenance":
-            removed = self.backend.events.prune()
-            if removed:
-                self.logger.info("按老化规则清理事件记忆: %s 条", removed)
             state = json.loads(job["task"]) if job["task"] else None
             if state is None:
                 state = {"batches": self._maintenance_batches(), "position": 0}
@@ -341,7 +365,7 @@ class MemoryJobs:
                     return False
             now = time.time()
             self.backend.store.execute("INSERT INTO memory_job_state(key, value) VALUES('maintenance_at', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (str(now),))
-            self.backend.store.execute("INSERT INTO memory_job_state(key, value) VALUES('event_review_fingerprint', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (self._event_fingerprint(),))
+            self.backend.store.execute("INSERT INTO memory_job_state(key, value) VALUES('event_review_fingerprint', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (self.backend.progress.fingerprint(),))
             return True
 
         session_id = job["session_id"]
@@ -358,12 +382,19 @@ class MemoryJobs:
             previous = int(row["last_extracted_message_id"]) if row else 0
             if previous < end:
                 source = {"session_id": session_id, "start_message_id": previous + 1, "until_message_id": end}
-                self.agent.run("extract", "提取本次新增会话中的长期有用信息；先搜索已有记忆，合并同一事件。没有值得记录的内容就不要写入。", project_id, source, job_id=job["id"], summary_snapshot=summary_snapshot)
+                self.agent.run(
+                    "extract",
+                    "把这段对话里有实质内容的事记成进展：这一步发生了什么、结论变成了什么。"
+                    "任务里已经给了本会话最近的进展，据此判断本次是它们的延续还是新开一件事；"
+                    "没有实质内容就回复“无需记录”，不要为了交差而写。",
+                    project_id, source, job_id=job["id"], summary_snapshot=summary_snapshot,
+                )
                 self.backend.store.execute(
                     """INSERT INTO memory_extraction_state(session_id, last_extracted_message_id) VALUES (?, ?)
                        ON CONFLICT(session_id) DO UPDATE SET last_extracted_message_id = MAX(last_extracted_message_id, excluded.last_extracted_message_id)""",
                     (session_id, end),
                 )
+                self._daily_done(session_id)
         else:
             source = {"session_id": session_id, "start_message_id": 1, "until_message_id": end}
             self.agent.run("remember", f"主 Agent 主动请求记住或整理：{job['task']}。核对会话上下文和现有记忆后处理。", project_id, source, job_id=job["id"], summary_snapshot=summary_snapshot)
@@ -378,7 +409,7 @@ class MemoryJobs:
             try:
                 now = time.time()
                 if now >= next_scan:
-                    self._schedule_idle()
+                    self._schedule_daily()
                     self._schedule_maintenance()
                     self._prune_finished()
                     next_scan = now + 60

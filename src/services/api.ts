@@ -1,4 +1,4 @@
-import type { Session, ProviderConfig, ProviderModel, ActiveModel, ProjectConfig, AppConfig, Skill, AppStatus, Message, MemoryOverview, MemoryScope, MemoryJobRecord, MemoryJobStep, EventMemory, EventMemorySummary, RuntimeComponentId, RuntimeStatus, CodeBuddyStatus, CodeBuddyCatalogModel, CodeBuddyUsage, ContentPart, ServiceCapability, ServiceConfig, ServiceStatus } from '@/types'
+import type { Session, ProviderConfig, ProviderModel, ActiveModel, ProjectConfig, AppConfig, Skill, AppStatus, Message, MemoryOverview, MemoryScope, MemoryJobRecord, MemoryJobStep, ProgressMemory, ProgressMemorySummary, ProgressMemoryThreadDetail, RuntimeComponentId, RuntimeStatus, CodeBuddyStatus, CodeBuddyCatalogModel, CodeBuddyUsage, ContentPart, ServiceCapability, ServiceConfig, ServiceStatus } from '@/types'
 
 let backendToken = ''
 export const backendHeaders = (): Record<string,string> => backendToken ? { Authorization: `Bearer ${backendToken}` } : {}
@@ -308,20 +308,26 @@ export function saveMemory(scope: MemoryScope, content: string, projectId = 'def
   return put(`/api/memories/${scope}?project_id=${encodeURIComponent(projectId)}`, { content, expected_revision: expectedRevision })
 }
 
-export function listEventMemories(query = '', offset = 0, limit = 100): Promise<{ events: EventMemorySummary[]; total: number }> {
-  return get(`/api/event-memories?query=${encodeURIComponent(query)}&offset=${offset}&limit=${limit}`)
+export function listProgressMemories(query = '', offset = 0, limit = 100): Promise<{ items: ProgressMemorySummary[]; total: number }> {
+  return get(`/api/progress-memories?query=${encodeURIComponent(query)}&offset=${offset}&limit=${limit}`)
 }
-export function getEventMemory(id: string): Promise<EventMemory> {
-  return get(`/api/event-memories/${id}`)
+export function getProgressMemory(id: string): Promise<ProgressMemory> {
+  return get(`/api/progress-memories/${id}`)
 }
-export function createEventMemory(event: Partial<EventMemory>): Promise<EventMemory> {
-  return post('/api/event-memories', event)
+export function getProgressThread(id: string, limit = 40): Promise<ProgressMemoryThreadDetail> {
+  return get(`/api/progress-memories/${id}/thread?limit=${limit}`)
 }
-export function saveEventMemory(id: string, event: Partial<EventMemory>): Promise<EventMemory> {
-  return put(`/api/event-memories/${id}`, event)
+export function createProgressMemory(item: Partial<ProgressMemory>): Promise<ProgressMemory> {
+  return post('/api/progress-memories', item)
 }
-export function deleteEventMemory(id: string, updatedAt: number): Promise<{ status: string }> {
-  return del(`/api/event-memories/${id}?updated_at=${encodeURIComponent(updatedAt)}`)
+export function saveProgressMemory(id: string, item: Partial<ProgressMemory>): Promise<ProgressMemory> {
+  return put(`/api/progress-memories/${id}`, item)
+}
+export function reconnectProgressMemory(id: string, prevId: string): Promise<{ status: string }> {
+  return put(`/api/progress-memories/${id}/reconnect`, { prev_id: prevId })
+}
+export function deleteProgressMemory(id: string): Promise<{ status: string }> {
+  return del(`/api/progress-memories/${id}`)
 }
 export function getMemoryJobNotifications(sessionId: string, after: number): Promise<{ jobs: { id: string; status: string; error?: string; updated_at: number }[]; pending: boolean }> {
   return get(`/api/sessions/${sessionId}/memory-jobs?after=${after}`)

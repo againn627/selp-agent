@@ -20,7 +20,7 @@ from .llm.provider import DEFAULT_MAX_TOKENS, ModelProvider
 from .logging_utils import get_logger, setup_logging
 from .memory import MemoryManager
 from .memory.store import MemoryStore
-from .memory.event_store import EventStore
+from .memory.progress_store import ProgressStore
 from .memory.jobs import MemoryJobs
 from .tools.agent import register_agent_tools
 from .tools.base import ToolRegistry
@@ -59,7 +59,7 @@ class BackendApp:
         self.memory_config = config.get("memory") or {}
         self.memory_config["db_path"] = str(DATABASE_PATH)
         self.store = MemoryStore(db_path=str(DATABASE_PATH))
-        self.events = EventStore(self.store)
+        self.progress = ProgressStore(self.store)
         self.memory_jobs = MemoryJobs(self)
         self.store.execute(
             "UPDATE runs SET status = 'interrupted', finished_at = ? WHERE status = 'running'",
@@ -123,7 +123,7 @@ class BackendApp:
             compact_threshold=compact_threshold,
             keep_tokens=keep_tokens,
             automatic_memory=self.memory_enabled,
-            events=self.events,
+            progress=self.progress,
         )
 
     @property
@@ -162,8 +162,7 @@ class BackendApp:
         memory.on_prompt_tokens = lambda tokens, sid=session_id: self.store.sessions.update_context_tokens(
             sid, tokens, estimated=False
         )
-        if memory.automatic_memory:
-            memory.on_compact_saved = lambda sid, until: self.memory_jobs.enqueue_extract(sid, until)
+        # 提取不再跟随压缩：改成每天 0 点一次 + 启动补漏（jobs._schedule_daily）
         return self.run_manager.create(project, session_id, memory, tools, llm, model_id, llm_factory)
 
     def build_system_prompt(self, run: RunContext) -> str:

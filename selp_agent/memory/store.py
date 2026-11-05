@@ -222,30 +222,27 @@ class MemoryStore:
                     value TEXT NOT NULL
                 );
 
-                CREATE TABLE IF NOT EXISTS event_memories (
+                CREATE TABLE IF NOT EXISTS progress_memories (
                     id TEXT PRIMARY KEY,
+                    prev_id TEXT NOT NULL DEFAULT '',
                     title TEXT NOT NULL,
-                    summary TEXT NOT NULL,
-                    keywords_json TEXT NOT NULL,
                     body TEXT NOT NULL,
-                    occurred_at TEXT NOT NULL,
-                    source_project_id TEXT NOT NULL,
-                    sources_json TEXT NOT NULL,
-                    created_at REAL NOT NULL,
-                    updated_at REAL NOT NULL,
+                    keywords_json TEXT NOT NULL,
+                    project_id TEXT NOT NULL DEFAULT '',
+                    session_id TEXT NOT NULL DEFAULT '',
+                    start_message_id INTEGER NOT NULL DEFAULT 0,
+                    end_message_id INTEGER NOT NULL DEFAULT 0,
+                    start_at REAL NOT NULL DEFAULT 0,
+                    end_at REAL NOT NULL DEFAULT 0,
                     use_count INTEGER NOT NULL DEFAULT 0,
                     last_used_at REAL,
-                    retention_anchor_at REAL NOT NULL,
-                    legacy_hash TEXT
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
                 );
-                CREATE INDEX IF NOT EXISTS idx_event_memories_project
-                    ON event_memories(source_project_id, occurred_at DESC);
-                CREATE TABLE IF NOT EXISTS event_memory_deletions (
-                    id TEXT PRIMARY KEY,
-                    title TEXT NOT NULL,
-                    reason TEXT NOT NULL,
-                    deleted_at REAL NOT NULL
-                );
+                CREATE INDEX IF NOT EXISTS idx_progress_prev ON progress_memories(prev_id);
+                CREATE INDEX IF NOT EXISTS idx_progress_session
+                    ON progress_memories(session_id, start_message_id);
+                CREATE INDEX IF NOT EXISTS idx_progress_time ON progress_memories(start_at DESC);
 
                 """
             )

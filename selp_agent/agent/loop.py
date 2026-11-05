@@ -291,16 +291,16 @@ def _execute_turn(
         cleaned = emitted_text.rstrip() if citation_stream.blocks else emitted_text
         cited = citation_ids(citation_stream.blocks)
         if cited:
-            valid = existing_event_ids(getattr(memory, "events", None), cited)
+            valid = existing_event_ids(getattr(memory, "progress", None), cited)
             if valid:
                 used_event_ids = valid
                 if raw_cb := cb.get("_raw"):
                     raw_cb({"type": "memory_used", "event_ids": valid})
                 try:
-                    memory.events.record_use(valid)
-                    logger.info("记录事件记忆引用: session_id=%s event_ids=%s", session_id, ",".join(valid))
+                    memory.progress.record_use(valid)
+                    logger.info("记录进展记忆引用: session_id=%s progress_ids=%s", session_id, ",".join(valid))
                 except Exception:
-                    logger.exception("记录事件记忆引用失败")
+                    logger.exception("记录进展记忆引用失败")
         emitted_text = ""
         citation_stream = MemoryCitationStream()
         return cleaned

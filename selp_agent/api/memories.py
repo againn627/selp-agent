@@ -19,14 +19,15 @@ class SaveMemoryReq(BaseModel):
     expected_revision: str | None = None
 
 
-class SaveEventReq(BaseModel):
+class SaveProgressReq(BaseModel):
     title: str
-    summary: str
     body: str
     keywords: list[str] = []
-    occurred_at: str = ""
-    source_project_id: str = ""
-    updated_at: float | None = None
+    prev_id: str = ""
+
+
+class ReconnectProgressReq(BaseModel):
+    prev_id: str = ""
 
 
 def _memory_document(store, scope: MemoryScope) -> dict[str, Any]:
@@ -73,56 +74,73 @@ def save_memory(
     return {"status": "ok", "memory": _memory_document(store, scope)}
 
 
-@router.get("/api/event-memories")
-def list_event_memories(query: str = "", offset: int = 0, limit: int = 100) -> dict[str, Any]:
-    events = get_backend().events
+@router.get("/api/progress-memories")
+def list_progress_memories(query: str = "", offset: int = 0, limit: int = 100,
+                           project_id: str = "", since: str = "", until: str = "") -> dict[str, Any]:
+    progress = get_backend().progress
+    size = min(max(limit, 1), 200)
     try:
-        return events.page(query, offset=max(offset, 0), limit=min(max(limit, 1), 200))
+        result = progress.search(query, limit=size, project_id=project_id, since=since, until=until,
+                                 offset=max(offset, 0), page=True)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"items": result["items"], "total": result["total"]}
+
+
+@router.get("/api/progress-memories/{progress_id}")
+def get_progress_memory(progress_id: str) -> dict[str, Any]:
+    progress = get_backend().progress
+    try:
+        item = progress.get(progress_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if item is None:
+        raise HTTPException(404, "进展记忆不存在")
+    item["next_ids"] = progress.next_ids(progress_id)
+    item["thread"] = progress.thread_index(item)
+    return item
+
+
+@router.get("/api/progress-memories/{progress_id}/thread")
+def get_progress_thread(progress_id: str, limit: int = 40) -> dict[str, Any]:
+    try:
+        return get_backend().progress.thread(progress_id, limit)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@router.post("/api/progress-memories")
+def create_progress_memory(req: SaveProgressReq) -> dict[str, Any]:
+    try:
+        return get_backend().progress.append(req.model_dump())
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
 
-@router.get("/api/event-memories/{event_id}")
-def get_event_memory(event_id: str) -> dict[str, Any]:
+@router.put("/api/progress-memories/{progress_id}")
+def save_progress_memory(progress_id: str, req: SaveProgressReq) -> dict[str, Any]:
     try:
-        event = get_backend().events.get(event_id)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    if event is None:
-        raise HTTPException(404, "事件记忆不存在")
-    return event
-
-
-@router.post("/api/event-memories")
-def create_event_memory(req: SaveEventReq) -> dict[str, Any]:
-    try:
-        return get_backend().events.save(req.model_dump(exclude={"updated_at"}))
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-
-
-@router.put("/api/event-memories/{event_id}")
-def save_event_memory(event_id: str, req: SaveEventReq) -> dict[str, Any]:
-    try:
-        if req.updated_at is None:
-            raise HTTPException(400, "更新事件记忆需要 updated_at")
-        if get_backend().events.get(event_id) is None:
-            raise HTTPException(404, "事件记忆不存在")
-        data = req.model_dump(exclude={"updated_at"})
-        data["id"] = event_id
-        return get_backend().events.save(data, expected_updated_at=req.updated_at)
+        return get_backend().progress.update(progress_id, req.model_dump())
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
 
 
-@router.delete("/api/event-memories/{event_id}")
-def delete_event_memory(event_id: str, updated_at: float = Query(...)) -> dict[str, str]:
+@router.put("/api/progress-memories/{progress_id}/reconnect")
+def reconnect_progress_memory(progress_id: str, req: ReconnectProgressReq) -> dict[str, Any]:
     try:
-        deleted = get_backend().events.delete(event_id, expected_updated_at=updated_at)
+        return get_backend().progress.reconnect(progress_id, req.prev_id)
     except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.delete("/api/progress-memories/{progress_id}")
+def delete_progress_memory(progress_id: str) -> dict[str, str]:
+    try:
+        deleted = get_backend().progress.delete(progress_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     if not deleted:
-        raise HTTPException(404, "事件记忆不存在")
+        raise HTTPException(404, "进展记忆不存在")
     return {"status": "ok"}
 
 

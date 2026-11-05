@@ -1,17 +1,17 @@
-"""事件记忆引用标记的流式过滤与统一解析。
+"""进展记忆引用标记的流式过滤与统一解析。
 
-主 Agent 在最终回答末尾追加结构化引用块，列出实际采用的事件 ID：
+主 Agent 在最终回答末尾追加结构化引用块，列出实际采用的进展 ID：
 
     <oai-mem-citation>
     <event_ids>
-    32 位事件 ID，每行一个
+    32 位进展 ID，每行一个（字段名沿用 event_ids，语义是进展 ID）
     </event_ids>
     </oai-mem-citation>
 
 提示词要求写在最后，但这里不依赖位置：标记可出现在任意位置，可出现多次。
 Markdown 行内代码和围栏代码中的标记按示例原样显示，不作为引用。
-块内没有合法事件 ID 的标记（包括未闭合的标记）按普通文本原样保留，不吞正文；
-含合法事件 ID 的引用块隐藏并记录 ID。
+块内没有合法进展 ID 的标记（包括未闭合的标记）按普通文本原样保留，不吞正文；
+含合法进展 ID 的引用块隐藏并记录 ID。
 
 清理可见文本和提取引用 ID 使用同一份解析结果（``MemoryCitationStream``），
 避免"删除用一套正则、计数用另一套"造成的错位。
@@ -87,7 +87,7 @@ class MemoryCitationStream:
         return self._drain(final=True)
 
     def _close_active(self, out: list[str], closed: bool = True) -> None:
-        """结束当前块。块内没有合法事件 ID 时按普通文本还原，避免误吞正文。"""
+        """结束当前块。块内没有合法进展 ID 时按普通文本还原，避免误吞正文。"""
         content = self._active_content
         self._inside = False
         self._active_content = ""
@@ -166,7 +166,7 @@ def _ids_from_block(content: str) -> list[str]:
 
 
 def citation_ids(blocks: list[str]) -> list[str]:
-    """按出现顺序收集块内的 32 位事件 ID 并去重。"""
+    """按出现顺序收集块内的 32 位进展 ID 并去重。"""
     ids: list[str] = []
     for content in blocks:
         for event_id in _ids_from_block(content):
@@ -176,7 +176,7 @@ def citation_ids(blocks: list[str]) -> list[str]:
 
 
 def strip_memory_citations(text: str) -> tuple[str, list[str]]:
-    """移除引用标记，返回 (可见文本, 引用的事件 ID 列表)。
+    """移除引用标记，返回 (可见文本, 引用的进展 ID 列表)。
 
     可见文本与 ID 出自同一次扫描，保证"被摘掉的标记"和"被记数的 ID"一致。
     """
@@ -188,9 +188,9 @@ def strip_memory_citations(text: str) -> tuple[str, list[str]]:
 
 
 def existing_event_ids(events, event_ids: list[str]) -> list[str]:
-    """只保留真实存在于事件记忆库中的 ID，按引用顺序去重。
+    """只保留真实存在于进展记忆库中的 ID，按引用顺序去重。
 
-    用查库代替"从自然语言里猜 32 位十六进制串"，项目 ID、被排除的事件 ID
+    用查库代替"从自然语言里猜 32 位十六进制串"，项目 ID、不存在的进展 ID
     不会混进来，真实引用也不会因为不在某个集合里被丢弃。
     """
     if events is None:

@@ -9,13 +9,13 @@ import { Archive, ArchiveRestore, Brain, FolderKanban, KeyRound, LoaderCircle, M
 import CredentialSettings from './CredentialSettings'
 import ServiceSettings from './ServiceSettings'
 import ProviderSettings from './ProviderSettings'
-import EventMemoryEditor from './EventMemoryEditor'
+import ProgressMemoryEditor from './ProgressMemoryEditor'
 import MemoryActivity from './MemoryActivity'
 import GeneralSettings from './GeneralSettings'
 import { useBackgroundStore } from '@/stores/backgroundStore'
 import type { BackgroundConfig } from '@/types'
 
-type MemoryTab = MemoryScope | 'event'
+type MemoryTab = MemoryScope | 'progress'
 
 const TABS: { key: SettingsTab; label: string }[] = [
   { key: 'projects', label: '项目' },
@@ -634,11 +634,11 @@ function MemorySettings({ overview, projects, projectId, scope, drafts, loading,
       <div className="memory-scope-tabs" role="tablist" aria-label="记忆范围">
         <button className={`memory-scope-tab ${scope === 'global' ? 'memory-scope-tab--active' : ''}`} onClick={() => onScopeChange('global')} role="tab" aria-selected={scope === 'global'}>全局记忆</button>
         <button className={`memory-scope-tab ${scope === 'project' ? 'memory-scope-tab--active' : ''}`} onClick={() => onScopeChange('project')} role="tab" aria-selected={scope === 'project'}>项目记忆</button>
-        <button className={`memory-scope-tab ${scope === 'event' ? 'memory-scope-tab--active' : ''}`} onClick={() => onScopeChange('event')} role="tab" aria-selected={scope === 'event'}>事件记忆</button>
+        <button className={`memory-scope-tab ${scope === 'progress' ? 'memory-scope-tab--active' : ''}`} onClick={() => onScopeChange('progress')} role="tab" aria-selected={scope === 'progress'}>进展记忆</button>
       </div>
       {error && <div className="memory-message memory-message--error">{error}</div>}
       {notice && <div className="memory-message memory-message--success">{notice}</div>}
-      {scope === 'event' ? <EventMemoryEditor /> : !overview && loading ? <div className="runtime-loading">正在加载记忆...</div> : (
+      {scope === 'progress' ? <ProgressMemoryEditor /> : !overview && loading ? <div className="runtime-loading">正在加载记忆...</div> : (
         <div className="memory-editor" role="tabpanel">
           <div className="memory-editor__meta">
             <div>

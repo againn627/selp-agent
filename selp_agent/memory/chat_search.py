@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
+from datetime import datetime, timedelta
 from typing import Any
 
 # 单次最多参与排序的命中消息数，超出只看得分最高的这些并标记截断。
@@ -43,6 +44,38 @@ def _terms(query: str) -> list[str]:
     if len(terms) > 5:
         raise ValueError("最多 5 个关键词，用空格分隔")
     return terms
+
+
+def _flat_terms(query: str) -> list[str]:
+    """子 Agent 用的口径：关键词可空（只按会话、时间、消息区间过滤），上限 8 个。"""
+    terms = list(dict.fromkeys(
+        term.lower() for term in re.split(r"[\s,，;；]+", str(query or "").strip()) if term
+    ))
+    if len(terms) > 8:
+        raise ValueError("最多 8 个关键词，用空格分隔")
+    return terms
+
+
+def _day_bounds(since: str, until: str) -> tuple[float, float]:
+    """把 YYYY-MM-DD（或带时间的格式）换算成本地时间戳；until 只给日期时包含当天。"""
+    def start_of(value: str) -> float:
+        text = str(value or "").strip()
+        if not text:
+            return 0.0
+        try:
+            moment = datetime.fromisoformat(text)
+        except ValueError as exc:
+            raise ValueError("时间应为 YYYY-MM-DD 或 YYYY-MM-DD HH:MM 格式") from exc
+        if moment.tzinfo is not None:
+            moment = moment.astimezone().replace(tzinfo=None)
+        return moment.timestamp()
+
+    since_ts = start_of(since)
+    until_text = str(until or "").strip()
+    until_ts = start_of(until)
+    if until_ts and ":" not in until_text:
+        until_ts = (datetime.fromtimestamp(until_ts) + timedelta(days=1)).timestamp()
+    return since_ts, until_ts
 
 
 def _tidy(text: str, head: bool, tail: bool) -> str:
@@ -117,6 +150,109 @@ class ChatSearch:
             "hits": [self._hit(row, _turn_of(turns, int(row["id"]))) for row in page],
             "next_offset": start + len(page) if start + len(page) < len(rows) else None,
         }
+
+    def search_flat(self, *, query: str = "", session_id: str | None = None, project_id: str | None = None,
+                    since: str = "", until: str = "", start_message_id: int = 0, end_message_id: int = 0,
+                    include_tools: bool = False, limit: int = 20, offset: int = 0) -> dict[str, Any]:
+        """平铺返回命中消息，给记忆子 Agent 兜底检索用。
+
+        和 search() 的区别：不按会话聚合；query 可以不传（只按会话 / 时间 / 消息区间过滤）；
+        关键词上限 8 个。命中结果同时给出 turn_message_id，可直接接 read_conversation_turns。
+        """
+        terms = _flat_terms(query)
+        size = min(max(int(limit), 1), 50)
+        start = max(int(offset), 0)
+        kinds = CHAT_KINDS + (TOOL_KINDS if include_tools else ())
+        where = [f"m.kind IN ({_placeholders(len(kinds))})"]
+        params: list[Any] = list(kinds)
+        if session_id:
+            where.append("m.session_id = ?")
+            params.append(session_id)
+        elif project_id:
+            where.append("m.session_id IN (SELECT id FROM sessions WHERE project_id = ?)")
+            params.append(project_id)
+        since_ts, until_ts = _day_bounds(since, until)
+        if since_ts:
+            where.append("m.created_at >= ?")
+            params.append(since_ts)
+        if until_ts:
+            where.append("m.created_at <= ?")
+            params.append(until_ts)
+        if start_message_id:
+            where.append("m.id >= ?")
+            params.append(int(start_message_id))
+        if end_message_id:
+            where.append("m.id <= ?")
+            params.append(int(end_message_id))
+        if include_tools:
+            where.append(f"COALESCE(m.tool_name, '') NOT IN ({_placeholders(len(ECHO_TOOLS))})")
+            params.extend(ECHO_TOOLS)
+        condition = " AND ".join(where)
+        total = self.store.fetchone(
+            f"SELECT COUNT(*) AS n FROM messages m WHERE {condition}", tuple(params),
+        )["n"]
+        base = "m.id, m.session_id, m.role, m.kind, m.tool_name, m.created_at, m.content, s.title AS session_title"
+        if terms:
+            weights = [(term, len(terms) - index) for index, term in enumerate(terms)]
+            score_expr = " + ".join(
+                f"CASE WHEN instr(lower(m.content), ?) > 0 THEN {weight} * {CHAT_SCORE_SQL} ELSE 0 END"
+                for _, weight in weights
+            )
+            singles = ["NULLIF(instr(lower(m.content), ?), 0)" for _ in weights]
+            pos_expr = singles[0] if len(singles) == 1 else "COALESCE(" + ", ".join(singles) + ")"
+            rows = self.store.fetchall(
+                f"""SELECT hit.id, hit.session_id, hit.role, hit.kind, hit.tool_name, hit.created_at,
+                           hit.session_title, hit.score,
+                           substr(hit.content, max(1, hit.pos - ?), ?) AS snippet,
+                           hit.pos > ? AS has_head, length(hit.content) > hit.pos + ? - 1 AS has_tail
+                    FROM (
+                        SELECT {base}, ({score_expr}) AS score, ({pos_expr}) AS pos
+                        FROM messages m LEFT JOIN sessions s ON s.id = m.session_id
+                        WHERE {condition}
+                    ) hit
+                    WHERE hit.score > 0
+                    ORDER BY hit.score DESC, hit.id DESC LIMIT ? OFFSET ?""",
+                tuple([SNIPPET_HEAD, SNIPPET_LEN, SNIPPET_HEAD + 1, SNIPPET_LEN]
+                      + [term for term, _ in weights] + [term for term, _ in weights]
+                      + params + [size, start]),
+            )
+        else:
+            rows = self.store.fetchall(
+                f"""SELECT {base}, substr(m.content, 1, ?) AS snippet, 0 AS has_head,
+                           length(m.content) > ? AS has_tail
+                    FROM messages m LEFT JOIN sessions s ON s.id = m.session_id
+                    WHERE {condition}
+                    ORDER BY m.id DESC LIMIT ? OFFSET ?""",
+                tuple([SNIPPET_LEN, SNIPPET_LEN] + params + [size, start]),
+            )
+        hits = [
+            {"session_id": str(row["session_id"]), "session_title": str(row["session_title"] or ""),
+             "message_id": int(row["id"]), "role": str(row["role"]), "kind": str(row["kind"]),
+             "tool_name": row["tool_name"] or "", "created_at": float(row["created_at"] or 0),
+             "snippet": _tidy(row["snippet"], bool(row["has_head"]), bool(row["has_tail"]))}
+            for row in rows
+        ]
+        self._attach_flat_turns(hits)
+        return {"total": total, "hits": hits, "include_tools": include_tools,
+                "next_offset": start + len(hits) if start + len(hits) < total else None}
+
+    def _attach_flat_turns(self, hits: list[dict[str, Any]]) -> None:
+        """一次查完所有命中会话的用户消息 id，给每条命中标上所属轮次。"""
+        ids = list({hit["session_id"] for hit in hits})
+        if not ids:
+            return
+        turn_rows = self.store.fetchall(
+            f"""SELECT id, session_id FROM messages
+                WHERE role = 'user' AND kind = 'user'
+                  AND session_id IN ({_placeholders(len(ids))})
+                ORDER BY id""",
+            tuple(ids),
+        )
+        by_session: dict[str, list[int]] = {}
+        for row in turn_rows:
+            by_session.setdefault(str(row["session_id"]), []).append(int(row["id"]))
+        for hit in hits:
+            hit["turn_message_id"] = _turn_of(by_session.get(hit["session_id"], []), hit["message_id"])
 
     # ------------------------------------------------------------------
     # 取数

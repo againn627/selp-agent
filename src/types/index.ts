@@ -280,30 +280,49 @@ export interface MemoryOverview {
   max_chars: number
 }
 
-export interface EventMemorySummary {
+export interface ProgressMemoryThread {
+  root_title: string
+  position: number
+  total: number
+}
+
+export interface ProgressMemorySummary {
   id: string
   title: string
-  summary: string
+  snippet: string
   keywords: string[]
-  occurred_at: string
-  source_project_id: string
+  project_id: string
+  session_id: string
+  start_message_id: number
+  end_message_id: number
+  at: string
   use_count: number
+  thread: ProgressMemoryThread
   created_at: number
   updated_at: number
 }
 
-export interface EventMemorySource {
-  session_id?: string
-  start_message_id?: number
-  end_message_id?: number
-  kind?: 'memory'
-  scope?: 'global' | 'project'
-  project_id?: string
+export interface ProgressMemoryNode {
+  id: string
+  title: string
+  at: string
+  end_at: string
+  session_id: string
+  prev_id: string
+  current?: boolean
 }
 
-export interface EventMemory extends EventMemorySummary {
+export interface ProgressMemory extends ProgressMemorySummary {
   body: string
-  sources: EventMemorySource[]
+  prev_id: string
+  start_at: number
+  end_at: number
+  next_ids: string[]
+}
+
+export interface ProgressMemoryThreadDetail extends ProgressMemoryThread {
+  thread: ProgressMemoryNode[]
+  thread_truncated: boolean
 }
 
 export interface MemoryJobRecord {
