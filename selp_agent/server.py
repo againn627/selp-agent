@@ -20,7 +20,7 @@ from .llm.provider import DEFAULT_MAX_TOKENS, ModelProvider
 from .logging_utils import get_logger, setup_logging
 from .memory import MemoryManager
 from .memory.store import MemoryStore
-from .memory.progress_store import ProgressStore
+from .memory.event_store import EventStore
 from .memory.jobs import MemoryJobs
 from .tools.agent import register_agent_tools
 from .tools.base import ToolRegistry
@@ -59,7 +59,7 @@ class BackendApp:
         self.memory_config = config.get("memory") or {}
         self.memory_config["db_path"] = str(DATABASE_PATH)
         self.store = MemoryStore(db_path=str(DATABASE_PATH))
-        self.progress = ProgressStore(self.store)
+        self.events = EventStore(self.store)
         self.memory_jobs = MemoryJobs(self)
         self.store.execute(
             "UPDATE runs SET status = 'interrupted', finished_at = ? WHERE status = 'running'",
@@ -123,7 +123,7 @@ class BackendApp:
             compact_threshold=compact_threshold,
             keep_tokens=keep_tokens,
             automatic_memory=self.memory_enabled,
-            progress=self.progress,
+            events=self.events,
         )
 
     @property

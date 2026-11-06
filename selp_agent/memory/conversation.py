@@ -7,6 +7,7 @@ import json
 import re
 from typing import Any
 
+from ..agent.supplement import SUPPLEMENT_MARKER
 from ..config import USER_DATA_DIR
 from ..timefmt import format_timestamp
 
@@ -24,6 +25,8 @@ FULL_ARGS_MIN = 100
 FULL_RESULT_HEAD = 1200
 # 截断后的记录里标出完整内容的入口，模型只认这一个工具名
 READ_CALL_TOOL = "read_call_records"
+# 运行中补充的标记：补充也是用户输入，但带固定前缀让模型分得清哪句是中途追加的要求
+SUPPLEMENT_PREFIX = SUPPLEMENT_MARKER
 # read_call_records 单次分页默认长度与上限、单次批量返回的字符预算
 READ_PAGE_DEFAULT = 4000
 READ_PAGE_MAX = 15000
@@ -120,20 +123,22 @@ class ConversationHistory:
             })
         return turns
 
+    def turn_ending_at(self, session_id: str, message_id: int) -> dict[str, Any] | None:
+        """找结束于 message_id 的那一轮，用来判断这批边界是否卡在未完成的轮次上。"""
+        turns = self.turns(session_id, message_id)
+        for turn in reversed(turns):
+            if int(turn["end_message_id"]) <= message_id:
+                return turn
+        return None
+
     def _turn_rows(self, session_id: str, turn: dict[str, Any], mode: str):
-        """取一轮要渲染的消息：io 只取首尾正文，full 取整轮过程。"""
+        """取一轮要渲染的消息：io 只取用户输入和首尾答复，full 取整轮过程。"""
         if mode == "io":
-            ids = []
-            if not turn.get("truncated_start"):
-                # 开头被压缩切开时，原用户输入已由摘要覆盖，只剩结尾可读。
-                ids.append(turn["turn_id"])
-            # 失败原因同样是这一轮的结尾，跟着最终答复一起读。
-            ids.extend(
-                item for item in (turn.get("final_message_id"), turn.get("error_message_id")) if item
-            )
-            ids = list(dict.fromkeys(ids)) or [0]
-            condition = f"id IN ({', '.join('?' * len(ids))})" if len(ids) > 1 else "id = ?"
-            params = tuple(ids)
+            condition = "id >= ? AND id <= ? AND (kind IN ('user', 'supplement') OR id IN (?, ?))"
+            # 补充也是用户输入：io 要把这一轮里所有 kind='supplement' 都带上，
+            # 否则“比如军事新闻”这类中途追加的要求会丢，模型的结论看起来就像凭空变的。
+            params = (turn["start_message_id"], turn["end_message_id"],
+                      turn.get("final_message_id") or 0, turn.get("error_message_id") or 0)
         else:
             condition = "id >= ? AND id <= ? AND kind != 'thinking'"
             params = (turn["start_message_id"], turn["end_message_id"])
@@ -163,9 +168,13 @@ class ConversationHistory:
         return rendered
 
     def _io_message(self, row) -> dict[str, Any]:
-        """一轮的首尾正文；空字段不占位。"""
+        """一轮的用户输入与首尾答复；空字段不占位。"""
+        content = row["content"]
+        if row["kind"] == "supplement":
+            # 固定前缀让模型一眼看出这是执行中途追加的要求，不是新一轮提问。
+            content = f"{SUPPLEMENT_PREFIX}{(content or '').strip()}"
         item = {"id": row["id"], "role": row["role"], "kind": row["kind"],
-                "created_at": self._timestamp(row["created_at"]), "content": row["content"]}
+                "created_at": self._timestamp(row["created_at"]), "content": content}
         _keep_code(row, item)
         attachments = json.loads(row["attachments"] or "[]")
         if attachments:
@@ -209,6 +218,9 @@ class ConversationHistory:
                 self._attach_result(session_id, row, item, result_chars)
                 continue
             item = {"id": row["id"], "role": row["role"], "content": row["content"] or ""}
+            if row["kind"] == "supplement":
+                # full 同样标出补充：这一句是中途追加的要求，不是新一轮提问。
+                item["content"] = f"{SUPPLEMENT_PREFIX}{item['content'].strip()}"
             attachments = json.loads(row["attachments"] or "[]")
             if attachments:
                 item["attachments"] = attachments
@@ -442,6 +454,7 @@ class ConversationHistory:
         return terms
 
     def _turn_ids(self, session_id: str, scope_end: int) -> list[int]:
+        """轮次起点：补充不单独开头，它的归属应与所在轮次一致。"""
         rows = self.store.fetchall(
             """SELECT id FROM messages
                WHERE session_id = ? AND role = 'user' AND kind = 'user' AND id <= ?
@@ -455,7 +468,7 @@ class ConversationHistory:
             return {}
         placeholders = ",".join("?" for _ in message_ids)
         rows = self.store.fetchall(
-            f"""SELECT id, role, content, created_at FROM messages
+            f"""SELECT id, role, kind, content, created_at FROM messages
                 WHERE session_id = ? AND id IN ({placeholders})""",
             (session_id, *message_ids),
         )
@@ -523,7 +536,7 @@ class ConversationHistory:
             f"""SELECT id, score, matched_count FROM (
                     SELECT id, ({score_expr}) AS score, ({count_expr}) AS matched_count
                     FROM messages
-                    WHERE session_id = ? AND kind IN ('user', 'assistant') AND id <= ?
+                    WHERE session_id = ? AND kind IN ('user', 'supplement', 'assistant') AND id <= ?
                 ) WHERE score > 0
                 ORDER BY score DESC, matched_count DESC, id DESC""",
             params,
@@ -549,8 +562,11 @@ class ConversationHistory:
             if row is None:
                 continue
             snippet = self._snippet(str(row["content"] or ""), [term for term, _ in weights])
+            if row["kind"] == "supplement":
+                snippet = f"{SUPPLEMENT_PREFIX}{snippet}"
             results.append({"turn_id": turn_id, "message_id": message_id,
-                            "role": row["role"], "created_at": self._timestamp(row["created_at"]),
+                            "role": row["role"], "kind": row["kind"],
+                            "created_at": self._timestamp(row["created_at"]),
                             "snippet": snippet})
 
         result = {

@@ -532,8 +532,8 @@ class SessionStore:
                     """,
                     (new_session_id, last_id),
                 )
-                # 分支来源：新会话的进展都记在新会话 id 上，原会话那些步骤只能沿这条
-                # 记录回去取；分支点用原会话的消息 id，进展里的区间也是原会话的。
+                # 分支来源：新会话的事件都记在新会话 id 上，原会话那些步骤只能沿这条
+                # 记录回去取；分支点用原会话的消息 id，事件里的区间也是原会话的。
                 conn.execute(
                     """
                     INSERT INTO memory_job_state(key, value) VALUES(?, ?)

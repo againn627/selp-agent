@@ -29,7 +29,7 @@ function jobTitle(job: MemoryJobRecord): string {
 }
 
 function jobDescription(job: MemoryJobRecord): string {
-  if (job.kind === 'maintenance') return '超容量记忆文件压回上限，进展链分批体检'
+  if (job.kind === 'maintenance') return '超容量记忆文件压回上限，事件链分批体检'
   if (job.kind === 'extract') return job.session_title || '处理新增会话内容'
   return job.task || job.session_title || '处理会话记忆'
 }
@@ -187,8 +187,8 @@ export default function MemoryActivity({ requestedJobId }: { requestedJobId: str
       <span className="memory-activity__total">{requestedRecord ? '当前任务置顶' : '按时间排序'}</span>
     </div>
     {error && <div className="memory-message memory-message--error">{error}</div>}
-    {loading && visibleRecords.length === 0 ? <div className="progress-memory__placeholder">正在加载执行记录...</div> : visibleRecords.length === 0 ? (
-      <div className="progress-memory__placeholder">暂无记忆 Agent 执行记录</div>
+    {loading && visibleRecords.length === 0 ? <div className="event-memory__placeholder">正在加载执行记录...</div> : visibleRecords.length === 0 ? (
+      <div className="event-memory__placeholder">暂无记忆 Agent 执行记录</div>
     ) : <div className="memory-activity__layout">
       <div className="memory-activity__list" aria-label="记忆任务列表">
         {visibleRecords.map((job) => <button key={job.id} className={`memory-activity__job ${selectedId === job.id ? 'memory-activity__job--selected' : ''}`}

@@ -1,6 +1,6 @@
-"""进展记忆：单表 + prev_id 指针链。
+"""事件记忆：单表 + prev_id 指针链。
 
-一条「进展」是某件事的某一步：这件事发生了什么、结论变成了什么。
+一条「事件」是某件事的某一步：这件事发生了什么、结论变成了什么。
 整条链（沿 prev_id 往上、再沿子节点往下）就是这件事的前因后果。
 关键词只负责召回，串联完全由指针决定。
 """
@@ -57,15 +57,15 @@ def _day_end(value: str) -> float:
     return (datetime.fromtimestamp(start) + timedelta(days=1)).timestamp()
 
 
-class ProgressStore:
+class EventStore:
     def __init__(self, db) -> None:
         self.db = db
         self.history = ConversationHistory(db)
 
     @staticmethod
-    def _check_id(progress_id: str) -> None:
-        if not _ID_RE.fullmatch(str(progress_id or "")):
-            raise ValueError("无效的进展 ID")
+    def _check_id(event_id: str) -> None:
+        if not _ID_RE.fullmatch(str(event_id or "")):
+            raise ValueError("无效的事件 ID")
 
     @staticmethod
     def _row(row) -> dict[str, Any]:
@@ -79,20 +79,20 @@ class ProgressStore:
     # 单条读写
     # ------------------------------------------------------------------
 
-    def get(self, progress_id: str) -> dict[str, Any] | None:
-        self._check_id(progress_id)
-        row = self.db.fetchone("SELECT * FROM progress_memories WHERE id = ?", (progress_id,))
+    def get(self, event_id: str) -> dict[str, Any] | None:
+        self._check_id(event_id)
+        row = self.db.fetchone("SELECT * FROM event_steps WHERE id = ?", (event_id,))
         return self._row(row) if row else None
 
-    def next_ids(self, progress_id: str) -> list[str]:
+    def next_ids(self, event_id: str) -> list[str]:
         """直接下一步的 ID 列表；只给 ID，不展开内容。"""
         rows = self.db.fetchall(
-            "SELECT id FROM progress_memories WHERE prev_id = ? ORDER BY start_at, id", (progress_id,),
+            "SELECT id FROM event_steps WHERE prev_id = ? ORDER BY start_at, id", (event_id,),
         )
         return [str(row["id"]) for row in rows][:20]
 
     def append(self, data: dict[str, Any]) -> dict[str, Any]:
-        """写入一步进展；prev_id 为空表示这是一条新链的起点。"""
+        """写入一步事件；prev_id 为空表示这是一条新链的起点。"""
         title = str(data.get("title") or "").strip()
         body = str(data.get("body") or "").strip()
         if not title or not body:
@@ -108,27 +108,27 @@ class ProgressStore:
         if prev_id:
             self._check_id(prev_id)
             if self.get(prev_id) is None:
-                raise ValueError("要接续的进展不存在，请从候选或检索结果里选，别自己编 ID")
-        progress_id = uuid.uuid4().hex
+                raise ValueError("要接续的事件不存在，请从候选或检索结果里选，别自己编 ID")
+        event_id = uuid.uuid4().hex
         now = time.time()
         self.db.execute(
-            """INSERT INTO progress_memories
+            """INSERT INTO event_steps
                (id, prev_id, title, body, keywords_json, project_id, session_id,
                 start_message_id, end_message_id, start_at, end_at, use_count, last_used_at, created_at, updated_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)""",
-            (progress_id, prev_id, title, body,
+            (event_id, prev_id, title, body,
              json.dumps([str(item).strip() for item in keywords if str(item).strip()], ensure_ascii=False),
              str(data.get("project_id") or ""), str(data.get("session_id") or ""),
              int(data.get("start_message_id") or 0), int(data.get("end_message_id") or 0),
              float(data.get("start_at") or 0), float(data.get("end_at") or 0), now, now),
         )
-        return self.get(progress_id)
+        return self.get(event_id)
 
-    def update(self, progress_id: str, data: dict[str, Any]) -> dict[str, Any]:
+    def update(self, event_id: str, data: dict[str, Any]) -> dict[str, Any]:
         """修正标题、正文或关键词；结构改动走 reconnect。"""
-        current = self.get(progress_id)
+        current = self.get(event_id)
         if current is None:
-            raise ValueError("进展不存在")
+            raise ValueError("事件不存在")
         title = str(data.get("title") or current["title"]).strip()
         body = str(data.get("body") or current["body"]).strip()
         if not title or not body:
@@ -141,73 +141,73 @@ class ProgressStore:
         if not isinstance(keywords, list) or len(keywords) > 12:
             raise ValueError("关键词最多 12 个")
         self.db.execute(
-            "UPDATE progress_memories SET title = ?, body = ?, keywords_json = ?, updated_at = ? WHERE id = ?",
+            "UPDATE event_steps SET title = ?, body = ?, keywords_json = ?, updated_at = ? WHERE id = ?",
             (title, body, json.dumps([str(item).strip() for item in keywords if str(item).strip()],
-                                     ensure_ascii=False), time.time(), progress_id),
+                                     ensure_ascii=False), time.time(), event_id),
         )
-        return self.get(progress_id)
+        return self.get(event_id)
 
-    def reconnect(self, progress_id: str, prev_id: str) -> dict[str, Any]:
+    def reconnect(self, event_id: str, prev_id: str) -> dict[str, Any]:
         """改接指针：合并、拆分、接错线都只需要改这一条。"""
-        self._check_id(progress_id)
-        current = self.get(progress_id)
+        self._check_id(event_id)
+        current = self.get(event_id)
         if current is None:
-            raise ValueError("进展不存在")
+            raise ValueError("事件不存在")
         prev_id = str(prev_id or "").strip()
         if prev_id:
             self._check_id(prev_id)
-            if prev_id == progress_id:
+            if prev_id == event_id:
                 raise ValueError("不能把自己接在自己后面")
             if self.get(prev_id) is None:
-                raise ValueError("要接续的进展不存在")
-            if prev_id in self.descendant_ids(progress_id):
+                raise ValueError("要接续的事件不存在")
+            if prev_id in self.descendant_ids(event_id):
                 raise ValueError("这个 ID 在自己这条链的下游，接上去会成环")
         self.db.execute(
-            "UPDATE progress_memories SET prev_id = ?, updated_at = ? WHERE id = ?",
-            (prev_id, time.time(), progress_id),
+            "UPDATE event_steps SET prev_id = ?, updated_at = ? WHERE id = ?",
+            (prev_id, time.time(), event_id),
         )
-        saved = self.get(progress_id)
+        saved = self.get(event_id)
         return {"status": "saved", **{key: saved[key] for key in ("id", "prev_id", "title")}}
 
-    def delete(self, progress_id: str) -> bool:
+    def delete(self, event_id: str) -> bool:
         """删除一条；它的子节点改接到它的上一步，链不断。"""
-        self._check_id(progress_id)
-        current = self.get(progress_id)
+        self._check_id(event_id)
+        current = self.get(event_id)
         if current is None:
             return False
         now = time.time()
         with self.db.transaction() as conn:
-            conn.execute("UPDATE progress_memories SET prev_id = ?, updated_at = ? WHERE prev_id = ?",
-                         (current["prev_id"], now, progress_id))
-            conn.execute("DELETE FROM progress_memories WHERE id = ?", (progress_id,))
+            conn.execute("UPDATE event_steps SET prev_id = ?, updated_at = ? WHERE prev_id = ?",
+                         (current["prev_id"], now, event_id))
+            conn.execute("DELETE FROM event_steps WHERE id = ?", (event_id,))
         return True
 
     def detach_session(self, session_id: str) -> None:
-        """会话被删：内容保留，来源标成空，不删进展。"""
+        """会话被删：内容保留，来源标成空，不删事件。"""
         self.db.execute(
-            "UPDATE progress_memories SET session_id = '', updated_at = ? WHERE session_id = ?",
+            "UPDATE event_steps SET session_id = '', updated_at = ? WHERE session_id = ?",
             (time.time(), session_id),
         )
 
-    def record_use(self, progress_ids: list[str]) -> None:
+    def record_use(self, event_ids: list[str]) -> None:
         now = time.time()
         with self.db.transaction() as conn:
             conn.executemany(
-                "UPDATE progress_memories SET use_count = use_count + 1, last_used_at = ? WHERE id = ?",
-                [(now, item) for item in dict.fromkeys(progress_ids)],
+                "UPDATE event_steps SET use_count = use_count + 1, last_used_at = ? WHERE id = ?",
+                [(now, item) for item in dict.fromkeys(event_ids)],
             )
 
-    def existing_ids(self, progress_ids: list[str]) -> list[str]:
-        """按传入顺序返回真实存在的进展 ID，过滤引用标记里的无效值。"""
+    def existing_ids(self, event_ids: list[str]) -> list[str]:
+        """按传入顺序返回真实存在的事件 ID，过滤引用标记里的无效值。"""
         ordered = list(dict.fromkeys(
-            str(item).strip().lower() for item in progress_ids if str(item).strip()
+            str(item).strip().lower() for item in event_ids if str(item).strip()
         ))
         ordered = [item for item in ordered if _ID_RE.fullmatch(item)]
         if not ordered:
             return []
         placeholders = ",".join("?" for _ in ordered)
         rows = self.db.fetchall(
-            f"SELECT id FROM progress_memories WHERE id IN ({placeholders})", tuple(ordered),
+            f"SELECT id FROM event_steps WHERE id IN ({placeholders})", tuple(ordered),
         )
         found = {row["id"] for row in rows}
         return [item for item in ordered if item in found]
@@ -258,12 +258,16 @@ class ProgressStore:
             scope_params.append(session_id)
         where = " WHERE " + " AND ".join(conditions) if conditions else ""
         # 没有关键词时不要输出 `ORDER BY (0) DESC`：SQLite 会把括号里的整数当列序号。
-        order_parts = ([f"({match_count}) DESC", f"({score}) DESC"] if terms else []) + ["start_at DESC", "id DESC"]
-        total = self.db.fetchone("SELECT COUNT(*) AS n FROM progress_memories" + where,
+        # 有关键词时：命中词数 → 字段权重 → 被引用次数。use_count 只在同分时起作用，
+        # 不会把被多次引用但与本次查询无关的旧事件顶上来。无关键词的列表不参考它，否则靠引用
+        # 堆高的几条会长期占住设置页首屏。
+        order_parts = ([f"({match_count}) DESC", f"({score}) DESC", "use_count DESC"] if terms
+                       else []) + ["start_at DESC", "id DESC"]
+        total = self.db.fetchone("SELECT COUNT(*) AS n FROM event_steps" + where,
                                  tuple(keyword_params + scope_params))["n"]
         size = min(max(int(limit), 1), 200) if page else min(max(int(limit), 1), SEARCH_LIMIT)
         # 参数顺序：WHERE 的关键词 → WHERE 的过滤条件 → ORDER BY 的命中词数 → ORDER BY 的权重 → LIMIT/OFFSET。
-        sql = (f"SELECT * FROM progress_memories{where} "
+        sql = (f"SELECT * FROM event_steps{where} "
                f"ORDER BY {', '.join(order_parts)} LIMIT ? OFFSET ?")
         rows = self.db.fetchall(sql, tuple(keyword_params + scope_params + keyword_params + keyword_params
                                            + [size, max(int(offset), 0)]))
@@ -273,14 +277,14 @@ class ProgressStore:
             item.update(self._item(item, terms))
             items.append(item)
         return {"items": items, "total": total,
-                "status": "matched" if items else ("no_keyword_match" if terms else "no_progress")}
+                "status": "matched" if items else ("no_keyword_match" if terms else "no_event")}
 
     def recently(self, session_id: str, limit: int = 5, before_message_id: int = 0) -> list[dict[str, Any]]:
-        """本会话最近产出的进展，作为「接着哪一步」的候选。
+        """本会话最近产出的事件，作为「接着哪一步」的候选。
 
-        before_message_id > 0 时只要「结束消息 id ≤ 该值」的进展：分支会话用它去
+        before_message_id > 0 时只要「结束消息 id ≤ 该值」的事件：分支会话用它去
         原会话取分支点之前的步骤，不能把分支点之后（另一条支线）的事带过来。
-        end_message_id = 0 是手动整理写下的进展，没有区间，不受这条限制。
+        end_message_id = 0 是手动整理写下的事件，没有区间，不受这条限制。
         """
         condition = "session_id = ?"
         params: list[Any] = [session_id]
@@ -288,7 +292,7 @@ class ProgressStore:
             condition += " AND (end_message_id = 0 OR end_message_id <= ?)"
             params.append(int(before_message_id))
         rows = self.db.fetchall(
-            f"""SELECT id, title, start_at, end_at, session_id FROM progress_memories
+            f"""SELECT id, title, start_at, end_at, session_id FROM event_steps
                WHERE {condition} ORDER BY start_at DESC, id DESC LIMIT ?""",
             (*params, min(max(int(limit), 1), 20)),
         )
@@ -340,24 +344,24 @@ class ProgressStore:
     # 链
     # ------------------------------------------------------------------
 
-    def descendant_ids(self, progress_id: str) -> set[str]:
+    def descendant_ids(self, event_id: str) -> set[str]:
         rows = self.db.fetchall(
             """WITH RECURSIVE sub(id, depth) AS (
-                   SELECT id, 1 FROM progress_memories WHERE prev_id = ?
+                   SELECT id, 1 FROM event_steps WHERE prev_id = ?
                    UNION
-                   SELECT p.id, sub.depth + 1 FROM progress_memories p
+                   SELECT p.id, sub.depth + 1 FROM event_steps p
                    JOIN sub ON p.prev_id = sub.id WHERE sub.depth < ?
                )
                SELECT id FROM sub""",
-            (progress_id, MAX_DEPTH),
+            (event_id, MAX_DEPTH),
         )
         return {str(row["id"]) for row in rows}
 
-    def ancestor_ids(self, progress_id: str) -> list[str]:
+    def ancestor_ids(self, event_id: str) -> list[str]:
         """从本条往上直到链起点，返回值是「最近 → 最远」。"""
         chain: list[str] = []
-        current = self.get(progress_id)
-        seen = {progress_id}
+        current = self.get(event_id)
+        seen = {event_id}
         while current and current["prev_id"] and len(chain) < MAX_DEPTH:
             parent_id = str(current["prev_id"])
             if parent_id in seen:
@@ -367,21 +371,21 @@ class ProgressStore:
             current = self.get(parent_id)
         return chain
 
-    def chain(self, progress_id: str) -> dict[str, Any]:
+    def chain(self, event_id: str) -> dict[str, Any]:
         """整条链：根 → 叶，指针顺序排列（并列子节点按时间）；每条只给日期、标题和 ID。"""
-        current = self.get(progress_id)
+        current = self.get(event_id)
         if current is None:
-            raise ValueError("进展不存在")
-        ids = set(self.ancestor_ids(progress_id)) | {progress_id} | self.descendant_ids(progress_id)
+            raise ValueError("事件不存在")
+        ids = set(self.ancestor_ids(event_id)) | {event_id} | self.descendant_ids(event_id)
         nodes = self._nodes(ids)
         return {"nodes": nodes, "current": current}
 
-    def thread(self, progress_id: str, limit: int = 40) -> dict[str, Any]:
-        data = self.chain(progress_id)
+    def thread(self, event_id: str, limit: int = 40) -> dict[str, Any]:
+        data = self.chain(event_id)
         nodes = data["nodes"]
         current = data["current"]
         total = len(nodes)
-        position = next((index + 1 for index, node in enumerate(nodes) if node["id"] == progress_id), 0)
+        position = next((index + 1 for index, node in enumerate(nodes) if node["id"] == event_id), 0)
         size = max(int(limit), 1)
         truncated = total > size
         if truncated:
@@ -391,7 +395,7 @@ class ProgressStore:
         return {
             "root_title": nodes[0]["title"] if nodes else current["title"],
             "position": position, "total": total,
-            "thread": [{**node, "current": node["id"] == progress_id} for node in nodes],
+            "thread": [{**node, "current": node["id"] == event_id} for node in nodes],
             "thread_truncated": truncated,
         }
 
@@ -421,7 +425,7 @@ class ProgressStore:
             placeholders = ",".join("?" for _ in chunk)
             for row in self.db.fetchall(
                 f"""SELECT id, prev_id, title, start_at, end_at, session_id
-                    FROM progress_memories WHERE id IN ({placeholders})""",
+                    FROM event_steps WHERE id IN ({placeholders})""",
                 tuple(chunk),
             ):
                 rows[row["id"]] = {
@@ -459,14 +463,14 @@ class ProgressStore:
     # ------------------------------------------------------------------
 
     def roots(self) -> list[dict[str, Any]]:
-        """每条链的起点。维护只看起点，扫的量是链的条数而不是进展总数。"""
+        """每条链的起点。维护只看起点，扫的量是链的条数而不是事件总数。"""
         rows = self.db.fetchall(
-            """SELECT id, title, start_at FROM progress_memories
+            """SELECT id, title, start_at FROM event_steps
                WHERE prev_id = '' ORDER BY start_at DESC"""
         )
         return [{"id": row["id"], "title": row["title"],
                  "at": ConversationHistory._timestamp(row["start_at"])} for row in rows]
 
     def fingerprint(self) -> str:
-        rows = self.db.fetchall("SELECT id, prev_id, updated_at FROM progress_memories ORDER BY id")
+        rows = self.db.fetchall("SELECT id, prev_id, updated_at FROM event_steps ORDER BY id")
         return hashlib.sha256(json.dumps([tuple(row) for row in rows]).encode("utf-8")).hexdigest()

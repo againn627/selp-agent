@@ -489,7 +489,7 @@ function MessageMeta({ content, timestamp, canEdit, onEdit, eventIds, canFork, o
   return (
     <div className="message-meta">
       <time>{formatMessageTime(timestamp)}</time>
-      {!!eventIds?.length && <span className="message-meta__memory" role="img" aria-label="已引用进展记忆">
+      {!!eventIds?.length && <span className="message-meta__memory" role="img" aria-label="已引用事件记忆">
         <Brain size={12} strokeWidth={1.8} aria-hidden="true" />
         <span>引用记忆</span>
       </span>}

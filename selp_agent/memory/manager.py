@@ -121,7 +121,7 @@ class MemoryManager:
         compact_threshold: int = COMPACT_THRESHOLD,
         keep_tokens: int = KEEP_TOKENS,
         automatic_memory: bool = False,
-        progress: Any | None = None,
+        events: Any | None = None,
     ):
         self._owns_store = store is None
         self.store = store or MemoryStore(db_path=db_path)
@@ -130,7 +130,7 @@ class MemoryManager:
         self.compact_threshold = compact_threshold
         self.keep_tokens = keep_tokens
         self.automatic_memory = automatic_memory
-        self.progress = progress
+        self.events = events
         self.file_store = MemoryFileStore(project_id=project_id, max_chars=2000)
         self.skill_store = SkillFileStore()
         self.logger = get_logger("selp_agent.memory.manager")
@@ -797,8 +797,8 @@ class MemoryManager:
             shutil.rmtree(tool_result_dir)
             self.logger.info("清理工具结果: session_id=%s", session_id)
         deleted = self.store.sessions.delete_session(session_id)
-        if deleted and self.progress:
-            self.progress.detach_session(session_id)
+        if deleted and self.events:
+            self.events.detach_session(session_id)
         return deleted
 
     @staticmethod

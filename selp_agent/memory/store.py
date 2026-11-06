@@ -222,7 +222,7 @@ class MemoryStore:
                     value TEXT NOT NULL
                 );
 
-                CREATE TABLE IF NOT EXISTS progress_memories (
+                CREATE TABLE IF NOT EXISTS event_steps (
                     id TEXT PRIMARY KEY,
                     prev_id TEXT NOT NULL DEFAULT '',
                     title TEXT NOT NULL,
@@ -239,10 +239,10 @@ class MemoryStore:
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL
                 );
-                CREATE INDEX IF NOT EXISTS idx_progress_prev ON progress_memories(prev_id);
-                CREATE INDEX IF NOT EXISTS idx_progress_session
-                    ON progress_memories(session_id, start_message_id);
-                CREATE INDEX IF NOT EXISTS idx_progress_time ON progress_memories(start_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_event_prev ON event_steps(prev_id);
+                CREATE INDEX IF NOT EXISTS idx_event_session
+                    ON event_steps(session_id, start_message_id);
+                CREATE INDEX IF NOT EXISTS idx_event_time ON event_steps(start_at DESC);
 
                 """
             )

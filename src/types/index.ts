@@ -280,13 +280,13 @@ export interface MemoryOverview {
   max_chars: number
 }
 
-export interface ProgressMemoryThread {
+export interface EventMemoryThread {
   root_title: string
   position: number
   total: number
 }
 
-export interface ProgressMemorySummary {
+export interface EventMemorySummary {
   id: string
   title: string
   snippet: string
@@ -297,12 +297,12 @@ export interface ProgressMemorySummary {
   end_message_id: number
   at: string
   use_count: number
-  thread: ProgressMemoryThread
+  thread: EventMemoryThread
   created_at: number
   updated_at: number
 }
 
-export interface ProgressMemoryNode {
+export interface EventMemoryNode {
   id: string
   title: string
   at: string
@@ -312,7 +312,7 @@ export interface ProgressMemoryNode {
   current?: boolean
 }
 
-export interface ProgressMemory extends ProgressMemorySummary {
+export interface EventMemory extends EventMemorySummary {
   body: string
   prev_id: string
   start_at: number
@@ -320,8 +320,8 @@ export interface ProgressMemory extends ProgressMemorySummary {
   next_ids: string[]
 }
 
-export interface ProgressMemoryThreadDetail extends ProgressMemoryThread {
-  thread: ProgressMemoryNode[]
+export interface EventMemoryThreadDetail extends EventMemoryThread {
+  thread: EventMemoryNode[]
   thread_truncated: boolean
 }
 

@@ -336,8 +336,7 @@ class ChatSearch:
             "turn_message_id": turn_id,
             "role": str(row["role"]),
             "kind": str(row["kind"]),
-            "tool_name": row["tool_name"] or "",
-            "created_at": float(row["created_at"] or 0),
+            "tool_name": row["tool_name"] or "",            "created_at": float(row["created_at"] or 0),
             "snippet": _tidy(row["snippet"], bool(row["has_head"]), bool(row["has_tail"])),
         }
 
