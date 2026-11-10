@@ -68,13 +68,18 @@ class MemoryJobs:
         with self.backend.store.transaction() as conn:
             initialized = conn.execute("SELECT value FROM memory_job_state WHERE key = 'initialized'").fetchone()
             if not initialized:
+                # 标志位和实际行可能对不上（库被动过、旧版本写过游标），这里必须幂等：
+                # 已有游标的会话保留原值，只给缺的会话补一行，否则一冲突就整个后端起不来。
                 conn.execute(
-                    """INSERT INTO memory_extraction_state
+                    """INSERT OR IGNORE INTO memory_extraction_state
                        (session_id, last_extracted_message_id, event_extracted_message_id)
                        SELECT s.id, COALESCE(MAX(m.id), 0), COALESCE(MAX(m.id), 0) FROM sessions s
                        LEFT JOIN messages m ON m.session_id = s.id GROUP BY s.id"""
                 )
-                conn.execute("INSERT INTO memory_job_state(key, value) VALUES('initialized', '1')")
+                conn.execute(
+                    "INSERT INTO memory_job_state(key, value) VALUES('initialized', '1') "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+                )
         self.backend.store.execute(
             "UPDATE memory_jobs SET status = 'queued' WHERE status = 'running' AND kind != 'recall'")
         self.backend.store.execute(
@@ -406,6 +411,8 @@ class MemoryJobs:
         # 链体检：只给每条链的起点标题，让模型去判断哪些链其实是同一件事。
         roots = {item["id"]: item for item in self.backend.events.roots()}
         catalog = [roots[event_id] for event_id in batch["ids"] if event_id in roots]
+        if not catalog:
+            return ""
         return (
             "链体检：下面是若干条事件链的起点。看看其中哪些链其实是同一件事的不同阶段，"
             "或者链内有没有接错、重复的事件。有疑点时用 read_event_thread 查看链目录，"
@@ -432,6 +439,11 @@ class MemoryJobs:
         pending = self.backend.store.fetchone(
             "SELECT id FROM memory_jobs WHERE kind = ? AND status IN ('queued', 'running') LIMIT 1", (kind,))
         if pending:
+            return
+        # 没有待整理内容时只记录本次检查时间，不产生空任务；执行时仍重新检查。
+        has_work = bool(self._maintenance_memory_batches()) if kind == "maintenance_memory" else bool(self._event_queue())
+        if not has_work:
+            self._mark_maintenance_run(kind)
             return
         failed = self.backend.store.fetchone(
             """SELECT id FROM memory_jobs WHERE kind = ? AND status = 'error' AND created_at >= ?
