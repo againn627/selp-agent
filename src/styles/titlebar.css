@@ -79,7 +79,7 @@
   position: absolute;
   bottom: calc(100% + 4px);
   left: 0;
-  min-width: 220px;
+  min-width: 260px;
   background: var(--bg-float);
   border: 1px solid var(--border-light);
   border-radius: var(--radius-md);
@@ -105,6 +105,8 @@
   width: 100%;
   text-align: left;
 }
+/* 模型名按内容宽度，过长时收缩省略，右侧留给角标与倍率 */
+.model-selector__item > .truncate { flex: 0 1 auto; min-width: 0; }
 .model-selector__item:hover { background: var(--bg-hover); }
 .model-selector__item--active { color: var(--blue); background: #edf3ff; }
 .model-selector__item-dot {
@@ -122,6 +124,66 @@
   height: 1px;
   background: var(--border);
   margin: 4px 0;
+}
+
+/* ─── CodeBuddy 模型角标与价格倍率 ─── */
+.cb-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  position: relative;
+}
+.cb-badge {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-xs);
+  line-height: 16px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.cb-credits {
+  margin-left: auto;
+  font-size: var(--font-xs);
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* 限免与折扣用红色强调，与 CodeBuddy 客户端一致 */
+.cb-credits--active { color: #e5484d; }
+.cb-credits__original {
+  margin-right: 4px;
+  color: var(--text-dim);
+  text-decoration: line-through;
+}
+.cb-card {
+  position: fixed;
+  width: 300px;
+  max-width: 70vw;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--bg-float);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow);
+  pointer-events: none;
+  z-index: 200;
+}
+.cb-card__head { display: flex; align-items: baseline; gap: 6px; }
+.cb-card__name { font-size: var(--font-sm); font-weight: 650; color: var(--text); }
+.cb-card__id { font-size: var(--font-xs); color: var(--text-dim); }
+.cb-card__badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.cb-card__text { font-size: var(--font-sm); color: var(--text); line-height: 1.5; }
+.cb-card__promo {
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  font-size: var(--font-sm);
+  color: var(--text);
+  line-height: 1.5;
 }
 
 .model-selector__action {

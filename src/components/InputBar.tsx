@@ -18,6 +18,7 @@ import ImagePreview from './ImagePreview'
 import ProjectSelector from './ProjectSelector'
 import ReasoningControl from './ReasoningControl'
 import ComposerStats from './ComposerStats'
+import CodeBuddyModelMeta from './CodeBuddyModelMeta'
 import { startRecording, transcribeAudio, type Recorder } from '@/services/recorder'
 import { getServiceConfig, getServiceStatus, releaseService, startService, warmupService } from '@/services/api'
 import type { ServiceConfig } from '@/types'
@@ -919,6 +920,7 @@ export default function InputBar() {
                     onClick={() => handleSwitch(provider.id, model.id)}>
                     <span className="model-selector__item-dot" />
                     <span className="truncate">{model.name || model.id}</span>
+                    {provider.type === 'codebuddy' && <CodeBuddyModelMeta model={model} />}
                   </button>)}
                 </div>)}
                 <div className="model-selector__divider" />

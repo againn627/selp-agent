@@ -206,11 +206,27 @@ export interface CodeBuddyStatus {
   enterprise_name?: string
 }
 
+export interface CodeBuddyBadge {
+  label: string
+  color?: string
+  /** 活动说明，悬停展示。 */
+  title?: string
+}
+
 export interface CodeBuddyCatalogModel {
   id: string
   name?: string
+  descriptionZh?: string
   supportsReasoning?: boolean
   reasoning?: { supportedEfforts?: string[]; canDisableThinking?: boolean; defaultEffort?: string; effort?: string }
+  /** 目录原始倍率，如 x0.29。 */
+  credits?: string | null
+  /** 当前应展示的倍率，活动生效时已是折扣价。 */
+  displayCredits?: string | null
+  /** 折扣前的原价，用于划线展示。 */
+  originalCredits?: string | null
+  creditsKind?: 'normal' | 'discount' | 'free'
+  badges?: CodeBuddyBadge[]
 }
 
 export interface CodeBuddyUsageWindow {

@@ -10,6 +10,7 @@ import json
 import os
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,10 @@ IDE_USER_AGENT = "CodeBuddyIDE/4.12.0"
 CATALOG_USER_AGENTS = {"cn": IDE_USER_AGENT, "intl": "WorkBuddy/5.7.2 CLI/2.156.0"}
 AUTH_PATH = USER_DATA_DIR / "codebuddy-auth.json"
 
+# 活动时间表统一按中国站时区（Asia/Shanghai，无夏令时）换算，
+# 不依赖 zoneinfo：Windows 上缺 tzdata 时 zoneinfo 会直接抛错。
+CHINA_TZ = timezone(timedelta(hours=8))
+
 
 class CodeBuddyError(RuntimeError):
     """A CodeBuddy authentication or protocol failure without secret details."""
@@ -30,6 +35,66 @@ class CodeBuddyError(RuntimeError):
 
 def _object(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
+
+
+def _minutes(value: Any) -> int | None:
+    """把 "7:50" / "23:00" 转成当日分钟数，配置里的小时不补零。"""
+    if not isinstance(value, str) or ":" not in value:
+        return None
+    try:
+        hour, minute = value.split(":")[:2]
+        return int(hour) * 60 + int(minute)
+    except ValueError:
+        return None
+
+
+def _instant(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=CHINA_TZ)
+
+
+def _promotion_active(promo: dict[str, Any], now: datetime) -> bool:
+    """按 validFrom/validUntil 与每日时段判断活动此刻是否生效。"""
+    schedule = promo.get("schedule")
+    if not isinstance(schedule, dict):
+        return True
+    start, end = _instant(schedule.get("validFrom")), _instant(schedule.get("validUntil"))
+    if start is not None and now < start:
+        return False
+    if end is not None and now >= end:
+        return False
+    daily = schedule.get("daily")
+    if isinstance(daily, list) and daily:
+        current = now.hour * 60 + now.minute
+        for slot in daily:
+            if not isinstance(slot, dict):
+                continue
+            begin, stop = _minutes(slot.get("start")), _minutes(slot.get("end"))
+            if begin is None or stop is None:
+                continue
+            # start > end 表示跨零点（如 23:00–07:50）
+            inside = begin <= current < stop if begin <= stop else current >= begin or current < stop
+            if inside:
+                return True
+        return False
+    return True
+
+
+def _credits(value: Any) -> str | None:
+    """统一成官方展示格式："0x" / "0.50x" → "x0.00" / "x0.50"。"""
+    if not isinstance(value, str) or not value:
+        return None
+    text = value.strip().lower()
+    number = text[:-1] if text.endswith("x") else text[1:] if text.startswith("x") else text
+    try:
+        return f"x{float(number):.2f}"
+    except ValueError:
+        return value
 
 
 def _envelope(response: httpx.Response, action: str) -> dict[str, Any]:
@@ -221,7 +286,95 @@ class CodeBuddySession:
         if isinstance(offered, list):
             by_id = {model.get("id"): model for model in models}
             models = [by_id[mid] for mid in offered if mid in by_id]
-        return [model for model in models if isinstance(model.get("id"), str) and model["id"]]
+        models = [model for model in models if isinstance(model.get("id"), str) and model["id"]]
+        promotions = config.get("modelPromotions")
+        promotions = [item for item in promotions if isinstance(item, dict)] if isinstance(promotions, list) else []
+        tiers = config.get("modelTiers")
+        tiers = [item for item in tiers if isinstance(item, dict)] if isinstance(tiers, list) else []
+        account_type = str(_object(identity.get("account")).get("type") or "")
+        now = datetime.now(CHINA_TZ)
+        return [_decorate(model, promotions, tiers, account_type, now) for model in models]
+
+
+def _badge(label: Any, color: Any, title: Any = None) -> dict[str, str] | None:
+    if not isinstance(label, str) or not label:
+        return None
+    badge = {"label": label}
+    if isinstance(color, str) and color:
+        badge["color"] = color
+    if isinstance(title, str) and title:
+        badge["title"] = title
+    return badge
+
+
+def _decorate(
+    model: dict[str, Any],
+    promotions: list[dict[str, Any]],
+    tiers: list[dict[str, Any]],
+    account_type: str,
+    now: datetime,
+) -> dict[str, Any]:
+    """补充价格倍率与角标，供模型选择器直接展示。"""
+    result = dict(model)
+    model_id = model["id"]
+    badges: list[dict[str, str]] = []
+    # 模型自带的角标，形如 badge:new:#FF8C00
+    for tag in model.get("tags") or []:
+        if isinstance(tag, str) and tag.startswith("badge:"):
+            _, _, rest = tag.partition(":")
+            label, _, color = rest.partition(":")
+            badge = _badge(label, color)
+            if badge:
+                badges.append(badge)
+
+    promotion = None
+    for candidate in promotions:
+        if candidate.get("enabled") is False:
+            continue
+        ids = candidate.get("modelIds")
+        if not isinstance(ids, list) or model_id not in ids:
+            continue
+        if not _promotion_active(candidate, now):
+            continue
+        if promotion is None or (candidate.get("priority") or 0) > (promotion.get("priority") or 0):
+            promotion = candidate
+
+    credits = _credits(model.get("credits"))
+    display, original, kind = credits, None, "normal"
+    if promotion is not None:
+        raw_badge = _object(promotion.get("badge"))
+        hover = _object(promotion.get("hover"))
+        badge = _badge(raw_badge.get("label"), raw_badge.get("color"), hover.get("textZh"))
+        if badge:
+            badges.append(badge)
+        discount = _object(promotion.get("discount"))
+        amount = _credits(discount.get("discountedCredits"))
+        if amount:
+            if discount.get("displayMode") == "replace":
+                display, kind = amount, "free" if discount.get("factor") == 0 else "discount"
+            else:
+                original, display = credits, amount
+                kind = "discount"
+
+    # 会员层级提示只对与该层级匹配的账号显示，避免高阶账号看到无意义的升级提示
+    for tier in tiers:
+        ids = tier.get("modelIds")
+        if tier.get("enabled") is False or not isinstance(ids, list) or model_id not in ids:
+            continue
+        if account_type and tier.get("requiredUserType") not in (None, account_type):
+            continue
+        hover = _object(tier.get("hover"))
+        badge = _badge(_object(tier.get("badge")).get("label"),
+                       _object(tier.get("badge")).get("color"), hover.get("textZh"))
+        if badge:
+            badges.append(badge)
+
+    result["credits"] = credits
+    result["displayCredits"] = display
+    result["originalCredits"] = original
+    result["creditsKind"] = kind
+    result["badges"] = badges
+    return result
 
 
 session = CodeBuddySession()
