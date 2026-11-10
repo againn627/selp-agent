@@ -97,10 +97,10 @@ class EventStore:
         body = str(data.get("body") or "").strip()
         if not title or not body:
             raise ValueError("标题和正文不能为空")
-        if len(title) > 100:
-            raise ValueError("标题最多 100 字")
-        if len(body) > 6000:
-            raise ValueError("正文最多 6000 字")
+        if len(title) > 50:
+            raise ValueError("标题最多 50 字")
+        if len(body) > 300:
+            raise ValueError("正文最多 300 字")
         keywords = data.get("keywords") or []
         if not isinstance(keywords, list) or len(keywords) > 12:
             raise ValueError("关键词最多 12 个")
@@ -133,8 +133,8 @@ class EventStore:
         body = str(data.get("body") or current["body"]).strip()
         if not title or not body:
             raise ValueError("标题和正文不能为空")
-        if len(title) > 100 or len(body) > 6000:
-            raise ValueError("标题最多 100 字、正文最多 6000 字")
+        if len(title) > 50 or len(body) > 300:
+            raise ValueError("标题最多 50 字、正文最多 300 字")
         keywords = data.get("keywords")
         if keywords is None:
             keywords = current["keywords"]
@@ -430,6 +430,7 @@ class EventStore:
             ):
                 rows[row["id"]] = {
                     "id": row["id"], "prev_id": row["prev_id"], "title": row["title"],
+                    "start_at": float(row["start_at"] or 0),
                     "at": ConversationHistory._timestamp(row["start_at"]),
                     "end_at": ConversationHistory._timestamp(row["end_at"]),
                     "session_id": row["session_id"],

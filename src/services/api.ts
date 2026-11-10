@@ -308,8 +308,11 @@ export function saveMemory(scope: MemoryScope, content: string, projectId = 'def
   return put(`/api/memories/${scope}?project_id=${encodeURIComponent(projectId)}`, { content, expected_revision: expectedRevision })
 }
 
-export function listEventMemories(query = '', offset = 0, limit = 100): Promise<{ items: EventMemorySummary[]; total: number }> {
-  return get(`/api/event-memories?query=${encodeURIComponent(query)}&offset=${offset}&limit=${limit}`)
+export function listEventMemories(query = '', offset = 0, limit = 100, since = '', until = ''): Promise<{ items: EventMemorySummary[]; total: number }> {
+  const params = new URLSearchParams({ query, offset: String(offset), limit: String(limit) })
+  if (since) params.set('since', since)
+  if (until) params.set('until', until)
+  return get(`/api/event-memories?${params.toString()}`)
 }
 export function getEventMemory(id: string): Promise<EventMemory> {
   return get(`/api/event-memories/${id}`)

@@ -22,3 +22,14 @@ export function formatCompactTime(seconds?: number): string {
 export function formatFullTime(seconds?: number): string {
   return seconds ? new Date(seconds * 1000).toLocaleString('zh-CN', { hour12: false }) : '时间未知'
 }
+
+const WEEKDAYS = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六']
+
+/** 事件记忆等需要“哪天发生”的场景：2026-11-05 21:32 星期四。时区偏移是给模型判断跨天的，界面不展示。 */
+export function formatDateTimeLabel(seconds?: number): string {
+  if (!seconds) return '未标注时间'
+  const date = new Date(seconds * 1000)
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
+    + `${pad(date.getHours())}:${pad(date.getMinutes())} ${WEEKDAYS[date.getDay()]}`
+}

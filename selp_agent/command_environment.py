@@ -51,18 +51,20 @@ class ShellSpec:
             # 不开启 $PSNativeCommandUseErrorActionPreference：否则原生命令非零退出会抛
             # NativeCommandExitException，真实 stderr 被异常信息抢走；改为执行后按
             # $LASTEXITCODE 决定退出码，stderr 由原生命令直通。
+            # 对象的默认表格格式化会延迟输出，必须在检查退出码前完成 Out-Default。
+            # 纯 PowerShell 命令的 $LASTEXITCODE 可能为 $null，不能把它当作非零退出。
             script = (
                 "[Console]::InputEncoding = [Console]::OutputEncoding = "
                 "$OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
                 "$ErrorActionPreference = 'Stop'\n"
                 "$native = 0\n"
                 "$ok = $true\n"
-                "try {\n& {\n" + command + "\n}\n"
+                "try {\n& {\n" + command + "\n} | Out-Default\n"
                 "$ok = $?\n$native = $LASTEXITCODE\n"
                 "} catch {\n[Console]::Error.WriteLine($_.ToString())\n"
                 "if ($_.InvocationInfo.PositionMessage) { [Console]::Error.WriteLine($_.InvocationInfo.PositionMessage.Trim()) }\n"
                 "exit 1\n}\n"
-                "if ($native -ne 0) { exit $native }\n"
+                "if ($null -ne $native -and $native -ne 0) { exit $native }\n"
                 "if (-not $ok) { exit 1 }\n"
             )
             encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")

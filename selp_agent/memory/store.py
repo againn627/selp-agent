@@ -214,6 +214,7 @@ class MemoryStore:
                 CREATE TABLE IF NOT EXISTS memory_extraction_state (
                     session_id TEXT PRIMARY KEY,
                     last_extracted_message_id INTEGER NOT NULL DEFAULT 0,
+                    event_extracted_message_id INTEGER NOT NULL DEFAULT 0,
                     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
                 );
 
@@ -246,6 +247,14 @@ class MemoryStore:
 
                 """
             )
+            # 旧库补列：表已存在时 CREATE 不会加列。加不上说明已有该列，忽略。
+            for statement in (
+                "ALTER TABLE memory_extraction_state ADD COLUMN event_extracted_message_id INTEGER NOT NULL DEFAULT 0",
+            ):
+                try:
+                    self._conn.execute(statement)
+                except sqlite3.OperationalError:
+                    pass
             self._conn.commit()
 
     @contextmanager

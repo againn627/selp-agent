@@ -296,6 +296,7 @@ export interface EventMemorySummary {
   start_message_id: number
   end_message_id: number
   at: string
+  start_at: number
   use_count: number
   thread: EventMemoryThread
   created_at: number
@@ -306,6 +307,7 @@ export interface EventMemoryNode {
   id: string
   title: string
   at: string
+  start_at: number
   end_at: string
   session_id: string
   prev_id: string
@@ -315,7 +317,6 @@ export interface EventMemoryNode {
 export interface EventMemory extends EventMemorySummary {
   body: string
   prev_id: string
-  start_at: number
   end_at: number
   next_ids: string[]
 }
@@ -327,7 +328,7 @@ export interface EventMemoryThreadDetail extends EventMemoryThread {
 
 export interface MemoryJobRecord {
   id: string
-  kind: 'remember' | 'extract' | 'maintenance' | 'recall'
+  kind: 'remember' | 'extract_memory' | 'extract_event' | 'maintenance_memory' | 'maintenance_events' | 'recall'
   session_id: string | null
   session_title: string | null
   project_id: string | null

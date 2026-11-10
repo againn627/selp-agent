@@ -106,6 +106,7 @@ class MemoryFileStore:
                 raise ValueError("记忆已被其他操作修改，请重新读取")
             if edits is not None:
                 content = apply_text_edits(self.read_full(scope), edits)
+            self._validate_entries(scope, content)
             if len(content) > self.max_chars:
                 raise ValueError(
                     f"记忆未写入：内容 {len(content)} 字符，上限 {self.max_chars} 字符，"
@@ -113,6 +114,23 @@ class MemoryFileStore:
                 )
             self._atomic_write(path, content)
         return path
+
+    # 单条上限：全局 200 字，项目不限。整份上限由 max_chars 管。
+    ENTRY_MAX_CHARS = {"global": 200, "project": 0}
+
+    @classmethod
+    def _validate_entries(cls, scope: str, content: str) -> None:
+        """条目前缀与单条字数。只检查条目行，标题行和空行不算。"""
+        limit = cls.ENTRY_MAX_CHARS.get(scope, 0)
+        for raw in content.splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if not line.startswith("- "):
+                raise ValueError(f"每条记忆必须以「- 」开头，这一行不符合：{line[:30]}")
+            text = line[2:].strip()
+            if limit and len(text) > limit:
+                raise ValueError(f"单条记忆最多 {limit} 字，这一条 {len(text)} 字：{text[:30]}")
 
     def path_for(self, scope: str) -> Path:
         """返回指定范围的记忆文件路径。"""

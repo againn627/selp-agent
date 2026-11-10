@@ -5,15 +5,17 @@ import { MarkdownContent } from './ChatBubble'
 
 const KIND_LABEL: Record<MemoryJobRecord['kind'], string> = {
   remember: '主动记忆',
-  extract: '会话提取',
-  maintenance: '全局整理',
+  extract_memory: '记忆提取',
+  extract_event: '事件提取',
+  maintenance_memory: '记忆整理',
+  maintenance_events: '事件整理',
   recall: '记忆查询',
 }
 
 // 提取任务的 task 存的是触发原因，不是任务描述。
 const EXTRACT_TRIGGER_LABEL: Record<string, string> = {
-  idle: '闲置提取',
-  catchup: '超时补提',
+  idle: '闲置',
+  catchup: '补提',
 }
 
 const STATUS_LABEL: Record<MemoryJobRecord['status'], string> = {
@@ -23,14 +25,20 @@ const STATUS_LABEL: Record<MemoryJobRecord['status'], string> = {
   error: '失败',
 }
 
+function isExtract(job: MemoryJobRecord): boolean {
+  return job.kind === 'extract_memory' || job.kind === 'extract_event'
+}
+
 function jobTitle(job: MemoryJobRecord): string {
-  if (job.kind === 'extract') return EXTRACT_TRIGGER_LABEL[job.task] || '会话提取'
-  return KIND_LABEL[job.kind]
+  const label = KIND_LABEL[job.kind]
+  if (isExtract(job)) return `${EXTRACT_TRIGGER_LABEL[job.task] || ''}${label}`.trim()
+  return label
 }
 
 function jobDescription(job: MemoryJobRecord): string {
-  if (job.kind === 'maintenance') return '超容量记忆文件压回上限，事件链分批体检'
-  if (job.kind === 'extract') return job.session_title || '处理新增会话内容'
+  if (job.kind === 'maintenance_memory') return '超容量记忆文件压回上限'
+  if (job.kind === 'maintenance_events') return '事件链分批体检'
+  if (isExtract(job)) return job.session_title || '处理新增会话内容'
   return job.task || job.session_title || '处理会话记忆'
 }
 
@@ -207,7 +215,7 @@ export default function MemoryActivity({ requestedJobId }: { requestedJobId: str
           </div>
           {selected.error && <div className="memory-message memory-message--error">{selected.error}</div>}
           {stepsError && <div className="memory-message memory-message--error">{stepsError}</div>}
-          {steps.length === 0 && <div className="memory-activity__waiting">{selected.status === 'queued' ? '等待执行' : selected.status === 'running' ? '正在准备执行...' : selected.kind === 'maintenance' && selected.status === 'completed' ? '本次没有需要整理的记忆' : '这条记录没有执行步骤'}</div>}
+          {steps.length === 0 && <div className="memory-activity__waiting">{selected.status === 'queued' ? '等待执行' : selected.status === 'running' ? '正在准备执行...' : selected.kind.startsWith('maintenance') && selected.status === 'completed' ? '本次没有需要整理的记忆' : '这条记录没有执行步骤'}</div>}
           <div className="memory-activity__steps">
             {displaySteps.map(({ step, result }, index) => <details key={step.id} className={`memory-activity__step memory-activity__step--${step.kind}`}>
               <summary><span className="memory-activity__step-index">{index + 1}</span><span className="memory-activity__step-title">{step.kind === 'tool_call' ? `工具 · ${step.tool_name}` : stepTitle(step)}</span><time>{formatTime(step.created_at)}</time></summary>

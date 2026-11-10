@@ -33,6 +33,22 @@ MAINTENANCE_SCAN_LIMIT = 2
 CAPACITY_TRIGGER_RATIO = 0.7
 CAPACITY_TARGET_RATIO = 0.6
 
+# 提取拆成两类 job，各自一个游标，互不阻塞。
+EXTRACT_KINDS = ("extract_memory", "extract_event")
+# 游标列：memory_jobs.kind 到这里对应的字段名。
+CURSOR_COLUMNS = {
+    "extract_memory": "last_extracted_message_id",
+    "extract_event": "event_extracted_message_id",
+}
+
+# 两个提取任务的指引。只交代本任务要什么，不重复提示词里已经写好的规则。
+EXTRACT_TASKS = {
+    "extract_memory": "看看这段对话里有没有值得长期保留的全局记忆或项目记忆；"
+                      "没有就回复“无需提取”。",
+    "extract_event": "看看这段对话里有没有值得记录的经历；有就写成事件，"
+                     "没有就回复“无需记录”。",
+}
+
 
 class MemoryJobs:
     def __init__(self, backend) -> None:
@@ -53,13 +69,16 @@ class MemoryJobs:
             initialized = conn.execute("SELECT value FROM memory_job_state WHERE key = 'initialized'").fetchone()
             if not initialized:
                 conn.execute(
-                    """INSERT INTO memory_extraction_state(session_id, last_extracted_message_id)
-                       SELECT s.id, COALESCE(MAX(m.id), 0) FROM sessions s
+                    """INSERT INTO memory_extraction_state
+                       (session_id, last_extracted_message_id, event_extracted_message_id)
+                       SELECT s.id, COALESCE(MAX(m.id), 0), COALESCE(MAX(m.id), 0) FROM sessions s
                        LEFT JOIN messages m ON m.session_id = s.id GROUP BY s.id"""
                 )
                 conn.execute("INSERT INTO memory_job_state(key, value) VALUES('initialized', '1')")
-        self.backend.store.execute("UPDATE memory_jobs SET status = 'queued' WHERE status = 'running' AND kind != 'recall'")
-        self.backend.store.execute("UPDATE memory_jobs SET status = 'error', error = '查询因程序重启中断' WHERE status = 'running' AND kind = 'recall'")
+        self.backend.store.execute(
+            "UPDATE memory_jobs SET status = 'queued' WHERE status = 'running' AND kind != 'recall'")
+        self.backend.store.execute(
+            "UPDATE memory_jobs SET status = 'error', error = '查询因程序重启中断' WHERE status = 'running' AND kind = 'recall'")
         self._thread = threading.Thread(target=self._loop, name="memory-jobs", daemon=True)
         self._thread.start()
 
@@ -70,31 +89,47 @@ class MemoryJobs:
             return not self._thread.is_alive()
         return True
 
-    def enqueue_extract(self, session_id: str, until_message_id: int, kind: str = "idle") -> str | None:
-        if not self.backend.memory_enabled:
+    def _cursor(self, conn, session_id: str, kind: str) -> int:
+        """该任务在当前会话上的游标位置；没有行时返回 0。"""
+        column = CURSOR_COLUMNS[kind]
+        row = conn.execute(
+            f"SELECT {column} AS cursor FROM memory_extraction_state WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+        return int(row["cursor"] or 0) if row else 0
+
+    def _advance_cursor(self, session_id: str, kind: str, value: int) -> None:
+        """推游标。只增不减，两类任务各推各的列。"""
+        column = CURSOR_COLUMNS[kind]
+        self.backend.store.execute(
+            f"""INSERT INTO memory_extraction_state(session_id, {column}) VALUES (?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET {column} = MAX({column}, excluded.{column})""",
+            (session_id, value),
+        )
+
+    def enqueue_extract(self, session_id: str, until_message_id: int, kind: str,
+                        trigger: str = "idle") -> str | None:
+        """入队一条提取任务。kind 是 extract_memory 或 extract_event，trigger 是触发原因。"""
+        if not self.backend.memory_enabled or kind not in CURSOR_COLUMNS:
             return None
         session = self.backend.store.sessions.get_session(session_id)
         if not session:
             return None
         now = time.time()
         with self.backend.store.transaction() as conn:
-            row = conn.execute(
-                "SELECT last_extracted_message_id FROM memory_extraction_state WHERE session_id = ?",
-                (session_id,),
-            ).fetchone()
-            if until_message_id <= (row[0] if row else 0):
+            if until_message_id <= self._cursor(conn, session_id, kind):
                 return None
             failed = conn.execute(
                 """SELECT until_message_id, updated_at FROM memory_jobs
-                   WHERE session_id = ? AND kind = 'extract' AND status = 'error'
+                   WHERE session_id = ? AND kind = ? AND status = 'error'
                    ORDER BY updated_at DESC LIMIT 1""",
-                (session_id,),
+                (session_id, kind),
             ).fetchone()
             if failed and until_message_id <= failed["until_message_id"] and now - failed["updated_at"] < 3600:
                 return None
             queued = conn.execute(
-                "SELECT id, until_message_id FROM memory_jobs WHERE session_id = ? AND kind = 'extract' AND status = 'queued' ORDER BY created_at LIMIT 1",
-                (session_id,),
+                "SELECT id, until_message_id FROM memory_jobs WHERE session_id = ? AND kind = ? AND status = 'queued' ORDER BY created_at LIMIT 1",
+                (session_id, kind),
             ).fetchone()
             if queued:
                 conn.execute("UPDATE memory_jobs SET until_message_id = MAX(until_message_id, ?), updated_at = ? WHERE id = ?",
@@ -103,8 +138,8 @@ class MemoryJobs:
             job_id = uuid.uuid4().hex
             conn.execute(
                 """INSERT INTO memory_jobs (id, kind, session_id, project_id, until_message_id, task, status, notify_user, created_at, updated_at)
-                   VALUES (?, 'extract', ?, ?, ?, ?, 'queued', 0, ?, ?)""",
-                (job_id, session_id, session["project_id"], until_message_id, kind, now, now),
+                   VALUES (?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?)""",
+                (job_id, kind, session_id, session["project_id"], until_message_id, trigger, now, now),
             )
             return job_id
 
@@ -166,7 +201,7 @@ class MemoryJobs:
     def list_records(self, offset: int = 0, limit: int = 30) -> list[dict[str, Any]]:
         rows = self.backend.store.fetchall(
             """SELECT j.id, j.kind, j.session_id, s.title AS session_title, j.project_id,
-                      CASE WHEN j.kind = 'maintenance' THEN '' ELSE j.task END AS task,
+                      CASE WHEN j.kind LIKE 'maintenance%' THEN '' ELSE j.task END AS task,
                       j.status, j.error, j.created_at, j.updated_at
                FROM memory_jobs j LEFT JOIN sessions s ON s.id = j.session_id
                ORDER BY j.created_at DESC LIMIT ? OFFSET ?""",
@@ -177,7 +212,7 @@ class MemoryJobs:
     def get_record(self, job_id: str) -> dict[str, Any] | None:
         row = self.backend.store.fetchone(
             """SELECT j.id, j.kind, j.session_id, s.title AS session_title, j.project_id,
-                      CASE WHEN j.kind = 'maintenance' THEN '' ELSE j.task END AS task,
+                      CASE WHEN j.kind LIKE 'maintenance%' THEN '' ELSE j.task END AS task,
                       j.status, j.error, j.created_at, j.updated_at
                FROM memory_jobs j LEFT JOIN sessions s ON s.id = j.session_id
                WHERE j.id = ?""",
@@ -201,18 +236,16 @@ class MemoryJobs:
         - 跨度：游标之后的内容已经压了 ≥ 12 小时。一直用、从不停下来的会话
           靠它兜底，否则永远等不到闲置。
 
-        每批 20 轮，游标追平了就不再入队；没有新内容也不会重复跑。
+        记忆和事件各自一个游标，分别判断要不要入队：一边游标追平了不影响另一边。
+        会话表只扫一遍，每批 20 轮；没有新内容也不会重复跑。
         """
         now = time.time()
         candidates = self.backend.store.fetchall(
-            """SELECT s.id, MAX(m.id) AS last_id, MAX(m.created_at) AS last_at,
-                      COALESCE(MAX(state.last_extracted_message_id), 0) AS cursor
+            """SELECT s.id, MAX(m.id) AS last_id, MAX(m.created_at) AS last_at
                FROM sessions s
                JOIN messages m ON m.session_id = s.id
-               LEFT JOIN memory_extraction_state state ON state.session_id = s.id
                WHERE m.created_at >= ?
                GROUP BY s.id
-               HAVING MAX(m.id) > COALESCE(MAX(state.last_extracted_message_id), 0)
                ORDER BY last_at DESC""",
             (now - SCHEDULE_WINDOW_SECONDS,),
         )
@@ -221,27 +254,42 @@ class MemoryJobs:
             if selected >= ENQUEUE_BATCH:
                 break
             session_id = row["id"]
-            cursor, last_id, last_at = int(row["cursor"] or 0), int(row["last_id"]), float(row["last_at"] or 0)
+            last_id, last_at = int(row["last_id"]), float(row["last_at"] or 0)
             idle = now - last_at >= IDLE_SECONDS
-            stale = not idle and now - self._cursor_time(session_id, cursor) >= STALE_SECONDS
-            if not (idle or stale):
-                continue
-            # 已排队或在跑的不重复入队，等它跑完再排下一批。
-            busy = self.backend.store.fetchone(
-                """SELECT id FROM memory_jobs WHERE session_id = ? AND kind = 'extract'
-                   AND status IN ('queued', 'running') LIMIT 1""",
-                (session_id,),
-            )
-            if busy:
-                continue
             if self.backend.run_manager.is_running(session_id):
                 continue
-            until = self._batch_end(session_id, cursor, last_id)
-            # 末轮没跑完时边界退到它之前；退完没有可提内容就等下轮再排。
-            if until <= cursor:
-                continue
-            if self.enqueue_extract(session_id, until, "idle" if idle else "catchup"):
+            # 两个任务各看自己的游标：一个会话可能只差一边没提。
+            progressed = False
+            for kind in EXTRACT_KINDS:
+                cursor = self._cursor_value(session_id, kind)
+                if last_id <= cursor:
+                    continue
+                stale = not idle and now - self._cursor_time(session_id, cursor) >= STALE_SECONDS
+                if not (idle or stale):
+                    continue
+                # 已排队或在跑的不重复入队，等它跑完再排下一批。
+                busy = self.backend.store.fetchone(
+                    """SELECT id FROM memory_jobs WHERE session_id = ? AND kind = ?
+                       AND status IN ('queued', 'running') LIMIT 1""",
+                    (session_id, kind),
+                )
+                if busy:
+                    continue
+                until = self._batch_end(session_id, cursor, last_id)
+                # 末轮没跑完时边界退到它之前；退完没有可提内容就等下轮再排。
+                if until <= cursor:
+                    continue
+                if self.enqueue_extract(session_id, until, kind, "idle" if idle else "catchup"):
+                    progressed = True
+            if progressed:
                 selected += 1
+
+    def _cursor_value(self, session_id: str, kind: str) -> int:
+        row = self.backend.store.fetchone(
+            f"SELECT {CURSOR_COLUMNS[kind]} AS cursor FROM memory_extraction_state WHERE session_id = ?",
+            (session_id,),
+        )
+        return int(row["cursor"] or 0) if row else 0
 
     def _cursor_time(self, session_id: str, cursor: int) -> float:
         """未提内容从什么时候开始：游标之后第一条消息的时间。没新消息就返回 0（不会触发）。"""
@@ -345,13 +393,8 @@ class MemoryJobs:
         label = "全局记忆" if scope == "global" else f"项目记忆（{project['name'] if project else project_id}）"
         reference = "" if scope == "global" else MemoryFileStore("default").read_full("global")
         return (
-            f"容量整理：{label} 当前 {len(content)} 字符，上限 {document.max_chars} 字符，需要压到 {target} 字符以内。\n"
-            "目标文件的内容、字符数和 revision 在下方 JSON 中，可直接用于 save_memory。\n"
-            "只修改目标文件，参考材料不得修改。\n"
-            "保留标准：下次动手必须遵守的约束、入口和判断依据；一次性数字（体积、耗时、版本号、端口）、"
-            "已完成任务的实现细节、排查过程和命令输出属于低价值密度内容。\n"
-            "处理顺序：删除已经不需要的条目，合并重复条目，最后压缩表述。\n"
-            "不要通过缩写技术流程凑字数；结束时目标文件必须不超过目标字符数。\n"
+            f"目标：{label}，当前 {len(content)} 字，上限 {document.max_chars} 字，需要压到 {target} 字以内。\n"
+            "下面 JSON 是排队时的目标文件快照；写入前用 read_memory 获取最新内容和 revision：\n"
             + json.dumps({"target": {"scope": scope, "project_id": project_id, "chars": len(content),
                                       "target_chars": target, "revision": document.revision(scope)},
                           "content": content, "reference_global": reference}, ensure_ascii=False)
@@ -365,38 +408,48 @@ class MemoryJobs:
         catalog = [roots[event_id] for event_id in batch["ids"] if event_id in roots]
         return (
             "链体检：下面是若干条事件链的起点。看看其中哪些链其实是同一件事的不同阶段，"
-            "或者链内有没有接错、重复的事件。有疑点时用 read_event_thread 拉整条链核对，"
+            "或者链内有没有接错、重复的事件。有疑点时用 read_event_thread 查看链目录，"
+            "再用 read_event 核对相关步骤的正文和连接关系，"
             "确认后用 reconnect_event 合并或改接；没疑点则不修改。时间相近本身不是合并依据。\n"
             + json.dumps(catalog, ensure_ascii=False)
         )
 
     def _schedule_maintenance(self) -> None:
-        row = self.backend.store.fetchone("SELECT value FROM memory_job_state WHERE key = 'maintenance_at'")
+        """两类整理各排各的，各自 24 小时一次、失败 1 小时重试，互不阻塞。"""
+        self._schedule_one_maintenance("maintenance_memory")
+        self._schedule_one_maintenance("maintenance_events")
+
+    def _schedule_one_maintenance(self, kind: str) -> None:
+        at_key, attempt_key = f"{kind}_at", f"{kind}_attempt_at"
+        row = self.backend.store.fetchone("SELECT value FROM memory_job_state WHERE key = ?", (at_key,))
         last = float(row["value"]) if row else 0
-        if time.time() - last < MAINTENANCE_SECONDS:
+        now = time.time()
+        if now - last < MAINTENANCE_SECONDS:
             return
-        attempt = self.backend.store.fetchone("SELECT value FROM memory_job_state WHERE key = 'maintenance_attempt_at'")
-        if attempt and time.time() - float(attempt["value"]) < 3600:
+        attempt = self.backend.store.fetchone("SELECT value FROM memory_job_state WHERE key = ?", (attempt_key,))
+        if attempt and now - float(attempt["value"]) < 3600:
             return
-        pending = self.backend.store.fetchone("SELECT id FROM memory_jobs WHERE kind = 'maintenance' AND status IN ('queued', 'running') LIMIT 1")
+        pending = self.backend.store.fetchone(
+            "SELECT id FROM memory_jobs WHERE kind = ? AND status IN ('queued', 'running') LIMIT 1", (kind,))
         if pending:
             return
         failed = self.backend.store.fetchone(
-            """SELECT id FROM memory_jobs WHERE kind = 'maintenance' AND status = 'error' AND created_at >= ?
+            """SELECT id FROM memory_jobs WHERE kind = ? AND status = 'error' AND created_at >= ?
                ORDER BY updated_at DESC LIMIT 1""",
-            (last,),
+            (kind, last),
         )
-        now = time.time()
         with self.backend.store.transaction() as conn:
             if failed:
-                conn.execute("UPDATE memory_jobs SET status = 'queued', error = NULL, updated_at = ? WHERE id = ?", (now, failed["id"]))
+                conn.execute("UPDATE memory_jobs SET status = 'queued', error = NULL, updated_at = ? WHERE id = ?",
+                             (now, failed["id"]))
             else:
                 conn.execute(
                     """INSERT INTO memory_jobs (id, kind, task, status, created_at, updated_at)
-                       VALUES (?, 'maintenance', '', 'queued', ?, ?)""",
-                    (uuid.uuid4().hex, now, now),
+                       VALUES (?, ?, '', 'queued', ?, ?)""",
+                    (uuid.uuid4().hex, kind, now, now),
                 )
-            conn.execute("INSERT INTO memory_job_state(key, value) VALUES('maintenance_attempt_at', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (str(now),))
+            conn.execute("INSERT INTO memory_job_state(key, value) VALUES(?, ?) "
+                         "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (attempt_key, str(now)))
 
     def _prune_finished(self) -> None:
         cutoff = time.time() - 30 * 86400
@@ -409,46 +462,53 @@ class MemoryJobs:
         with self.backend.store.transaction() as conn:
             row = conn.execute(
                 """SELECT * FROM memory_jobs WHERE status = 'queued'
-                   ORDER BY CASE kind WHEN 'remember' THEN 0 WHEN 'extract' THEN 1 ELSE 2 END, created_at LIMIT 1"""
+                   ORDER BY CASE kind
+                       WHEN 'remember' THEN 0
+                       WHEN 'extract_memory' THEN 1
+                       WHEN 'extract_event' THEN 2
+                       ELSE 3 END, created_at LIMIT 1"""
             ).fetchone()
             if not row:
                 return None
             conn.execute("UPDATE memory_jobs SET status = 'running', updated_at = ? WHERE id = ?", (time.time(), row["id"]))
             return dict(row)
 
-    def _run_maintenance(self, job: dict[str, Any]) -> bool:
-        """一轮整理：超容量文件全做，事件链只做几批，剩下的下次接着做。
-
-        超容量不封顶：写不进新内容属于硬风险，有必要就做；链体检只是维护质量，可以慢慢轮。
-        链队列存在 memory_job_state，跑完一批就删一批，中途断掉下次接着跑。
-        """
-        memory_batches = self._maintenance_memory_batches()
-        queue = self._event_queue()
-        rounds = 0
-        for index, batch in enumerate(memory_batches, start=1):
+    def _run_maintenance_memory(self, job: dict[str, Any]) -> bool:
+        """容量整理：超容量的文件全做，不封顶。写不进新内容属于硬风险。"""
+        batches = self._maintenance_memory_batches()
+        for index, batch in enumerate(batches, start=1):
             task = self._memory_task(batch)
             if task.strip():
-                self.agent.run("maintenance", task, "default", job_id=job["id"])
-            self._note_progress(job, f"记忆文件 {index}/{len(memory_batches)}")
+                self.agent.run("maintenance_memory", task, batch["project_id"], job_id=job["id"])
+            self._note_progress(job, f"记忆文件 {index}/{len(batches)}")
+        self._mark_maintenance_run("maintenance_memory")
+        return True
+
+    def _run_maintenance_events(self, job: dict[str, Any]) -> bool:
+        """链体检：每轮最多几批，剩下的下次接着做；链没变化就跳过。"""
+        queue = self._event_queue()
+        if not queue:
+            self._mark_maintenance_run("maintenance_events")
+            return True
+        rounds = 0
+        while queue and rounds < MAINTENANCE_SCAN_LIMIT:
+            batch = {"kind": "events", "ids": queue[0]}
+            task = self._maintenance_task(batch)
+            if task.strip():
+                self.agent.run("maintenance_events", task, "default", job_id=job["id"])
+            queue = queue[1:]
+            rounds += 1
+            self._save_event_queue(queue)
+            self._note_progress(job, f"事件链 {len(batch['ids'])} 条")
+            urgent = self.backend.store.fetchone(
+                "SELECT id FROM memory_jobs WHERE status = 'queued' AND kind NOT IN ('maintenance_memory', 'maintenance_events') LIMIT 1"
+            )
+            if urgent:
+                # 队列已落盘，剩下的下次接着跑。
+                return False
         if queue:
-            while queue and rounds < MAINTENANCE_SCAN_LIMIT:
-                batch = {"kind": "events", "ids": queue[0]}
-                task = self._maintenance_task(batch)
-                if task.strip():
-                    self.agent.run("maintenance", task, "default", job_id=job["id"])
-                queue = queue[1:]
-                rounds += 1
-                self._save_event_queue(queue)
-                self._note_progress(job, f"事件链 {len(batch['ids'])} 条")
-                urgent = self.backend.store.fetchone(
-                    "SELECT id FROM memory_jobs WHERE status = 'queued' AND kind != 'maintenance' LIMIT 1"
-                )
-                if urgent:
-                    # 队列已落盘，剩下的下次接着跑。
-                    return False
-        if queue:
-            # 这一轮只做了一部分，还没转完一圈，明天继续。
-            self._mark_maintenance_run()
+            # 这一轮只做了一部分，还没转完一圈，下次继续。
+            self._mark_maintenance_run("maintenance_events")
             return True
         # 队列空了：这一圈算做完，把「已完成」记成当前指纹，链没变化就不再重复体检。
         self.backend.store.execute(
@@ -456,14 +516,14 @@ class MemoryJobs:
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (self.backend.events.fingerprint(),),
         )
-        self._mark_maintenance_run()
+        self._mark_maintenance_run("maintenance_events")
         return True
 
-    def _mark_maintenance_run(self) -> None:
+    def _mark_maintenance_run(self, kind: str) -> None:
         self.backend.store.execute(
-            "INSERT INTO memory_job_state(key, value) VALUES('maintenance_at', ?) "
+            "INSERT INTO memory_job_state(key, value) VALUES(?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (str(time.time()),),
+            (f"{kind}_at", str(time.time())),
         )
 
     def _note_progress(self, job: dict[str, Any], note: str) -> None:
@@ -481,8 +541,10 @@ class MemoryJobs:
 
     def _run_job(self, job: dict[str, Any]) -> bool:
         kind = job["kind"]
-        if kind == "maintenance":
-            return self._run_maintenance(job)
+        if kind == "maintenance_memory":
+            return self._run_maintenance_memory(job)
+        if kind == "maintenance_events":
+            return self._run_maintenance_events(job)
 
         session_id = job["session_id"]
         session = self.backend.store.sessions.get_session(session_id)
@@ -493,23 +555,15 @@ class MemoryJobs:
         # 摘要从 session_summaries 版本历史取「边界 <= 任务边界」的那一版：
         # 任务创建到执行之间又发生压缩时，新版本边界更大、超出本次范围，会被自动排除。
         summary_snapshot = self.backend.store.summaries.get_summary_for_boundary(session_id, end)
-        if kind == "extract":
-            row = self.backend.store.fetchone("SELECT last_extracted_message_id FROM memory_extraction_state WHERE session_id = ?", (session_id,))
-            previous = int(row["last_extracted_message_id"]) if row else 0
-            if previous < end:
-                source = {"session_id": session_id, "start_message_id": previous + 1, "until_message_id": end}
-                self.agent.run(
-                    "extract",
-                    "把这段对话里有实质内容的事记成事件：这一步发生了什么、结论变成了什么。"
-                    "任务里已经给了本会话最近的事件，据此判断本次是它们的延续还是新开一件事；"
-                    "没有实质内容就回复“无需记录”，不要为了交差而写。",
-                    project_id, source, job_id=job["id"], summary_snapshot=summary_snapshot,
-                )
-                self.backend.store.execute(
-                    """INSERT INTO memory_extraction_state(session_id, last_extracted_message_id) VALUES (?, ?)
-                       ON CONFLICT(session_id) DO UPDATE SET last_extracted_message_id = MAX(last_extracted_message_id, excluded.last_extracted_message_id)""",
-                    (session_id, end),
-                )
+        if kind in CURSOR_COLUMNS:
+            previous = self._cursor_value(session_id, kind)
+            if previous >= end:
+                return True
+            source = {"session_id": session_id, "start_message_id": previous + 1, "until_message_id": end}
+            self.agent.run(kind, EXTRACT_TASKS[kind], project_id, source,
+                           job_id=job["id"], summary_snapshot=summary_snapshot)
+            # 两类的游标各推各的：一边失败不影响另一边重跑。
+            self._advance_cursor(session_id, kind, end)
         else:
             source = {"session_id": session_id, "start_message_id": 1, "until_message_id": end}
             self.agent.run("remember", f"主 Agent 主动请求记住或整理：{job['task']}。核对会话上下文和现有记忆后处理。", project_id, source, job_id=job["id"], summary_snapshot=summary_snapshot)
