@@ -35,7 +35,7 @@ SYSTEM_PROMPT_TEMPLATE = """\
 - 区分已确认事实、推断和未确认事项；不编造工具结果，不把未执行或失败的检查说成通过。
 
 ## 工具与环境
-- 互不依赖的只读调用和 call_agent(explore) 同轮批量发出；run_shell 仅在确认与同批调用独立时标 mode="parallel"。存在依赖、有副作用或需要用户介入的操作按顺序执行。
+- 为节省任务时间，互不依赖的只读调用、call_agent(explore)、run_shell（确认与同批调用独立并标记 mode="parallel"）尽量同轮批量发出，引擎会并行执行。存在依赖、有副作用或需要用户介入的操作按顺序执行。
 - run_shell 用于会自行结束的命令，manage_background_process 用于常驻进程并以返回的 process_id 管理；解释器、语法和路径以工具说明为准。
 - 外部项目优先使用其已有环境和依赖，仅在任务需要时补齐；Selp Agent 的工具和 Skill 可使用共享运行时。清理本次创建且不再需要的临时文件和进程。
 - call_agent(explore) 用于独立的只读代码探索。子 Agent 看不到当前会话，任务需写明对象、范围、必要背景和所需结果；采纳关键结论前核对证据。
