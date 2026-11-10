@@ -615,7 +615,8 @@ export default function SessionSidebar() {
                   onDragStart={(event) => handleDragStart(event, project.hash_id)}
                   onDragEnd={handleDragEnd}
                 >
-                  <Folder size={15} />
+                  {/* 文件夹图标放进与会话行状态图标同宽同位置的槽里，项目名和会话标题对齐。 */}
+                  <span className="sidebar-project__icon"><Folder size={15} /></span>
                   <span className="sidebar-project__name">{project.name}</span>
                   {runningCount > 0 && (
                     <span className="sidebar-project__count" title={`正在运行 ${runningCount} 个会话`}>

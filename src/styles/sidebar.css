@@ -133,11 +133,12 @@
 .sidebar-project__header {
   width: 100%;
   height: 34px;
-  /* 行内没有展开箭头，但保留它原来的 13px 槽 + 7px 间距，项目名仍与下方会话标题对齐。 */
-  padding: 0 10px 0 30px;
+  /* 文件夹图标落在会话行状态图标的槽位上（13px 缩进 + 13px 槽 + 8px 间距），
+     不再被顶到下面转圈图标右边，项目名也和会话标题同一条竖线。 */
+  padding: 0 10px 0 13px;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   color: var(--text-sub);
   border-radius: var(--radius-sm);
   text-align: left;
@@ -149,6 +150,14 @@
 .sidebar-project__header:focus-visible { outline: 2px solid var(--blue); }
 .sidebar-project__header--selected { color: var(--blue); }
 .sidebar-project__header svg { flex-shrink: 0; }
+/* 与下方会话行的 .sidebar__item-status 同宽同位置：15px 图标居中放在 13px 槽里。 */
+.sidebar-project__icon {
+  width: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
 .sidebar-project__actions, .sidebar__item-actions { display: none; align-items: center; gap: 1px; flex-shrink: 0; }
 .sidebar-project__header:hover .sidebar-project__actions,
 .sidebar-project__header:focus-within .sidebar-project__actions,
