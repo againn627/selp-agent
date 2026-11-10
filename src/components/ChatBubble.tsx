@@ -83,56 +83,63 @@ export function MarkdownContent({ content, className = '', basePath }: { content
   const [selectedImage, setSelectedImage] = useState<{ path: string; name: string; preview: string; remote: boolean } | null>(null)
   const pending = useRef(new Set<string>())
   const localPaths = new Set<string>()
-  const codeBlocks: string[] = []
-  const imageRenderer = new marked.Renderer()
-  const defaultImageRenderer = imageRenderer.image.bind(imageRenderer)
-  const defaultLinkRenderer = imageRenderer.link.bind(imageRenderer)
-  const defaultCodeRenderer = imageRenderer.code.bind(imageRenderer)
-  const defaultCodespanRenderer = imageRenderer.codespan.bind(imageRenderer)
-  // File previews resolve relative references from the document's directory.
-  const resolveHref = (href: string) => {
-    if (!basePath || href.startsWith('#') || /^[a-z][a-z\d+.-]*:/i.test(href)) return href
-    try {
-      const fileUrl = 'file:///' + encodeURI(basePath.replace(/\\/g, '/')).replace(/#/g, '%23').replace(/\?/g, '%3F')
-      return new URL(href.replace(/\\/g, '/'), fileUrl).href
-    } catch { return href }
-  }
-  // Local Markdown files are documents, not executable HTML.
-  if (basePath) imageRenderer.html = token => escapeHtml(token.text)
-  let renderingLink = false
-  imageRenderer.codespan = (token) => {
-    const html = defaultCodespanRenderer(token)
-    const target = workspaceTarget(token.text)
-    if (renderingLink || target?.kind !== 'file') return html
-    const href = encodeURI(target.target.replace(/\\/g, '/') + (target.line ? `#L${target.line}` : '')).replace(/&/g, '&amp;')
-    return `<a class="markdown-file-link" href="${href}">${fileLinkIcon}${html}</a>`
-  }
-  imageRenderer.code = (token) => {
-    const index = codeBlocks.push(token.text) - 1
-    return `<div class="markdown-code-block"><button class="markdown-code-copy" type="button" data-code-index="${index}" title="复制代码" aria-label="复制代码">${copyCodeIcon}${copiedCodeIcon}</button>${defaultCodeRenderer(token)}</div>`
-  }
-  imageRenderer.link = (token) => {
-    token = { ...token, href: resolveHref(token.href) }
-    if (basePath && !/^(?:https?:|file:|mailto:|#|[a-z]:[\\/])/i.test(token.href)) return escapeHtml(token.text)
-    const previousRenderingLink = renderingLink
-    renderingLink = true
-    let html: string
-    try { html = defaultLinkRenderer(token) } finally { renderingLink = previousRenderingLink }
-    if (workspaceTarget(token.href)?.kind !== 'file') return html
-    return html.replace(/^<a /, '<a class="markdown-file-link" ').replace(/(<a\b[^>]*>)/, `$1${fileLinkIcon}`)
-  }
-  imageRenderer.image = (token) => {
-    token = { ...token, href: resolveHref(token.href) }
-    if (basePath && !/^(?:https?:|file:|[a-z]:[\\/]|data:image\/)/i.test(token.href)) return escapeHtml(token.text)
-    const filePath = localImagePath(token.href)
-    if (!filePath) return defaultImageRenderer(token)
-    localPaths.add(filePath)
-    const alt = escapeHtml(token.text)
-    const preview = previews[filePath]
-    if (preview) return `<img src="${preview}" alt="${alt}" data-local-path="${escapeHtml(filePath)}">`
-    return `<span class="markdown-image-placeholder">${preview === null ? '图片无法读取' : '正在加载图片'}：${alt || escapeHtml(filePath)}</span>`
-  }
-  const html = useMemo(() => marked.parse(normalizeWindowsImageLinks(content), { async: false, renderer: imageRenderer }) as string, [content, basePath, previews])
+  // 代码块正文的索引表必须和 html 一起缓存：单独新建数组时，内容没变而解析被
+  // useMemo 复用，数组就是空的，复制按钮取不到代码，看起来像点了没反应。
+  const { html, codeBlocks } = useMemo(() => {
+    const codeBlocks: string[] = []
+    const imageRenderer = new marked.Renderer()
+    const defaultImageRenderer = imageRenderer.image.bind(imageRenderer)
+    const defaultLinkRenderer = imageRenderer.link.bind(imageRenderer)
+    const defaultCodeRenderer = imageRenderer.code.bind(imageRenderer)
+    const defaultCodespanRenderer = imageRenderer.codespan.bind(imageRenderer)
+    // File previews resolve relative references from the document's directory.
+    const resolveHref = (href: string) => {
+      if (!basePath || href.startsWith('#') || /^[a-z][a-z\d+.-]*:/i.test(href)) return href
+      try {
+        const fileUrl = 'file:///' + encodeURI(basePath.replace(/\\/g, '/')).replace(/#/g, '%23').replace(/\?/g, '%3F')
+        return new URL(href.replace(/\\/g, '/'), fileUrl).href
+      } catch { return href }
+    }
+    // Local Markdown files are documents, not executable HTML.
+    if (basePath) imageRenderer.html = token => escapeHtml(token.text)
+    let renderingLink = false
+    imageRenderer.codespan = (token) => {
+      const html = defaultCodespanRenderer(token)
+      const target = workspaceTarget(token.text)
+      if (renderingLink || target?.kind !== 'file') return html
+      const href = encodeURI(target.target.replace(/\\/g, '/') + (target.line ? `#L${target.line}` : '')).replace(/&/g, '&amp;')
+      return `<a class="markdown-file-link" href="${href}">${fileLinkIcon}${html}</a>`
+    }
+    imageRenderer.code = (token) => {
+      const index = codeBlocks.push(token.text) - 1
+      return `<div class="markdown-code-block"><button class="markdown-code-copy" type="button" data-code-index="${index}" title="复制代码" aria-label="复制代码">${copyCodeIcon}${copiedCodeIcon}</button>${defaultCodeRenderer(token)}</div>`
+    }
+    imageRenderer.link = (token) => {
+      token = { ...token, href: resolveHref(token.href) }
+      if (basePath && !/^(?:https?:|file:|mailto:|#|[a-z]:[\\/])/i.test(token.href)) return escapeHtml(token.text)
+      const previousRenderingLink = renderingLink
+      renderingLink = true
+      let html: string
+      try { html = defaultLinkRenderer(token) } finally { renderingLink = previousRenderingLink }
+      if (workspaceTarget(token.href)?.kind !== 'file') return html
+      return html.replace(/^<a /, '<a class="markdown-file-link" ').replace(/(<a\b[^>]*>)/, `$1${fileLinkIcon}`)
+    }
+    imageRenderer.image = (token) => {
+      token = { ...token, href: resolveHref(token.href) }
+      if (basePath && !/^(?:https?:|file:|[a-z]:[\\/]|data:image\/)/i.test(token.href)) return escapeHtml(token.text)
+      const filePath = localImagePath(token.href)
+      if (!filePath) return defaultImageRenderer(token)
+      localPaths.add(filePath)
+      const alt = escapeHtml(token.text)
+      const preview = previews[filePath]
+      if (preview) return `<img src="${preview}" alt="${alt}" data-local-path="${escapeHtml(filePath)}">`
+      return `<span class="markdown-image-placeholder">${preview === null ? '图片无法读取' : '正在加载图片'}：${alt || escapeHtml(filePath)}</span>`
+    }
+    return {
+      html: marked.parse(normalizeWindowsImageLinks(content), { async: false, renderer: imageRenderer }) as string,
+      codeBlocks,
+    }
+  }, [content, basePath, previews])
 
   useEffect(() => {
     for (const filePath of localPaths) {
@@ -158,11 +165,19 @@ export function MarkdownContent({ content, className = '', basePath }: { content
         if (copyButton && event.currentTarget.contains(copyButton)) {
           event.preventDefault()
           const code = codeBlocks[Number(copyButton.dataset.codeIndex)]
-          if (code === undefined) return
-          void (navigator.clipboard?.writeText(code) ?? Promise.reject()).then(
-            () => showCodeCopyFeedback(copyButton, '已复制'),
-            () => showCodeCopyFeedback(copyButton, '复制失败'),
-          )
+          if (code === undefined) {
+            showCodeCopyFeedback(copyButton, '复制失败')
+            useUIStore.getState().showNotice('代码复制失败，请重新加载后再试', 'error')
+            return
+          }
+          void (navigator.clipboard?.writeText(code) ?? Promise.reject())
+            .then(
+              () => showCodeCopyFeedback(copyButton, '已复制'),
+              () => {
+                showCodeCopyFeedback(copyButton, '复制失败')
+                useUIStore.getState().showNotice('代码复制失败，请检查剪贴板权限', 'error')
+              },
+            )
           return
         }
         // 正文中的图片点击后与粘贴图片一致：弹出大图预览。
