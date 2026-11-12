@@ -88,6 +88,7 @@ class ToolRegistry:
 
     def __init__(self):
         self._tools: dict[str, ToolDef] = {}
+        self.wait_for_user: Callable[[str, dict], bool] | None = None
         self.logger = get_logger("selp_agent.tools.registry")
 
     def register(self, tool: ToolDef) -> None:

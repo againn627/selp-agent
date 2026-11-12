@@ -101,6 +101,11 @@ def _emit(cb: Callable | None, *args):
         get_logger("selp_agent.agent.loop").exception("回调执行异常")
 
 
+def _wait_for_user(tools: ToolRegistry, session_id: str, cancelled: dict) -> bool:
+    wait = tools.wait_for_user
+    return wait(session_id, cancelled) if wait else not cancelled.get("value", False)
+
+
 def _supplement_messages(items: list[dict]) -> list[dict]:
     """把已交付的补充转成模型消息；内容与 build_context 的渲染保持一致。"""
     return [
@@ -166,7 +171,7 @@ def run_agent_sync(
         turn = 0
         while max_turns is None or turn < max_turns:
             turn += 1
-            if cancelled["value"]:
+            if not _wait_for_user(tools, session_id, cancelled):
                 return final_text
             try:
                 # 用户补充必须在压缩之前交付：先落库，压缩重建时才能带上它。
@@ -319,12 +324,14 @@ def _execute_turn(
             except Exception:
                 logger.exception("持久化 assistant 消息失败")
 
+    if not _wait_for_user(tools, session_id, cancelled):
+        raise _StopLoop()
     events = llm.chat(
         messages=messages,
         tools=tools.as_openai_schemas(),
     )
     for event in events:
-        if cancelled["value"]:
+        if not _wait_for_user(tools, session_id, cancelled):
             return None
 
         etype = event["type"]
@@ -507,7 +514,7 @@ def _execute_turn(
                     sub_session_id: str | None = None
                     if call["error"]:
                         return ToolResult.error(call["error"], "INVALID_ARGUMENT"), None
-                    if cancelled["value"]:
+                    if not _wait_for_user(tools, session_id, cancelled):
                         return ToolResult("任务已取消", code=CODE_CANCELLED), None
                     try:
                         tool_context: dict[str, Any] = {

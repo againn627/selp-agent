@@ -9,7 +9,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getBackendToken: () => ipcRenderer.invoke('get:backendToken'),
   getAppInfo: () => ipcRenderer.invoke('get:appInfo'),
   browserState: () => ipcRenderer.invoke('browser:state'),
-  browserLayout: (bounds: unknown, tabId?: string) => ipcRenderer.invoke('browser:layout', bounds, tabId),
+  browserLayout: (bounds: unknown, tabId?: string, preview?: unknown) => ipcRenderer.invoke('browser:layout', bounds, tabId, preview),
   browserCommand: (tool: string, args: unknown, projectId: string, sessionId: string) => ipcRenderer.invoke('browser:command', tool, args, projectId, sessionId),
   browserControl: (action: string, sessionId?: string) => ipcRenderer.invoke('browser:control', action, sessionId),
   onBrowserState: (callback: (state: unknown) => void) => {

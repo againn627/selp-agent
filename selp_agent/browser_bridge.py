@@ -14,11 +14,6 @@ from .config import USER_DATA_DIR
 from .tools.base import ToolDef, ToolResult
 from .tools.status import CODE_BROWSER_BUSY, CODE_CANCELLED, CODE_RESULT_UNKNOWN, CODE_USER_HANDOFF
 
-# 用户接管时允许工具等多久：太长看起来像卡死，太短则打断正常操作。
-# 超过就返回 USER_HANDOFF，让模型重新观察页面，而不是无限阻塞整轮对话。
-HANDOFF_WAIT_SECONDS = 15
-
-
 def object_schema(properties, required=()):
     return {"type": "object", "properties": properties, "required": list(required), "additionalProperties": False}
 
@@ -48,6 +43,7 @@ class BrowserBridge:
         self.owners: set[str] = set()
         # 用户接管只针对某个会话；"" 表示未暂停，"*" 表示对所有会话生效。
         self.paused_session = ""
+        self.needs_observation: dict[str, str] = {}
 
     @property
     def available(self):
@@ -56,6 +52,14 @@ class BrowserBridge:
     def held(self, session_id: str) -> bool:
         """当前会话是否被用户接管：别的会话接管不影响自己。"""
         return bool(self.paused_session) and self.paused_session in ("*", session_id)
+
+    def wait_until_resumed(self, session_id: str, cancelled: dict) -> bool:
+        """用户接管期间不推进模型或工具，停止任务仍能立即打断等待。"""
+        while self.held(session_id):
+            if cancelled.get("value"):
+                return False
+            time.sleep(0.1)
+        return not cancelled.get("value", False)
 
     async def connect(self, socket):
         old = self.socket
@@ -77,6 +81,10 @@ class BrowserBridge:
                 if message.get("event") == "control":
                     paused = bool(message.get("paused"))
                     self.paused_session = str(message.get("session_id") or "*") if paused else ""
+                    if paused:
+                        with self.lock:
+                            for session_id in self.owners if self.paused_session == "*" else [self.paused_session]:
+                                self.needs_observation[session_id] = uuid.uuid4().hex
                     continue
                 with self.lock:
                     future = self.pending.get(message.get("request_id"))
@@ -104,6 +112,7 @@ class BrowserBridge:
         with self.lock:
             released = session_id in self.owners
             self.owners.discard(session_id)
+            self.needs_observation.pop(session_id, None)
             # 接管开关跟着会话走：这个会话结束时必须复位，否则下次同一个会话的工具
             # 会一直卡在“等用户交还”上。
             cleared = self.paused_session in ("*", session_id) and self.paused_session != ""
@@ -121,17 +130,17 @@ class BrowserBridge:
         if context.get("cancelled", {}).get("value"):
             return ToolResult("浏览器操作已取消", code=CODE_CANCELLED)
         waited = self.held(context["session_id"])
-        handoff_deadline = time.monotonic() + HANDOFF_WAIT_SECONDS
-        while self.held(context["session_id"]):
-            if context.get("cancelled", {}).get("value"):
-                return ToolResult("浏览器操作已取消", code=CODE_CANCELLED)
-            if time.monotonic() >= handoff_deadline:
-                # 不能无限等：用户可能一直不放，卡住的是整个工具调用。
-                return ToolResult("用户仍在操作浏览器，本次操作未执行。稍后可重新读取页面再试。", code=CODE_USER_HANDOFF)
-            time.sleep(0.1)
+        if not self.wait_until_resumed(context["session_id"], context.get("cancelled", {})):
+            return ToolResult("浏览器操作已取消", code=CODE_CANCELLED)
         if waited:
             return ToolResult("用户已交还浏览器。页面可能已变化，请先调用 read 重新观察，不要重复之前的点击。", code=CODE_USER_HANDOFF)
         session_id = context["session_id"]
+        observing = tool in ("read", "screenshot")
+        with self.lock:
+            observation_version = self.needs_observation.get(session_id)
+            needs_observation = observation_version is not None
+        if needs_observation and not observing and not (tool == "tabs" and arguments.get("action") == "list"):
+            return ToolResult("用户已交还浏览器，原操作未执行。请先 read 或 screenshot 重新观察当前页面。", code=CODE_USER_HANDOFF)
         with self.lock:
             self.owners.add(session_id)
             request_id = uuid.uuid4().hex
@@ -151,6 +160,11 @@ class BrowserBridge:
                 if context.get("cancelled", {}).get("value"):
                     self.release(session_id)
                     return ToolResult("浏览器操作已取消", code=CODE_CANCELLED)
+                if self.held(session_id):
+                    if not self.wait_until_resumed(session_id, context.get("cancelled", {})):
+                        self.release(session_id)
+                        return ToolResult("浏览器操作已取消", code=CODE_CANCELLED)
+                    return ToolResult("用户已交还浏览器。原操作已中断，请先重新观察页面，不要重复旧操作。", code=CODE_USER_HANDOFF)
                 if time.monotonic() >= deadline:
                     self.release(session_id)
                     return ToolResult("浏览器操作超时，结果未知。请重新读取页面确认状态后再操作。", code=CODE_RESULT_UNKNOWN)
@@ -160,8 +174,16 @@ class BrowserBridge:
                 except concurrent.futures.TimeoutError:
                     pass
             if response.get("error"):
+                if _error_code(response) == CODE_USER_HANDOFF:
+                    if not self.wait_until_resumed(session_id, context.get("cancelled", {})):
+                        return ToolResult("浏览器操作已取消", code=CODE_CANCELLED)
                 return ToolResult(response["error"], code=_error_code(response))
             data = response.get("result", {})
+            if observing:
+                with self.lock:
+                    # 观察过程中又发生接管时，这次结果不能覆盖新的观察要求。
+                    if self.needs_observation.get(session_id) == observation_version:
+                        self.needs_observation.pop(session_id, None)
             attachments = []
             if encoded := data.pop("image", None):
                 image = base64.b64decode(encoded, validate=True)

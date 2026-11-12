@@ -12,7 +12,7 @@ interface ElectronAPI {
   getBackendToken: () => Promise<string>
   getAppInfo: () => Promise<{ isDevelopment: boolean }>
   browserState: () => Promise<BrowserState>
-  browserLayout: (bounds: {x:number;y:number;width:number;height:number} | null, tabId?: string) => Promise<void>
+  browserLayout: (bounds: {x:number;y:number;width:number;height:number} | null, tabId?: string, preview?: {scale?:number;offsetX:number;offsetY:number}) => Promise<void>
   browserCommand: (tool: string, args: unknown, projectId: string, sessionId: string) => Promise<unknown>
   browserControl: (action: 'takeover' | 'resume' | 'stop', sessionId?: string) => Promise<BrowserState>
   onBrowserState: (callback: (state: BrowserState) => void) => () => void

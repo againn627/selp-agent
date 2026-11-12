@@ -1,4 +1,4 @@
-import { BrowserWindow, WebContentsView, ipcMain, nativeImage, type NativeImage, type Rectangle } from 'electron'
+import { BrowserWindow, View, WebContentsView, ipcMain, nativeImage, type NativeImage, type Rectangle } from 'electron'
 import WebSocket from 'ws'
 import { randomUUID, createHash } from 'crypto'
 
@@ -15,11 +15,20 @@ interface Tab {
   // 页面始终使用固定视口，scale 只让同一页面适配右侧预览区。
   viewportScale?: number
   viewportTask?: Promise<void>
+  preview?: { scale?: number; offsetX: number; offsetY: number }
+  viewBounds?: Rectangle
   // 元素编号 -> tag/role/type/label 指纹，用于过期后确认仍是同一个元素
   elements?: Map<string, string>
 }
 
 const DEFAULT_VIEWPORT: Rectangle = { x: 0, y: 0, width: 1440, height: 900 }
+// Electron 34 的 input-event 保留 Chromium 原始修饰位：kFromDebugger = 1 << 23。
+// 必须按来源区分，不能用时间窗口屏蔽真实用户输入。升级 Electron 时需验证此字段。
+const INPUT_FROM_DEBUGGER = 1 << 23
+
+function sameBounds(a: Rectangle | null | undefined, b: Rectangle | null | undefined) {
+  return a === b || !!a && !!b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+}
 
 const WORLD = 999
 const observerScript = `(() => {
@@ -46,6 +55,7 @@ export class BrowserService {
   private reconnect?: ReturnType<typeof setTimeout>
   private queue: Promise<unknown> = Promise.resolve()
   private generation = 0
+  private controlRevisions = new Map<string, number>()
   // 暂停只对发起接管的那个会话生效：* 表示没有归属会话（面板里没有标签时点的接管）。
   // 之前用全局布尔，一个会话点了停止或接管，别的会话的浏览器工具就再也起不来。
   private pausedSession = ''
@@ -53,8 +63,12 @@ export class BrowserService {
   private activeSessions = new Set<string>()
   private disposed = false
   private status = ''
+  // 原生页面保持完整渲染，父 View 只裁剪用户预览，不能缩小鼠标命中范围。
+  private preview = new View()
 
   constructor(private window: BrowserWindow, private backendUrl: string, private token: string) {
+    this.preview.setBorderRadius(0)
+    window.contentView.addChildView(this.preview)
     this.connect()
     window.on('closed', () => this.dispose())
     window.webContents.on('did-start-navigation', (_event, _url, _inPlace, mainFrame) => {
@@ -79,14 +93,32 @@ export class BrowserService {
     if (!this.disposed) this.window.webContents.send('browser:state', this.state())
   }
 
-  layout(bounds: Rectangle | null, tabId?: string) {
+  layout(bounds: Rectangle | null, tabId?: string, preview?: { scale?: number; offsetX?: number; offsetY?: number }) {
     if (this.disposed) return
     const next = bounds && bounds.width > 0 && bounds.height > 0 ? {
       x: Math.max(0, Math.round(bounds.x)), y: Math.max(0, Math.round(bounds.y)),
       width: Math.max(1, Math.round(bounds.width)), height: Math.max(1, Math.round(bounds.height)),
     } : null
+    const boundsChanged = !sameBounds(this.bounds, next)
+    const previousId = this.activeId
     this.bounds = next
     if (tabId && this.tabs.has(tabId)) this.activeId = tabId
+    const selected = this.tabs.get(this.activeId)
+    const previousScale = selected?.preview?.scale
+    if (selected && preview) selected.preview = {
+      scale: Number.isFinite(preview.scale) ? Math.max(0.1, Math.min(2, preview.scale!)) : undefined,
+      offsetX: Math.max(0, Number(preview.offsetX) || 0),
+      offsetY: Math.max(0, Number(preview.offsetY) || 0),
+    }
+    // 滚动只平移当前原生视图，不遍历后台标签、不刷新可见性或触发 CDP。
+    if (preview && selected && this.bounds && !boundsChanged && previousId === this.activeId &&
+      previousScale === selected.preview?.scale && !selected.inRenderHost &&
+      this.window.isVisible() && !this.window.isMinimized()) {
+      this.positionPreview(selected)
+      return
+    }
+    if (this.bounds && boundsChanged) this.preview.setBounds(this.bounds)
+    this.preview.setVisible(!!this.bounds)
     for (const tab of this.tabs.values()) {
       const visible = !!this.bounds && tab.id === this.activeId && this.window.isVisible() && !this.window.isMinimized()
       // 隐藏 WebContentsView 会停止合成。后台沿用同一个页面，放入透明、无输入的渲染宿主。
@@ -100,19 +132,34 @@ export class BrowserService {
       }
       if (visible && tab.inRenderHost) {
         tab.renderHost!.contentView.removeChildView(tab.view)
-        this.window.contentView.addChildView(tab.view)
+        this.preview.addChildView(tab.view)
         tab.inRenderHost = false
         tab.renderHost!.hide()
       } else if (!visible && !tab.inRenderHost) {
-        this.window.contentView.removeChildView(tab.view)
+        this.preview.removeChildView(tab.view)
         tab.renderHost!.contentView.addChildView(tab.view)
         tab.inRenderHost = true
       }
-      tab.view.setBounds(visible ? this.bounds! : DEFAULT_VIEWPORT)
+      this.positionPreview(tab, visible)
       tab.view.setVisible(true)
       if (!visible && !tab.renderHost!.isVisible()) tab.renderHost!.showInactive()
       // 面板只改变预览比例，不改变页面布局；工具执行前会等待这次更新。
       void this.applyViewport(tab).catch(() => undefined)
+    }
+  }
+
+  private positionPreview(tab: Tab, visible = true) {
+    const scale = visible ? this.previewScale(tab) : 1
+    const width = Math.round(DEFAULT_VIEWPORT.width * scale)
+    const height = Math.round(DEFAULT_VIEWPORT.height * scale)
+    const bounds = visible ? {
+      x: -Math.round(Math.min(tab.preview?.offsetX || 0, Math.max(0, width - this.bounds!.width))),
+      y: -Math.round(Math.min(tab.preview?.offsetY || 0, Math.max(0, height - this.bounds!.height))),
+      width, height,
+    } : DEFAULT_VIEWPORT
+    if (!sameBounds(tab.viewBounds, bounds)) {
+      tab.view.setBounds(bounds)
+      tab.viewBounds = bounds
     }
   }
 
@@ -127,12 +174,21 @@ export class BrowserService {
     const view = new WebContentsView({ webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true } })
     const tab: Tab = { id: randomUUID(), projectId, sessionId, view }
     this.tabs.set(tab.id, tab)
-    this.window.contentView.addChildView(view)
+    this.preview.addChildView(view)
     // 面板没在显示时新标签直接接前台；面板正在看别的标签时不抢，
     // 否则并行会话会互相把对方挤下去。
     if (!this.bounds) this.activeId = tab.id
     view.setVisible(false)
     const contents = view.webContents
+    contents.on('input-event', (_event, input) => {
+      const modifiers = (input as typeof input & { _modifiers?: number })._modifiers || 0
+      if (modifiers & INPUT_FROM_DEBUGGER) return
+      // 鼠标经过、预览平移不接管。
+      if (tab.inRenderHost || tab.id !== this.activeId || this.heldByUser(tab.sessionId)) return
+      if (['mouseDown', 'mouseWheel', 'rawKeyDown', 'keyDown', 'touchStart', 'gestureScrollBegin'].includes(input.type)) {
+        this.control('takeover', tab.sessionId)
+      }
+    })
     // 后台标签默认被节流到 1/10 速度，倒计时类页面会看起来卡住。
     contents.setBackgroundThrottling(false)
     contents.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
@@ -166,8 +222,8 @@ export class BrowserService {
   private close(tab: Tab) {
     this.tabs.delete(tab.id)
     this.tabOwner.delete(tab.id)
-    const parent = tab.inRenderHost ? tab.renderHost! : this.window
-    parent.contentView.removeChildView(tab.view)
+    const parent = tab.inRenderHost ? tab.renderHost!.contentView : this.preview
+    parent.removeChildView(tab.view)
     tab.view.webContents.close()
     tab.renderHost?.destroy()
     if (this.activeId === tab.id) this.activeId = [...this.tabs.keys()].pop() || ''
@@ -206,6 +262,7 @@ export class BrowserService {
 
   private previewScale(tab: Tab) {
     if (tab.inRenderHost || tab.id !== this.activeId || !this.bounds) return 1
+    if (tab.preview?.scale) return tab.preview.scale
     return Math.min(1, this.bounds.width / DEFAULT_VIEWPORT.width, this.bounds.height / DEFAULT_VIEWPORT.height)
   }
 
@@ -290,8 +347,9 @@ export class BrowserService {
   // 正在操作某个标签的会话：同一标签仍互斥，不同标签/不同会话来去自由。
   private tabOwner = new Map<string, string>()
 
-  private check(generation: number, manual: boolean, sessionId = '') {
-    if (this.disposed || generation !== this.generation || !manual && this.heldByUser(sessionId)) throw new Error('操作已取消或用户已接管')
+  private check(generation: number, manual: boolean, sessionId = '', revision = this.controlRevisions.get(sessionId) || 0) {
+    if (this.disposed || generation !== this.generation || !manual &&
+      (this.heldByUser(sessionId) || revision !== (this.controlRevisions.get(sessionId) || 0))) throw new Error('操作已取消或用户已接管')
   }
 
   private async observe(tab: Tab) {
@@ -301,8 +359,8 @@ export class BrowserService {
     return { ...result, tab_id: tab.id, snapshot_id: tab.snapshotId }
   }
 
-  async execute(tool: string, args: any, projectId: string, sessionId: string, manual = false, generation = this.generation): Promise<any> {
-    this.check(generation, manual, sessionId)
+  async execute(tool: string, args: any, projectId: string, sessionId: string, manual = false, generation = this.generation, revision = this.controlRevisions.get(sessionId) || 0): Promise<any> {
+    this.check(generation, manual, sessionId, revision)
     // 旧版这里用全局 owner 把整个浏览器锁给一个会话，导致“别的会话用过浏览器，
     // 这个会话就报正在被其他任务使用”。标签本身已按项目+会话隔离，锁到标签就够。
     if (!manual) this.activeSessions.add(sessionId)
@@ -331,10 +389,11 @@ export class BrowserService {
       else if (args.action === 'forward' && wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward()
       else if (args.action === 'reload') wc.reload()
       await this.withViewport(tab)
-      this.check(generation, manual, sessionId)
+      this.check(generation, manual, sessionId, revision)
       return { tab_id: tab.id, url: wc.getURL() }
     }
     await this.withViewport(tab)
+    this.check(generation, manual, sessionId, revision)
     if (tool === 'read') {
       return this.observe(tab)
     }
@@ -385,7 +444,7 @@ export class BrowserService {
         if (!Number.isFinite(args.x) || !Number.isFinite(args.y) || args.x < 0 || args.y < 0 || args.x >= bounds.width || args.y >= bounds.height) throw new Error('坐标超出截图范围')
         point = { x: args.x, y: args.y }
       }
-      this.check(generation, manual, sessionId)
+      this.check(generation, manual, sessionId, revision)
       if (tool === 'click') {
         wc.focus()
         const bounds = this.viewportSize(tab)
@@ -395,14 +454,14 @@ export class BrowserService {
         const inputPoint = { x: point.x * scale, y: point.y * scale }
         await this.cdp(tab, 'Input.dispatchMouseEvent', {type: 'mouseMoved', ...inputPoint})
         for (const type of ['mousePressed', 'mouseReleased']) {
-          this.check(generation, manual, sessionId)
+          this.check(generation, manual, sessionId, revision)
           await this.withFocus(tab, 'Input.dispatchMouseEvent', { type, ...inputPoint, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 })
         }
       } else if (tool === 'input') {
         if (args.replace !== false) {
           await this.evaluate(tab, `(() => { const e=document.activeElement; if(e?.select)e.select(); else {const r=document.createRange();r.selectNodeContents(e); const s=getSelection();s.removeAllRanges();s.addRange(r)} })()`)
         }
-        this.check(generation, manual, sessionId)
+        this.check(generation, manual, sessionId, revision)
         await this.withFocus(tab, 'Input.insertText', { text: args.text })
       }
       return { tab_id: tab.id, action: tool }
@@ -416,7 +475,7 @@ export class BrowserService {
       // 之前只当单个键处理，charCodeAt 取首字符且不带 text，多字符整串被丢弃，一个字符都进不去。
       const literal = modifiers === 0 && [...raw].length > 1
       if (literal) {
-        this.check(generation, manual, sessionId)
+        this.check(generation, manual, sessionId, revision)
         await this.withFocus(tab, 'Input.insertText', { text: raw })
         return { tab_id: tab.id, key: raw }
       }
@@ -424,7 +483,7 @@ export class BrowserService {
       const [key, code] = keys[raw] || [raw, raw.toUpperCase().charCodeAt(0)]
       await this.withFocus(tab, 'Input.dispatchKeyEvent', { type: 'keyDown', key, windowsVirtualKeyCode: code, modifiers,
         ...(key === 'Enter' ? { text: '\r' } : key.length === 1 && !modifiers ? { text: key } : {}) })
-      this.check(generation, manual, sessionId)
+      this.check(generation, manual, sessionId, revision)
       await this.cdp(tab, 'Input.dispatchKeyEvent', { type: 'keyUp', key, windowsVirtualKeyCode: code, modifiers })
       return { tab_id: tab.id, key: raw }
     }
@@ -432,7 +491,7 @@ export class BrowserService {
     if (tool === 'wait') {
       const deadline = Date.now() + (args.timeout_seconds ?? 20) * 1000
       do {
-        this.check(generation, manual, sessionId)
+        this.check(generation, manual, sessionId, revision)
         const match = await this.evaluate(tab, `(() => {const c=${JSON.stringify(args.condition)}; if(c.type==='url')return location.href.includes(c.value); if(c.type==='text')return !!document.body?.innerText.includes(c.value); const e=document.querySelector(c.value);const r=e?.getBoundingClientRect();return !!(r?.width&&r?.height)})()`)
         if (match) return { matched: true, tab_id: tab.id }
         await new Promise(resolve => setTimeout(resolve, 150))
@@ -450,22 +509,24 @@ export class BrowserService {
   }
 
   control(action: 'takeover' | 'resume' | 'stop', sessionId = '') {
-    this.generation++
+    const target = sessionId || this.pausedSession || this.tabs.get(this.activeId)?.sessionId || '*'
+    if (target === '*') this.generation++
+    else this.controlRevisions.set(target, (this.controlRevisions.get(target) || 0) + 1)
     if (action === 'takeover') {
       // 只暂停发起接管的会话；面板里没有标签时按“全部”处理。
-      this.pausedSession = sessionId || this.tabs.get(this.activeId)?.sessionId || '*'
+      this.pausedSession = target
       this.status = '用户已接管'
     } else {
       // resume 和 stop 都必须清掉暂停：只清占用方会把暂停状态留给下一个任务，
       // 这就是之前“点了停止，之后所有会话的浏览器工具都卡住”的原因。
-      this.pausedSession = ''
-      this.status = ''
+      if (target === '*' || this.pausedSession === target) this.pausedSession = ''
+      this.status = this.pausedSession ? '用户已接管' : ''
       if (action === 'stop') {
-        this.activeSessions.clear()
-        this.tabOwner.clear()
+        for (const owner of this.activeSessions) if (target === '*' || owner === target) this.activeSessions.delete(owner)
+        for (const [id, owner] of this.tabOwner) if (target === '*' || owner === target) this.tabOwner.delete(id)
       }
     }
-    for (const tab of this.tabs.values()) {tab.snapshotId=undefined;tab.screenshotId=undefined}
+    for (const tab of this.tabs.values()) if (target === '*' || tab.sessionId === target) {tab.snapshotId=undefined;tab.screenshotId=undefined}
     this.notifyControl()
     this.publish()
     return this.state()
@@ -496,6 +557,7 @@ export class BrowserService {
         return
       }
       const generation = this.generation
+      const revision = this.controlRevisions.get(command.session_id) || 0
       const budget = (Number(command.arguments?.timeout_seconds) || 20) * 1000 + 30000
       this.queue = this.queue.catch(() => undefined).then(async () => {
         let sent = false
@@ -510,8 +572,8 @@ export class BrowserService {
         const expired = new Promise<void>(resolve => { timer = setTimeout(resolve, budget) })
         const job = (async () => {
           try {
-            this.check(generation, false, command.session_id)
-            const result = await this.execute(command.tool, command.arguments, command.project_id, command.session_id, false, generation)
+            this.check(generation, false, command.session_id, revision)
+            const result = await this.execute(command.tool, command.arguments, command.project_id, command.session_id, false, generation, revision)
             reply({ request_id: command.request_id, result })
           } catch (error) {
             reply({ request_id: command.request_id, error: error instanceof Error ? error.message : String(error) })
@@ -543,6 +605,7 @@ export class BrowserService {
       tab.renderHost?.destroy()
     }
     this.tabs.clear()
+    if (!this.window.isDestroyed()) this.window.contentView.removeChildView(this.preview)
   }
 }
 
@@ -552,7 +615,7 @@ export function registerBrowserIPC(getService: () => BrowserService | null, getW
     const service = getService()
     if (!service) throw new Error('浏览器尚未就绪')
     if (channel === 'state') return service.state()
-    if (channel === 'layout') return service.layout(args[0], args[1])
+    if (channel === 'layout') return service.layout(args[0], args[1], args[2])
     if (channel === 'control') return service.control(args[0], String(args[1] || ''))
     return service.execute(args[0], args[1], args[2], args[3], true)
   })

@@ -9,10 +9,47 @@ import { useWorkspaceStore, type WorkspaceTab } from '@/stores/workspaceStore'
 import type { WorkspaceFilePreview } from '@/types'
 import { MarkdownContent } from './ChatBubble'
 
+type PreviewLayout = Parameters<NonNullable<Window['electronAPI']>['browserLayout']>
+let pendingPreviewLayout: PreviewLayout | undefined
+let previewLayoutInFlight = false
+
+// 所有标签共用一个发送队列，切换标签或隐藏面板也会覆盖尚未发送的旧位置。
+function syncPreviewLayout(...request: PreviewLayout) {
+  pendingPreviewLayout = request
+  if (previewLayoutInFlight) return
+  previewLayoutInFlight = true
+  void (async () => {
+    try {
+      while (pendingPreviewLayout) {
+        const next = pendingPreviewLayout
+        pendingPreviewLayout = undefined
+        try { await window.electronAPI?.browserLayout(...next) }
+        catch (error) { console.warn('浏览器预览同步失败', error) }
+      }
+    } finally { previewLayoutInFlight = false }
+  })()
+}
+
+const previewOverlaySelector = '[aria-modal="true"], .dialog-overlay, .settings-overlay, .image-preview__overlay, .copy-context-menu, .sidebar-menu-backdrop'
+
+function affectsPreviewOverlay(records: MutationRecord[], overlays: Element[]) {
+  return records.some(record => {
+    if (record.type === 'attributes') {
+      const target = record.target as Element
+      return target.matches(previewOverlaySelector) || overlays.some(overlay => target.contains(overlay))
+    }
+    return [...record.addedNodes, ...record.removedNodes].some(node => node instanceof Element &&
+      (node.matches(previewOverlaySelector) || node.querySelector(previewOverlaySelector) ||
+        overlays.some(overlay => node.contains(overlay))))
+  })
+}
+
 function WebPreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
   const host = useRef<HTMLDivElement>(null)
   const [address,setAddress] = useState(tab.target)
   const [error,setError] = useState('')
+  const [previewScale, setPreviewScale] = useState<number | undefined>()
+  const updateLayout = useRef<() => void>(() => {})
   const browser = useBrowserStore()
   const ui = useUIStore()
   const currentSession = useSessionStore(s=>s.currentSessionId)
@@ -24,35 +61,67 @@ function WebPreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
   const statusKind = heldHere ? 'paused' : runningHere ? 'running' : 'ready'
   const statusText = browser.status || (heldHere ? '用户已接管' : runningHere ? 'Agent 操作中' : '浏览器就绪')
   useEffect(()=>setAddress(tab.target),[tab.target])
-  const command = (action:string,url?:string) => {
-    void window.electronAPI?.browserCommand('navigate',{action,tab_id:tab.id,url},projectId,currentSession||'').catch(reason=>setError(String(reason)))
+  const command = async (action:string,url?:string) => {
+    try {
+      await window.electronAPI?.browserControl('takeover',current?.sessionId || currentSession || '')
+      await window.electronAPI?.browserCommand('navigate',{action,tab_id:tab.id,url},projectId,currentSession||'')
+    } catch (reason) { setError(String(reason)) }
   }
   useEffect(()=>{
     const target=host.current
     if(!target||!window.electronAPI||!active)return
     let frame=0
-    const layout=()=>{
-      cancelAnimationFrame(frame)
-      // Native WebContentsView sits above renderer content regardless of z-index.
-      // Include local-state dialogs (such as ChangeReview), not just UI-store modals.
-      const overlay = Array.from(document.querySelectorAll(
-        '[aria-modal="true"], .dialog-overlay, .settings-overlay, .image-preview__overlay, .copy-context-menu, .sidebar-menu-backdrop',
-      )).some(element => element.getClientRects().length > 0)
-      const blocked=ui.settingsOpen||ui.projectDialogOpen||ui.providerDialogOpen||!!ui.confirmDialog||overlay
-      if(blocked){void window.electronAPI?.browserLayout(null);return}
+    let disposed=false
+    let measure=true
+    let blocked=false
+    let bounds: PreviewLayout[0]=null
+    let previousRequest=''
+    let overlays=Array.from(document.querySelectorAll(previewOverlaySelector))
+    const schedule=(remeasure=false)=>{
+      measure ||= remeasure
+      // 保留已安排的帧，避免高频 DOM 更新不断取消它，使滚动迟迟无法发送。
+      if(disposed||blocked||frame)return
       frame=requestAnimationFrame(()=>{
-        const r=target.getBoundingClientRect()
-        void window.electronAPI?.browserLayout({x:r.x,y:r.y,width:r.width,height:r.height},tab.id)
+        frame=0
+        if(measure||!bounds){
+          const r=target.getBoundingClientRect()
+          bounds={x:r.x,y:r.y,width:target.clientWidth,height:target.clientHeight}
+          measure=false
+        }
+        const preview={
+          scale:previewScale,offsetX:target.scrollLeft,offsetY:target.scrollTop,
+        }
+        const key=[bounds.x,bounds.y,bounds.width,bounds.height,preview.scale,preview.offsetX,preview.offsetY].join(',')
+        if(key===previousRequest)return
+        previousRequest=key
+        syncPreviewLayout(bounds,tab.id,preview)
       })
+    }
+    const layout=()=>schedule(true)
+    const checkOverlays=()=>{
+      // 原生视图位于 HTML 之上，仅弹层相关变化才重新检查遮挡状态。
+      overlays=Array.from(document.querySelectorAll(previewOverlaySelector))
+      const next=ui.settingsOpen||ui.projectDialogOpen||ui.providerDialogOpen||!!ui.confirmDialog||
+        overlays.some(element=>element.getClientRects().length>0)
+      if(next){
+        if(!blocked){cancelAnimationFrame(frame);frame=0;previousRequest='';syncPreviewLayout(null)}
+        blocked=true
+      }else{
+        blocked=false
+        layout()
+      }
     }
     const resize=new ResizeObserver(layout)
     resize.observe(target)
-    const mutations=new MutationObserver(layout)
+    const mutations=new MutationObserver(records=>{
+      if(affectsPreviewOverlay(records,overlays))checkOverlays()
+    })
     mutations.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['class','style','hidden','aria-modal']})
     window.addEventListener('resize',layout)
-    layout()
-    return()=>{cancelAnimationFrame(frame);resize.disconnect();mutations.disconnect();window.removeEventListener('resize',layout);if(active)void window.electronAPI?.browserLayout(null)}
-  },[active,tab.id,ui.settingsOpen,ui.projectDialogOpen,ui.providerDialogOpen,ui.confirmDialog])
+    updateLayout.current=()=>schedule()
+    checkOverlays()
+    return()=>{disposed=true;updateLayout.current=()=>{};cancelAnimationFrame(frame);resize.disconnect();mutations.disconnect();window.removeEventListener('resize',layout);if(active)syncPreviewLayout(null)}
+  },[active,tab.id,previewScale,ui.settingsOpen,ui.projectDialogOpen,ui.providerDialogOpen,ui.confirmDialog])
   return <div className="workspace-preview">
     <div className="workspace-preview__toolbar" role="group" aria-label="网页导航">
       <div className="workspace-preview__navigation">
@@ -69,6 +138,12 @@ function WebPreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
         <span className="workspace-preview__status-text">{statusText}</span>
       </div>
       <div className="workspace-preview__control-actions">
+        <select className="workspace-preview__scale" aria-label="预览显示比例" title="只调整预览显示比例，不改变网页布局或 AI 截图" value={previewScale ?? 'fit'} onChange={event=>{
+          setPreviewScale(event.target.value === 'fit' ? undefined : Number(event.target.value))
+        }}>
+          <option value="fit">适应窗口</option>
+          {[0.25,0.5,0.75,1,1.25,1.5,2].map(scale=><option key={scale} value={scale}>{Math.round(scale*100)}%</option>)}
+        </select>
         <button className={`workspace-preview__control${heldHere ? ' workspace-preview__control--resume' : ''}`} title={heldHere ? '恢复 Agent 的浏览器操作' : '暂停 Agent，由你操作浏览器'} onClick={()=>void window.electronAPI?.browserControl(heldHere?'resume':'takeover',currentSession||'')}>
           {heldHere ? <Play size={13} aria-hidden="true" /> : <Hand size={13} aria-hidden="true" />}
           <span>{heldHere?'交还 Agent':'接管'}</span>
@@ -79,7 +154,11 @@ function WebPreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
       </div>
     </div>
     {error&&<div className="workspace-preview__error">{error}</div>}
-    <div className="workspace-preview__web-host" ref={host}>{!window.electronAPI&&<iframe title={tab.title} src={tab.target}/>}</div>
+    <div className="workspace-preview__web-host" ref={host} onScroll={()=>updateLayout.current()}>
+      {window.electronAPI
+        ? <div aria-hidden="true" className="workspace-preview__surface" style={{width:previewScale ? 1440*previewScale : '100%',height:previewScale ? 900*previewScale : '100%'}} />
+        : <iframe title={tab.title} src={tab.target}/>}
+    </div>
   </div>
 }
 

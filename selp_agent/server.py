@@ -132,6 +132,7 @@ class BackendApp:
 
     def build_tools(self, memory: MemoryManager) -> ToolRegistry:
         tools = ToolRegistry()
+        tools.wait_for_user = self.browser.wait_until_resumed
         register_file_tools(tools)
         register_search_tools(tools)
         register_shell_tools(tools)
