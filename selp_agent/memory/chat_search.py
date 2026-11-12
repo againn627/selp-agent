@@ -153,7 +153,8 @@ class ChatSearch:
 
     def search_flat(self, *, query: str = "", session_id: str | None = None, project_id: str | None = None,
                     since: str = "", until: str = "", start_message_id: int = 0, end_message_id: int = 0,
-                    include_tools: bool = False, limit: int = 20, offset: int = 0) -> dict[str, Any]:
+                    include_tools: bool = False, limit: int = 20, offset: int = 0,
+                    exclude_session_id: str = "") -> dict[str, Any]:
         """平铺返回命中消息，给记忆子 Agent 兜底检索用。
 
         和 search() 的区别：不按会话聚合；query 可以不传（只按会话 / 时间 / 消息区间过滤）；
@@ -171,6 +172,9 @@ class ChatSearch:
         elif project_id:
             where.append("m.session_id IN (SELECT id FROM sessions WHERE project_id = ?)")
             params.append(project_id)
+        if exclude_session_id:
+            where.append("m.session_id != ?")
+            params.append(exclude_session_id)
         since_ts, until_ts = _day_bounds(since, until)
         if since_ts:
             where.append("m.created_at >= ?")
@@ -187,6 +191,10 @@ class ChatSearch:
         if include_tools:
             where.append(f"COALESCE(m.tool_name, '') NOT IN ({_placeholders(len(ECHO_TOOLS))})")
             params.extend(ECHO_TOOLS)
+        # 计数和分页必须使用同一组关键词条件，避免空页仍提示继续翻页。
+        if terms:
+            where.append("(" + " OR ".join("instr(lower(m.content), ?) > 0" for _ in terms) + ")")
+            params.extend(terms)
         condition = " AND ".join(where)
         total = self.store.fetchone(
             f"SELECT COUNT(*) AS n FROM messages m WHERE {condition}", tuple(params),
@@ -234,7 +242,7 @@ class ChatSearch:
         ]
         self._attach_flat_turns(hits)
         return {"total": total, "hits": hits, "include_tools": include_tools,
-                "next_offset": start + len(hits) if start + len(hits) < total else None}
+                "next_offset": start + len(hits) if hits and start + len(hits) < total else None}
 
     def _attach_flat_turns(self, hits: list[dict[str, Any]]) -> None:
         """一次查完所有命中会话的用户消息 id，给每条命中标上所属轮次。"""

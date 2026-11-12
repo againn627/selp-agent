@@ -189,7 +189,7 @@ class MemoryJobs:
             answer = self.agent.run(
                 "recall",
                 "主 Agent 交办的记忆查询任务：\n" + task,
-                project_id, job_id=job_id,
+                project_id, job_id=job_id, caller_session_id=session_id,
             )
         except Exception as exc:
             self.backend.store.execute(

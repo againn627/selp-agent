@@ -34,13 +34,10 @@ def register_memory_agent_tools(registry: ToolRegistry, backend, memory) -> None
     registry.register(ToolDef(
         name="ask_memory",
         description=(
-            "向专职记忆 Agent 交办一个查询任务，由它检索事件记忆、核对历史会话后给出带事件 ID 的结论。"
-            "memory Agent 看不到当前会话，所以 task 必须把指代换成具体对象，写清是什么东西、发生了什么、需要哪方面的结论。"
-            "例（假设场景，只示范写法）：查一下支付回调超时那个问题，当时是怎么定位的、最终怎么改的，"
-            "后来有没有回滚过；如果回滚了，说明原因和现在的处理方式。"
-            "反例：“压缩”（只有关键词）；“上次那个 bug”（子 Agent 不知道指哪一个）。"
-            "返回 JSON：findings 是可直接采用的结论及支撑它的事件 ID，notes 说明检索范围和不确定之处。"
-            "采纳其中结论时，把对应 event_ids 并集填入引用块；findings 为空时结合 notes 说明没查到。"
+            "查询事件和其他会话中的历史事实。子 Agent 可以检索事件、历史消息，读取相关对话，"
+            "必要时核对历史工具调用记录。它不能读取调用方当前会话、当前文件，不能执行命令或检查实时状态。"
+            "task 写清具体对象和问题，不自行扩大用户要求。返回 findings 和 notes，说明历史结论、来源及必要限制；"
+            "event_ids 可省略，采用结论时只引用实际提供的事件 ID；findings 为空表示未找到可靠结论。"
         ),
         parameters={"type": "object", "properties": {"task": {"type": "string", "description": "把指代换成具体对象的完整查询任务"}}, "required": ["task"], "additionalProperties": False},
         handler=ask_memory,
