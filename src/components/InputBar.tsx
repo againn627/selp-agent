@@ -18,7 +18,7 @@ import ImagePreview from './ImagePreview'
 import ProjectSelector from './ProjectSelector'
 import ReasoningControl from './ReasoningControl'
 import ComposerStats from './ComposerStats'
-import CodeBuddyModelMeta from './CodeBuddyModelMeta'
+import ModelSelectorItem from './ModelSelectorItem'
 import { startRecording, transcribeAudio, type Recorder } from '@/services/recorder'
 import { getServiceConfig, getServiceStatus, releaseService, startService, warmupService } from '@/services/api'
 import type { ServiceConfig } from '@/types'
@@ -915,13 +915,12 @@ export default function InputBar() {
                 )}
                 {modelGroups.map(({ provider, models }) => <div key={provider.id}>
                   <div className="model-selector__group">{provider.name}</div>
-                  {models.map((model) => <button key={model.id}
-                    className={`model-selector__item ${activeModel?.provider_id === provider.id && activeModel.model_id === model.id ? 'model-selector__item--active' : ''}`}
-                    onClick={() => handleSwitch(provider.id, model.id)}>
-                    <span className="model-selector__item-dot" />
-                    <span className="truncate">{model.name || model.id}</span>
-                    {provider.type === 'codebuddy' && <CodeBuddyModelMeta model={model} />}
-                  </button>)}
+                  {models.map((model) => <ModelSelectorItem key={model.id}
+                    model={model}
+                    showMetadata={provider.type === 'codebuddy'}
+                    active={activeModel?.provider_id === provider.id && activeModel.model_id === model.id}
+                    onSelect={() => handleSwitch(provider.id, model.id)}
+                  />)}
                 </div>)}
                 <div className="model-selector__divider" />
                 <button

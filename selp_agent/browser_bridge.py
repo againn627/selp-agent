@@ -185,7 +185,7 @@ class BrowserBridge:
             ("tabs", "管理网页标签。list/create/select/close；create可指定url，其他操作提供tab_id。", object_schema({"action": {"enum": ["list", "create", "select", "close"]}, "url": string, **tab}, ["action"])),
             ("navigate", "打开网址或前进、后退、刷新。首次使用可省略tab_id创建标签。", object_schema({**tab, "url": string, "action": {"enum": ["open", "back", "forward", "reload"]}}, ["action"])),
             ("read", "读取指定标签页的可见正文和交互元素，返回 snapshot_id 和元素的 element_id，供 click、input 等后续操作定位。导航或页面变化后重新读取，使用最新的快照和元素编号。", object_schema(tab, ["tab_id"])),
-            ("screenshot", "截取网页可见区域，返回图片及尺寸、页面版本。", object_schema(tab, ["tab_id"])),
+            ("screenshot", "通过 CDP 截取固定 1440×900 页面视口，返回图片及页面版本；截图坐标不受右侧预览区尺寸影响。", object_schema(tab, ["tab_id"])),
             ("click", "使用snapshot_id和element_id点击元素；坐标点击提供screenshot_id,x,y。", object_schema({**element, "screenshot_id": string, "x": {"type": "number", "minimum": 0}, "y": {"type": "number", "minimum": 0}}, ["tab_id"])),
             ("input", "填写输入框。提供snapshot_id、element_id、text；replace默认为true。", object_schema({**element, "text": string, "replace": {"type": "boolean"}}, ["tab_id", "snapshot_id", "element_id", "text"])),
             ("key", "按键。key如Enter、Tab、Escape、ArrowDown、a；modifiers可含control/shift/alt/meta。", object_schema({**tab, "key": string, "modifiers": {"type": "array", "items": {"enum": ["control", "shift", "alt", "meta"]}}}, ["tab_id", "key"])),

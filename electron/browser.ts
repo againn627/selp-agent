@@ -7,17 +7,19 @@ interface Tab {
   projectId: string
   sessionId: string
   view: WebContentsView
+  renderHost?: BrowserWindow
+  inRenderHost?: boolean
   snapshotId?: string
   screenshotId?: string
   screenshotState?: string
-  // 隐藏标签用 CDP 模拟出来的视口尺寸；可见标签用真实 bounds，不读这个字段。
-  viewport?: { width: number; height: number }
+  // 页面始终使用固定视口，scale 只让同一页面适配右侧预览区。
+  viewportScale?: number
+  viewportTask?: Promise<void>
   // 元素编号 -> tag/role/type/label 指纹，用于过期后确认仍是同一个元素
   elements?: Map<string, string>
 }
 
-// 面板没显示、页面还没布局时的默认视口：有尺寸才能取元素坐标和截图。
-const DEFAULT_VIEWPORT: Rectangle = { x: 0, y: 0, width: 1280, height: 800 }
+const DEFAULT_VIEWPORT: Rectangle = { x: 0, y: 0, width: 1440, height: 900 }
 
 const WORLD = 999
 const observerScript = `(() => {
@@ -49,7 +51,6 @@ export class BrowserService {
   private pausedSession = ''
   // 正在使用浏览器的会话；一个会话一个标签集合，互不影响。
   private activeSessions = new Set<string>()
-  private lastBounds: Rectangle | null = null
   private disposed = false
   private status = ''
 
@@ -59,6 +60,11 @@ export class BrowserService {
     window.webContents.on('did-start-navigation', (_event, _url, _inPlace, mainFrame) => {
       if (mainFrame) this.layout(null)
     })
+    const updateLayout = () => { if (!this.disposed) this.layout(this.bounds) }
+    window.on('show', updateLayout)
+    window.on('hide', updateLayout)
+    window.on('minimize', updateLayout)
+    window.on('restore', updateLayout)
   }
 
   state() {
@@ -74,22 +80,39 @@ export class BrowserService {
   }
 
   layout(bounds: Rectangle | null, tabId?: string) {
+    if (this.disposed) return
     const next = bounds && bounds.width > 0 && bounds.height > 0 ? {
       x: Math.max(0, Math.round(bounds.x)), y: Math.max(0, Math.round(bounds.y)),
       width: Math.max(1, Math.round(bounds.width)), height: Math.max(1, Math.round(bounds.height)),
     } : null
     this.bounds = next
-    if (next) this.lastBounds = next
     if (tabId && this.tabs.has(tabId)) this.activeId = tabId
-    // 隐藏的标签也要给一个真实视口：否则页面布局宽度是 0，元素坐标全是 0，
-    // capturePage 也会拿不到显示面。后台标签能正常读、点、截图靠的就是这一步。
-    const fallback = this.lastBounds ?? DEFAULT_VIEWPORT
     for (const tab of this.tabs.values()) {
-      const visible = !!this.bounds && tab.id === this.activeId
-      tab.view.setBounds(visible ? this.bounds! : fallback)
-      tab.view.setVisible(visible)
-      // 用户在看这个标签时用真实视口，把模拟视口撤掉。
-      if (visible) this.clearViewport(tab)
+      const visible = !!this.bounds && tab.id === this.activeId && this.window.isVisible() && !this.window.isMinimized()
+      // 隐藏 WebContentsView 会停止合成。后台沿用同一个页面，放入透明、无输入的渲染宿主。
+      if (!visible && !tab.renderHost) {
+        tab.renderHost = new BrowserWindow({
+          width: DEFAULT_VIEWPORT.width, height: DEFAULT_VIEWPORT.height,
+          useContentSize: true, show: false, frame: false, opacity: 0,
+          skipTaskbar: true, focusable: false,
+        })
+        tab.renderHost.setIgnoreMouseEvents(true)
+      }
+      if (visible && tab.inRenderHost) {
+        tab.renderHost!.contentView.removeChildView(tab.view)
+        this.window.contentView.addChildView(tab.view)
+        tab.inRenderHost = false
+        tab.renderHost!.hide()
+      } else if (!visible && !tab.inRenderHost) {
+        this.window.contentView.removeChildView(tab.view)
+        tab.renderHost!.contentView.addChildView(tab.view)
+        tab.inRenderHost = true
+      }
+      tab.view.setBounds(visible ? this.bounds! : DEFAULT_VIEWPORT)
+      tab.view.setVisible(true)
+      if (!visible && !tab.renderHost!.isVisible()) tab.renderHost!.showInactive()
+      // 面板只改变预览比例，不改变页面布局；工具执行前会等待这次更新。
+      void this.applyViewport(tab).catch(() => undefined)
     }
   }
 
@@ -123,7 +146,11 @@ export class BrowserService {
       return { action: 'deny' }
     })
     contents.on('will-navigate', (event, url) => { if (!/^https?:\/\//i.test(url)) event.preventDefault() })
-    contents.on('did-start-navigation', () => { tab.snapshotId = undefined; tab.screenshotId = undefined })
+    contents.on('did-start-navigation', () => {
+      tab.snapshotId = undefined
+      tab.screenshotId = undefined
+      tab.viewportScale = undefined
+    })
     contents.on('did-navigate', () => this.publish())
     contents.on('did-navigate-in-page', () => this.publish())
     contents.on('page-title-updated', () => this.publish())
@@ -139,8 +166,10 @@ export class BrowserService {
   private close(tab: Tab) {
     this.tabs.delete(tab.id)
     this.tabOwner.delete(tab.id)
-    this.window.contentView.removeChildView(tab.view)
+    const parent = tab.inRenderHost ? tab.renderHost! : this.window
+    parent.contentView.removeChildView(tab.view)
     tab.view.webContents.close()
+    tab.renderHost?.destroy()
     if (this.activeId === tab.id) this.activeId = [...this.tabs.keys()].pop() || ''
     this.layout(this.bounds)
     this.publish()
@@ -175,50 +204,40 @@ export class BrowserService {
     return this.cdp(tab, method, params)
   }
 
-  /**
-   * 给隐藏标签模拟一个真实视口。
-   * 隐藏的 WebContentsView 视口会变成 0×0，元素坐标全算成 0，也拿不到帧；
-   * 用 CDP 视口模拟就能在不显示标签的前提下把布局和坐标弄对，界面完全不动。
-   */
-  private async applyViewport(tab: Tab, size: { width: number; height: number }) {
-    const width = Math.max(320, Math.round(size.width))
-    const height = Math.max(240, Math.round(size.height))
-    tab.viewport = { width, height }
-    await this.cdp(tab, 'Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }).catch(() => undefined)
+  private previewScale(tab: Tab) {
+    if (tab.inRenderHost || tab.id !== this.activeId || !this.bounds) return 1
+    return Math.min(1, this.bounds.width / DEFAULT_VIEWPORT.width, this.bounds.height / DEFAULT_VIEWPORT.height)
   }
-  private clearViewport(tab: Tab) {
-    if (!tab.viewport) return
-    tab.viewport = undefined
-    void this.cdp(tab, 'Emulation.clearDeviceMetricsOverride', {}).catch(() => undefined)
+
+  private applyViewport(tab: Tab): Promise<void> {
+    const scale = this.previewScale(tab)
+    if (tab.viewportScale === scale) return tab.viewportTask ?? Promise.resolve()
+    tab.viewportScale = scale
+    // 连续拖拽或切换标签时串行应用，避免较早的尺寸更新覆盖较新的预览比例。
+    const task = (tab.viewportTask ?? Promise.resolve()).catch(() => undefined).then(async () => {
+      tab.view.webContents.setZoomFactor(1)
+      await this.cdp(tab, 'Emulation.setDeviceMetricsOverride', {
+        width: DEFAULT_VIEWPORT.width, height: DEFAULT_VIEWPORT.height,
+        deviceScaleFactor: 1, mobile: false, scale,
+      })
+    })
+    tab.viewportTask = task
+    void task.catch(() => { if (tab.viewportTask === task) tab.viewportScale = undefined })
+    return task
+  }
+
+  private viewportSize(_tab: Tab) {
+    return DEFAULT_VIEWPORT
   }
 
   /**
-   * 页面导航后模拟视口会失效，清空再设一次才能恢复；实测这一步不需要把标签显示出来。
+   * 所有读取和操作使用相同的固定视口，后台标签不会被临时显示或抢占前台。
    */
-  private async resetViewport(tab: Tab, size: { width: number; height: number }) {
-    await this.cdp(tab, 'Emulation.clearDeviceMetricsOverride', {}).catch(() => undefined)
-    await new Promise(resolve => setTimeout(resolve, 60))
-    await this.applyViewport(tab, size)
-  }
-
-  /** 当前标签的“虚拟”视口尺寸：隐藏标签是模拟视口，可见标签是真实 bounds。 */
-  private viewportSize(tab: Tab) {
-    if (tab.id === this.activeId && this.bounds) return this.bounds
-    return tab.viewport ?? this.lastBounds ?? DEFAULT_VIEWPORT
-  }
-
-  /**
-   * 隐藏标签的操作前准备：只补一个模拟视口，不把标签显示出来。
-   * 原来这里 setVisible(true) 抢界面，两个会话同时干活时会互相把面板盖掉。
-   */
-  private async withViewport(tab: Tab): Promise<() => void> {
-    if (tab.id === this.activeId && this.bounds) return () => undefined
-    const same = tab.viewport && tab.viewport.width === this.viewportSize(tab).width && tab.viewport.height === this.viewportSize(tab).height
-    if (!same) await this.applyViewport(tab, this.viewportSize(tab))
+  private async withViewport(tab: Tab): Promise<void> {
+    await this.applyViewport(tab)
     // 新建的隐藏标签/刚换过视口时第一帧要等渲染器布局完，否则拿到空帧；
     // 同时避免在抽屉拖拽、面板展开的过渡动画中间抓图（那正是坐标最容易错的时候）。
     await this.waitLayout(tab)
-    return () => undefined
   }
 
   /** 等页面尺寸稳定下来：布局完成且最近大半个窗口期没再变变。 */
@@ -234,72 +253,34 @@ export class BrowserService {
     }
   }
 
-  /**
-   * 抓一张图。
-   * 隐藏标签的 capturePage 本来拿不到帧，配合模拟视口就能稳定出图（实测约 100ms）；
-   * 失败时清空重设视口再试，最后才退回 CDP 截图。
-   */
+  /** CDP 按页面坐标截取固定视口，预览区的显示比例不影响截图。 */
   private async grabImage(tab: Tab, timeoutMs = 8000): Promise<NativeImage> {
-    const started = Date.now()
-    const size = this.viewportSize(tab)
-    for (let attempt = 0; attempt < 4 && Date.now() - started < timeoutMs; attempt++) {
-      if (attempt === 1) await this.resetViewport(tab, size)
-      if (attempt > 1) {
-        tab.view.webContents.invalidate()
-        await new Promise(resolve => setTimeout(resolve, 80))
-      }
-      const image = await Promise.race([
-        tab.view.webContents.capturePage().catch(() => null),
-        new Promise<null>(resolve => setTimeout(() => resolve(null), 1500)),
-      ])
-      if (image && !image.isEmpty() && image.toPNG().length) return image
-    }
-    // 某些页面（WebGL、视频）在隐藏态拿不到合成帧，这时只能短暂显示一下。
-    const restore = await this.revealBriefly(tab)
+    const origin = await this.evaluate(tab, '({x:scrollX,y:scrollY})')
+    let timer: ReturnType<typeof setTimeout> | undefined
     try {
-      return nativeImage.createFromBuffer(await this.grabImageByCdp(tab, 5000))
+      const data = await Promise.race([
+        this.cdp(tab, 'Page.captureScreenshot', {
+          format: 'png', fromSurface: true, captureBeyondViewport: true,
+          clip: { x: origin.x, y: origin.y, width: DEFAULT_VIEWPORT.width, height: DEFAULT_VIEWPORT.height, scale: 1 },
+        }),
+        new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('截图超时，请稍后重试')), timeoutMs) }),
+      ])
+      const image = nativeImage.createFromBuffer(Buffer.from(String(data?.data || ''), 'base64'))
+      if (image.isEmpty()) throw new Error('截图失败，请稍后重试')
+      return image
     } finally {
-      restore()
+      clearTimeout(timer)
     }
-  }
-
-  /** 兜底：把标签临时显示出来再抓图，抓完立刻收回。 */
-  private async revealBriefly(tab: Tab): Promise<() => void> {
-    const visible = tab.view.getVisible?.() ?? false
-    const bounds = tab.view.getBounds()
-    const size = this.viewportSize(tab)
-    this.clearViewport(tab)
-    tab.view.setBounds({ x: 0, y: 0, width: size.width, height: size.height })
-    tab.view.setVisible(true)
-    await new Promise(resolve => setTimeout(resolve, 200))
-    return () => {
-      tab.view.setBounds(bounds)
-      if (!visible) tab.view.setVisible(false)
-      void this.applyViewport(tab, size)
-    }
-  }
-
-  private async grabImageByCdp(tab: Tab, timeoutMs = 8000): Promise<Buffer> {
-    const image = await Promise.race([
-      this.cdp(tab, 'Page.captureScreenshot', { format: 'png', fromSurface: false, captureBeyondViewport: false })
-        .then(data => Buffer.from(String(data?.data || ''), 'base64')),
-      new Promise<null>(resolve => setTimeout(() => resolve(null), timeoutMs)),
-    ])
-    if (!image || !image.length) throw new Error('截图失败，请稍后重试')
-    return image
   }
 
   private screenshotResult(tab: Tab, image: NativeImage, state: string) {
     const size = this.viewportSize(tab)
-    // 抓到的帧是显示器的物理像素（比如系统缩放 175% 时 1280 宽的页面会出 2240 的图），
-    // 而点击坐标用的是 CSS 像素。不缩放回去的话，看图点出来的坐标会差一个缩放倍数。
+    // CDP 已指定 CSS 像素和 DPR=1；禁止把窄面板截图拉伸成固定尺寸。
     const pixels = image.getSize()
-    const output = pixels.width === size.width && pixels.height === size.height
-      ? image
-      : image.resize({ width: size.width, height: size.height, quality: 'best' })
+    if (pixels.width !== size.width || pixels.height !== size.height) throw new Error('截图尺寸与固定视口不一致，请重新截图')
     tab.screenshotId = randomUUID()
     tab.screenshotState = state
-    return { tab_id: tab.id, screenshot_id: tab.screenshotId, width: size.width, height: size.height, image: output.toPNG().toString('base64') }
+    return { tab_id: tab.id, screenshot_id: tab.screenshotId, width: size.width, height: size.height, image: image.toPNG().toString('base64') }
   }
 
   private heldByUser(sessionId: string) {
@@ -349,95 +330,82 @@ export class BrowserService {
       } else if (args.action === 'back' && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack()
       else if (args.action === 'forward' && wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward()
       else if (args.action === 'reload') wc.reload()
+      await this.withViewport(tab)
       this.check(generation, manual, sessionId)
       return { tab_id: tab.id, url: wc.getURL() }
     }
+    await this.withViewport(tab)
     if (tool === 'read') {
       return this.observe(tab)
     }
     if (tool === 'screenshot') {
-      // 隐藏标签补一个模拟视口即可，不改 bounds、不显示视图，界面不会闪。
-      const restore = await this.withViewport(tab)
-      try {
-        if (!tab.snapshotId) await this.observe(tab)
+      if (!tab.snapshotId) await this.observe(tab)
+      for (let attempt = 0; attempt < 3; attempt++) {
         const before = await this.pageState(tab)
-        let image = await this.grabImage(tab)
-        // 截图期间用户在拖拽改尺寸、展开面板：等尺寸稳定后重截，而不是报错。
-        // 拖得太快时一直不稳定：最多等 1.5 秒，仍不稳定就按当前帧给图（尺寸取当前视口），
-        // 不做无意义的报错把整个流程卡死。
-        const settleDeadline = Date.now() + 1500
-        while (before !== await this.pageState(tab) && Date.now() < settleDeadline) {
-          await this.waitLayout(tab)
-          await this.withViewport(tab)
-          image = await this.grabImage(tab)
-        }
-        return this.screenshotResult(tab, image, await this.pageState(tab))
-      } finally {
-        restore()
+        const image = await this.grabImage(tab)
+        if (before === await this.pageState(tab)) return this.screenshotResult(tab, image, before)
       }
+      throw new Error('截图期间页面持续滚动或导航，请稳定后重试')
     }
     if (tool === 'click' || tool === 'input' || tool === 'scroll' && args.element_id) {
-      // 坐标靠视口计算，后台标签先临时给个真实尺寸，完事再恢复。
-      const restore = await this.withViewport(tab)
-      try {
-        let point: { x: number; y: number }
-        if (args.element_id) {
-          if (args.snapshot_id !== tab.snapshotId) {
-            // 页面可能只是重绘、编号未变：先刷新快照，仍指向同一元素才继续；
-            // 否则不猜，要求重新读取，避免点错元素。
-            const previous = tab.elements?.get(args.element_id)
-            await this.observe(tab)
-            if (!previous || tab.elements?.get(args.element_id) !== previous) {
-              throw new Error('页面已变化，元素编号已过期；已刷新页面快照，请重新读取后再操作')
-            }
-            args.snapshot_id = tab.snapshotId
+      let point: { x: number; y: number }
+      if (args.element_id) {
+        if (args.snapshot_id !== tab.snapshotId) {
+          // 页面可能只是重绘、编号未变：先刷新快照，仍指向同一元素才继续；
+          // 否则不猜，要求重新读取，避免点错元素。
+          const previous = tab.elements?.get(args.element_id)
+          await this.observe(tab)
+          if (!previous || tab.elements?.get(args.element_id) !== previous) {
+            throw new Error('页面已变化，元素编号已过期；已刷新页面快照，请重新读取后再操作')
           }
-          const located = await this.evaluate(tab, `(() => {
-            try {
-              const s=window.__selp;
-              if(!s) return {ok:false, error:'页面快照已失效，请重新 read 后再操作'};
-              const e=s.elements[Number(${JSON.stringify(args.element_id)}.slice(1))];
-              if(!e?.isConnected) return {ok:false, error:'元素已从页面移除，请重新 read 后再操作'};
-              e.scrollIntoView({block:'center',inline:'center'});
-              const r=e.getBoundingClientRect();
-              if(!r.width||!r.height) return {ok:false, error:'元素当前不可见（可能被折叠或隐藏）'};
-              if(${JSON.stringify(tool)}==='input') e.focus();
-              if(${JSON.stringify(tool)}==='scroll') e.scrollBy(${Number(args.x || 0)},${Number(args.y || 0)});
-              return {ok:true, point:{x:r.x+r.width/2,y:r.y+r.height/2}};
-            } catch (err) { return {ok:false, error:'定位元素失败：'+((err && err.message) || err)} }
-          })()`)
-          // 这里不再对比页面版本 revision：页面任何 DOM 变动（计时器、聚焦提示、广告轮播）
-          // 都会让它加一，之前拿它做拦截时，Bing、维基这类页面 read 完再操作就全部报错。
-          // 元素是否还能用看 isConnected，能不能点看尺寸，快照过期由外层的 snapshot_id 校验。
-          if (!located?.ok) throw new Error(located?.error || '定位元素失败')
-          point = located.point
-        } else {
-          if (!args.screenshot_id || args.screenshot_id !== tab.screenshotId || tab.screenshotState !== await this.pageState(tab)) throw new Error('坐标需要当前截图，请重新截图')
-          const bounds = this.viewportSize(tab)
-          if (!Number.isFinite(args.x) || !Number.isFinite(args.y) || args.x < 0 || args.y < 0 || args.x >= bounds.width || args.y >= bounds.height) throw new Error('坐标超出截图范围')
-          point = { x: args.x, y: args.y }
+          args.snapshot_id = tab.snapshotId
+        }
+        const located = await this.evaluate(tab, `(() => {
+          try {
+            const s=window.__selp;
+            if(!s) return {ok:false, error:'页面快照已失效，请重新 read 后再操作'};
+            const e=s.elements[Number(${JSON.stringify(args.element_id)}.slice(1))];
+            if(!e?.isConnected) return {ok:false, error:'元素已从页面移除，请重新 read 后再操作'};
+            e.scrollIntoView({block:'center',inline:'center'});
+            const r=e.getBoundingClientRect();
+            if(!r.width||!r.height) return {ok:false, error:'元素当前不可见（可能被折叠或隐藏）'};
+            if(${JSON.stringify(tool)}==='input') e.focus();
+            if(${JSON.stringify(tool)}==='scroll') e.scrollBy(${Number(args.x || 0)},${Number(args.y || 0)});
+            return {ok:true, point:{x:r.x+r.width/2,y:r.y+r.height/2}};
+          } catch (err) { return {ok:false, error:'定位元素失败：'+((err && err.message) || err)} }
+        })()`)
+        // 这里不再对比页面版本 revision：页面任何 DOM 变动（计时器、聚焦提示、广告轮播）
+        // 都会让它加一，之前拿它做拦截时，Bing、维基这类页面 read 完再操作就全部报错。
+        // 元素是否还能用看 isConnected，能不能点看尺寸，快照过期由外层的 snapshot_id 校验。
+        if (!located?.ok) throw new Error(located?.error || '定位元素失败')
+        point = located.point
+      } else {
+        if (!args.screenshot_id || args.screenshot_id !== tab.screenshotId || tab.screenshotState !== await this.pageState(tab)) throw new Error('坐标需要当前截图，请重新截图')
+        const bounds = this.viewportSize(tab)
+        if (!Number.isFinite(args.x) || !Number.isFinite(args.y) || args.x < 0 || args.y < 0 || args.x >= bounds.width || args.y >= bounds.height) throw new Error('坐标超出截图范围')
+        point = { x: args.x, y: args.y }
+      }
+      this.check(generation, manual, sessionId)
+      if (tool === 'click') {
+        wc.focus()
+        const bounds = this.viewportSize(tab)
+        if (point.x < 0 || point.y < 0 || point.x >= bounds.width || point.y >= bounds.height) throw new Error('目标不在可见区域')
+        // CDP 鼠标输入使用预览表面的坐标，截图和元素位置则使用固定页面坐标。
+        const scale = this.previewScale(tab)
+        const inputPoint = { x: point.x * scale, y: point.y * scale }
+        await this.cdp(tab, 'Input.dispatchMouseEvent', {type: 'mouseMoved', ...inputPoint})
+        for (const type of ['mousePressed', 'mouseReleased']) {
+          this.check(generation, manual, sessionId)
+          await this.withFocus(tab, 'Input.dispatchMouseEvent', { type, ...inputPoint, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 })
+        }
+      } else if (tool === 'input') {
+        if (args.replace !== false) {
+          await this.evaluate(tab, `(() => { const e=document.activeElement; if(e?.select)e.select(); else {const r=document.createRange();r.selectNodeContents(e); const s=getSelection();s.removeAllRanges();s.addRange(r)} })()`)
         }
         this.check(generation, manual, sessionId)
-        if (tool === 'click') {
-          wc.focus()
-          const bounds = this.viewportSize(tab)
-          if (point.x < 0 || point.y < 0 || point.x >= bounds.width || point.y >= bounds.height) throw new Error('目标不在可见区域')
-          await this.cdp(tab, 'Input.dispatchMouseEvent', {type: 'mouseMoved', ...point})
-          for (const type of ['mousePressed', 'mouseReleased']) {
-            this.check(generation, manual, sessionId)
-            await this.withFocus(tab, 'Input.dispatchMouseEvent', { type, ...point, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 })
-          }
-        } else if (tool === 'input') {
-          if (args.replace !== false) {
-            await this.evaluate(tab, `(() => { const e=document.activeElement; if(e?.select)e.select(); else {const r=document.createRange();r.selectNodeContents(e); const s=getSelection();s.removeAllRanges();s.addRange(r)} })()`)
-          }
-          this.check(generation, manual, sessionId)
-          await this.withFocus(tab, 'Input.insertText', { text: args.text })
-        }
-        return { tab_id: tab.id, action: tool }
-      } finally {
-        restore()
+        await this.withFocus(tab, 'Input.insertText', { text: args.text })
       }
+      return { tab_id: tab.id, action: tool }
     }
     if (tool === 'key') {
       wc.focus()
@@ -475,12 +443,8 @@ export class BrowserService {
   }
 
   private async pageState(tab: Tab) {
-    // 只比“截图坐标还有没有意义”的状态：地址、滚动位置、视口尺寸。
-    // 不能把元素版本 revision 算进来：面板展开、折叠、改窗口大小都会让页面响应式重排，
-    // revision 跟着变，之前算进来时这些时候截图会直接报“页面发生变化”。
-    const view = tab.id === this.activeId && this.bounds
-      ? this.bounds
-      : tab.viewport ?? this.lastBounds ?? DEFAULT_VIEWPORT
+    // 预览区缩放不改变页面布局和截图坐标；导航或滚动后旧截图仍会失效。
+    const view = DEFAULT_VIEWPORT
     return this.evaluate(tab, `JSON.stringify([location.href,scrollX,scrollY,innerWidth,innerHeight])`)
       .then((state: string) => `${state}|${view.width}x${view.height}`)
   }
@@ -574,7 +538,10 @@ export class BrowserService {
     this.generation++
     clearTimeout(this.reconnect)
     this.socket?.close()
-    for (const tab of this.tabs.values()) tab.view.webContents.close()
+    for (const tab of this.tabs.values()) {
+      tab.view.webContents.close()
+      tab.renderHost?.destroy()
+    }
     this.tabs.clear()
   }
 }
