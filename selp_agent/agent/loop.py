@@ -522,6 +522,8 @@ def _execute_turn(
                             "tool_call_id": tool_call_id,
                             "on_event": cb.get("_raw"),
                             "cancelled": cancelled,
+                            "register_sub_agent_llm": register_sub_agent_llm,
+                            "unregister_sub_agent_llm": unregister_sub_agent_llm,
                             "plan_store": memory.store.plans,
                             "is_sub_agent": is_sub_agent,
                             "change_recorder": getattr(memory, "change_recorder", None),
@@ -543,8 +545,6 @@ def _execute_turn(
                             tool_context.update({
                                 "on_event": on_sub_event,
                                 "llm_factory": llm_factory,
-                                "register_sub_agent_llm": register_sub_agent_llm,
-                                "unregister_sub_agent_llm": unregister_sub_agent_llm,
                                 "tools": tools,
                                 "memory": memory,
                             })

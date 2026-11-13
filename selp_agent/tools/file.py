@@ -1,5 +1,6 @@
 """file: 文件读写工具"""
 
+import codecs
 import json
 import os
 import re
@@ -43,8 +44,17 @@ def _read_file(path: str, lines: int = 200, offset: int = 1, column: int = 1, co
         listing = "\n".join(f"  {name}{'/' if (p / name).is_dir() else ''}" for name in names)
         return ToolResult(f"{p} 是目录，不是文件。以下为目录内容（最多 50 项）：\n{listing}\n改用 read_file 读取具体文件，或用 list_files/glob_files 浏览。")
     try:
-        with open(p, encoding="utf-8-sig") as f:
-            all_lines = f.read().splitlines()
+        with open(p, "rb") as f:
+            header = f.read(4)
+            # UTF-32 LE 与 UTF-16 LE 共用 FF FE 前缀，必须先匹配较长的 BOM。
+            if header.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+                encoding = "utf-32"
+            elif header.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+                encoding = "utf-16"
+            else:
+                encoding = "utf-8-sig"
+            f.seek(0)
+            all_lines = f.read().decode(encoding).splitlines()
         total = len(all_lines)
         if offset <= total and column > len(all_lines[offset - 1]) + 1:
             return ToolResult.error("column 超过该行末尾；请使用上次返回的 next_column。", "INVALID_ARGUMENT")
@@ -79,7 +89,7 @@ def _read_file(path: str, lines: int = 200, offset: int = 1, column: int = 1, co
             next_offset, next_column = index + 2, 1
         has_more = next_offset <= total
         metadata = {
-            "path": str(p), "start_line": offset, "start_column": column,
+            "path": str(p), "encoding": encoding, "start_line": offset, "start_column": column,
             "end_line": end_line, "total_lines": total, "has_more": has_more,
             "next_offset": next_offset if has_more else None,
             "next_column": next_column if has_more else None,
@@ -87,8 +97,12 @@ def _read_file(path: str, lines: int = 200, offset: int = 1, column: int = 1, co
         data = {**metadata, "content": "\n".join(content),
                 "note": "行号和列位置前缀仅供定位，不属于源码；edit_file 的 old_string 不要包含这些前缀。"}
         return ToolResult(json.dumps(data, ensure_ascii=False, indent=2))
-    except UnicodeDecodeError:
-        return ToolResult.error(f"无法以文本方式读取: {p}")
+    except UnicodeDecodeError as exc:
+        return ToolResult.error(
+            f"文件编码解码失败: {p}；按 {encoding} 解码时在字节位置 {exc.start} 失败。"
+            "支持 UTF-8，以及带 BOM 的 UTF-16/UTF-32；该文件可能使用其他编码或不是文本文件。",
+            "UNSUPPORTED_ENCODING",
+        )
     except Exception as e:
         return ToolResult.error(f"读取失败: {e}")
 

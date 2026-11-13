@@ -23,6 +23,7 @@ const STATUS_LABEL: Record<MemoryJobRecord['status'], string> = {
   running: '执行中',
   completed: '已完成',
   error: '失败',
+  cancelled: '已取消',
 }
 
 function isExtract(job: MemoryJobRecord): boolean {

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from concurrent.futures import CancelledError
+
 from .base import ToolDef, ToolRegistry, ToolResult
+from .status import CODE_CANCELLED
 
 
 def register_memory_agent_tools(registry: ToolRegistry, backend, memory) -> None:
@@ -23,7 +26,10 @@ def register_memory_agent_tools(registry: ToolRegistry, backend, memory) -> None
         if not task.strip():
             return ToolResult.error("记忆查询任务不能为空")
         session_id = (context or {}).get("session_id", "")
-        return backend.memory_jobs.recall(session_id, memory.project_id, task.strip())
+        try:
+            return backend.memory_jobs.recall(session_id, memory.project_id, task.strip(), context=context)
+        except CancelledError:
+            return ToolResult("记忆查询已取消", code=CODE_CANCELLED)
 
     registry.register(ToolDef(
         name="remember_memory",

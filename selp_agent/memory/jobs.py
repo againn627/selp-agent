@@ -6,6 +6,7 @@ import json
 import threading
 import time
 import uuid
+from concurrent.futures import CancelledError
 from typing import Any
 
 from ..logging_utils import get_logger
@@ -176,7 +177,7 @@ class MemoryJobs:
         )
         return {"jobs": [dict(row) for row in rows], "pending": pending is not None}
 
-    def recall(self, session_id: str, project_id: str, task: str) -> str:
+    def recall(self, session_id: str, project_id: str, task: str, *, context: dict | None = None) -> str:
         job_id = uuid.uuid4().hex
         now = time.time()
         self.backend.store.execute(
@@ -189,8 +190,16 @@ class MemoryJobs:
             answer = self.agent.run(
                 "recall",
                 "主 Agent 交办的记忆查询任务：\n" + task,
-                project_id, job_id=job_id, caller_session_id=session_id,
+                project_id, job_id=job_id, caller_session_id=session_id, caller_context=context,
             )
+            if ((context or {}).get("cancelled") or {}).get("value"):
+                raise CancelledError("记忆查询已取消")
+        except CancelledError:
+            self.backend.store.execute(
+                "UPDATE memory_jobs SET status = 'cancelled', error = NULL, updated_at = ? WHERE id = ?",
+                (time.time(), job_id),
+            )
+            raise
         except Exception as exc:
             self.backend.store.execute(
                 "UPDATE memory_jobs SET status = 'error', error = ?, updated_at = ? WHERE id = ?",
@@ -466,7 +475,7 @@ class MemoryJobs:
     def _prune_finished(self) -> None:
         cutoff = time.time() - 30 * 86400
         self.backend.store.execute(
-            "DELETE FROM memory_jobs WHERE status IN ('completed', 'error') AND updated_at < ?",
+            "DELETE FROM memory_jobs WHERE status IN ('completed', 'error', 'cancelled') AND updated_at < ?",
             (cutoff,),
         )
 

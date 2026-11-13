@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from concurrent.futures import CancelledError
 from typing import Any
 
 from ..agent.context import build_context
@@ -220,12 +221,13 @@ MEMORY_RECALL_PROMPT = """你是历史查询子 Agent，负责检索事件和其
 
 ## 检索规则
 
-- 只回答交办的问题，不自行扩大调查范围。
+- 只回答交办的问题。使用具体对象、文件名、路径或问题词，不加入无关称呼、泛词或猜测的网站、API 名称。
 - 近期会话可能尚未提取为事件，可以直接搜索历史消息。事件未命中时转查消息，不反复搜索同一范围的事件。
-- 关键词用空格分隔，最多 8 个，按 OR 匹配；按时间查询使用 since/until，按需限定项目。命中后核对具体对象，不把其他项目的结论直接套用过来。
+- 消息未命中或结果与目标无关时，直接返回“未找到相关记录”并结束。禁止换词、堆叠同义词、猜测相关对象、扩大时间或项目范围、空关键词扫描；禁止并发提交多组含义相近的查询。
 - 找到目标会话后，用 session_id 和 turn_message_id 读取相关对话，不用反复搜索代替阅读。默认用 io；只有具体缺口影响结论时，才用 full 或 read_call_records 定向核对。
 - 涉及后续变化时查看相关事件链和关键事件正文；链目录不是全文，分支不等于先后更新。只按明确的修正或替代关系采用新结论，不因时间较新就覆盖不同情境的旧结论。
 - 区分用户要求、助手陈述、实际操作和验证记录；证据足够就结束，不重复查询已获得的信息。
+- 分页只用于读取已定位的相关内容，不为看完所有匹配结果而翻页。总匹配数不是必须逐条检查的待办。
 - 未找到相关记录时如实返回，不穷举、不反复换词寻找，也不把“未找到”表述为“从未发生”。无法确认或存在冲突的部分明确说明，不补写结论。
 
 ## 输出
@@ -370,10 +372,10 @@ class MemoryAgent:
                 "max_chars": document.max_chars, "remaining": document.max_chars - len(content),
             }, ensure_ascii=False)
 
-        def search_events(query: str = "", limit: int = 5, project_id_filter: str = "",
+        def search_events(query: str = "", project_id_filter: str = "",
                           since: str = "", until: str = "", session_id: str = "") -> str | ToolResult:
             try:
-                result = events.search(query, limit, project_id_filter, since, until, session_id)
+                result = events.search(query, 10, project_id_filter, since, until, session_id)
             except ValueError as exc:
                 return ToolResult.error(str(exc))
             result["hint"] = (
@@ -405,18 +407,21 @@ class MemoryAgent:
         def search_messages(query: str = "", session_id: str = "", project_id_filter: str = "",
                             since: str = "", until: str = "", start_message_id: int = 0,
                             end_message_id: int = 0, include_tools: bool = False,
-                            limit: int = 20, offset: int = 0) -> str | ToolResult:
+                            offset: int = 0) -> str | ToolResult:
             try:
                 check_source_session(session_id)
                 result = chat_search.search_flat(
                     query=query, session_id=session_id or None, project_id=project_id_filter or None,
                     since=since, until=until, start_message_id=start_message_id,
                     end_message_id=end_message_id, include_tools=include_tools,
-                    limit=limit, offset=offset, exclude_session_id=excluded_session_id,
+                    offset=offset, exclude_session_id=excluded_session_id,
                 )
             except ValueError as exc:
                 return ToolResult.error(str(exc))
-            result["hint"] = "命中结果给 message_id 和 turn_message_id，可直接用 read_conversation_turns 定位原文。"
+            result["hint"] = (
+                "命中结果给 message_id 和 turn_message_id，可直接用 read_conversation_turns 定位原文。"
+                if result.get("hits") else "未找到相关记录，请结束查询；不要扩大范围或反复换词补查。"
+            )
             return json.dumps(result, ensure_ascii=False)
 
         def read_turns(session_id: str, anchor_message_id: int = 0, count: int = 3,
@@ -436,10 +441,10 @@ class MemoryAgent:
 
         definitions = [
             ("read_memory", "读取全局或当前项目的完整长期记忆。返回 content、revision、chars（当前字符数）、max_chars（上限）和 remaining（剩余额度）。", {"scope": {"type": "string", "enum": ["global", "project"]}}, ["scope"], read_scope),
-            ("search_events", "检索事件：关键词可选，空格分隔最多 8 个（OR 匹配标题、关键词、正文）；也可只按时间或项目过滤。since/until 按事件的时间区间重叠判断，跨天的事在任一天都能查到。每条返回标题、时间、片段和它在链上的位置（thread.position/total），据此决定要不要看整条链。事件共享存储，可用 project_id_filter 限定项目；命中不代表适用于当前项目。", {"query": {"type": "string", "maxLength": 200, "description": "关键词，可空；空则只按时间、项目或会话过滤"}, "limit": {"type": "integer", "minimum": 1, "maximum": 10}, "project_id_filter": {"type": "string", "description": "按项目过滤，可空"}, "since": {"type": "string", "description": "开始时间，YYYY-MM-DD 或 YYYY-MM-DD HH:MM，可空"}, "until": {"type": "string", "description": "结束时间，只给日期时包含当天，可空"}, "session_id": {"type": "string", "description": "只查某个会话产出的事件，可空"}}, [], search_events),
+            ("search_events", "检索事件，最多返回 10 条：关键词可选，空格分隔最多 8 个（OR 匹配标题、关键词、正文）；也可只按时间或项目过滤。since/until 按事件的时间区间重叠判断，跨天的事在任一天都能查到。每条返回标题、时间、片段和它在链上的位置（thread.position/total），据此决定要不要看整条链。事件共享存储，可用 project_id_filter 限定项目；命中不代表适用于当前项目。", {"query": {"type": "string", "maxLength": 200, "description": "空格分隔最多 8 个词，OR 匹配；词序不影响排序，先按命中词数，再按标题、关键词、正文的字段权重排序。具体对象优先，不加入无关称呼或泛词；可空，空则只按时间、项目或会话过滤"}, "project_id_filter": {"type": "string", "description": "按项目过滤，可空"}, "since": {"type": "string", "description": "开始时间，YYYY-MM-DD 或 YYYY-MM-DD HH:MM，可空"}, "until": {"type": "string", "description": "结束时间，只给日期时包含当天，可空"}, "session_id": {"type": "string", "description": "只查某个会话产出的事件，可空"}}, [], search_events),
             ("read_event", "读取一条事件的全文和来源。返回标题、正文、关键词、时间、来源会话与消息区间，以及 prev_id 和 next_ids 两个相邻事件 ID；要看前因后果用 read_event_thread。", {"event_id": {"type": "string"}}, ["event_id"], read_event),
             ("read_event_thread", "读取指定事件的前序及后续节点目录，可能存在分支。每一步只给日期、标题和 ID；看正文和相邻关系用 read_event。thread_truncated 为 true 表示目录未完整返回，可提高 limit 或从相关节点继续读取；目录时间顺序不代表所有节点互为前后步骤。", {"event_id": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "最多返回多少步，默认 40"}}, ["event_id"], read_event_thread),
-            ("search_messages", "兜底检索原始对话消息。事件没整理到的时段、或者需要核对原话时用它。关键词可空，可只按会话、时间或消息 ID 区间过滤；返回命中消息的 message_id 和 turn_message_id，可直接用 read_conversation_turns 定位原文。默认只搜人和模型的对话，需要工具调用过程时传 include_tools。", {"query": {"type": "string", "maxLength": 200, "description": "关键词，可空"}, "session_id": {"type": "string"}, "project_id_filter": {"type": "string"}, "since": {"type": "string"}, "until": {"type": "string"}, "start_message_id": {"type": "integer", "minimum": 0}, "end_message_id": {"type": "integer", "minimum": 0}, "include_tools": {"type": "boolean"}, "limit": {"type": "integer", "minimum": 1, "maximum": 50}, "offset": {"type": "integer", "minimum": 0}}, [], search_messages),
+            ("search_messages", "检索原始对话消息，每页最多返回 10 条。事件没整理到的时段、或者需要核对原话时用它。关键词可空，可只按会话、时间或消息 ID 区间过滤；返回命中消息的 message_id 和 turn_message_id，可直接用 read_conversation_turns 定位原文。默认只搜人和模型的对话，需要工具调用过程时传 include_tools。", {"query": {"type": "string", "maxLength": 200, "description": "空格分隔最多 8 个词，OR 匹配；越靠前权重越高，多词命中得分累加。最有辨识度的具体对象放前面，辅助问题词放后面；不加入无关称呼、泛词或猜测的名称。可空，仅用于按已知会话、时间或消息范围定位"}, "session_id": {"type": "string"}, "project_id_filter": {"type": "string"}, "since": {"type": "string"}, "until": {"type": "string"}, "start_message_id": {"type": "integer", "minimum": 0}, "end_message_id": {"type": "integer", "minimum": 0}, "include_tools": {"type": "boolean"}, "offset": {"type": "integer", "minimum": 0}}, [], search_messages),
             ("read_conversation_turns", "按轮读取会话原文。turn_id 通常是用户消息 ID，摘要截断轮次时是剩余首条消息 ID。默认最近 3 轮输入和最终答复；anchor_message_id 定位消息所属轮次（包含该轮）。direction 决定方向，count=0 读取该方向全部可读轮次。full 包含过程但排除思考，工具调用和它的结果合并成一条，参数和结果做了截断，带 read_with 的用 read_call_records 读完整内容；过程过多时自动降级并在 truncated_note 里说明。用 previous_turn_id / next_turn_id 翻页。", {"session_id": {"type": "string"}, "anchor_message_id": {"type": "integer", "description": "定位消息所属轮次；优先使用返回的翻页 ID，不传则取最近轮次"}, "count": {"type": "integer", "minimum": 0, "description": "默认 3 轮；0 表示全部可读轮次"}, "mode": {"type": "string", "enum": ["io", "full"]}, "direction": {"type": "string", "enum": ["forward", "backward"], "description": "forward 向较新轮次，backward 向更早轮次"}}, ["session_id"], read_turns),
             ("read_call_records", "读取工具调用的入参与结果原文。ids 可一次传 1–10 个消息 ID，传调用记录 ID 或结果记录 ID 都行，后端按同一次调用配对返回。part 选 both / args / result。正文超过 max_chars 时用 offset 配合 next_offset 继续读。", {"session_id": {"type": "string"}, "ids": {"type": "array", "items": {"type": "integer"}, "minItems": 1, "maxItems": 10}, "part": {"type": "string", "enum": ["both", "args", "result"]}, "offset": {"type": "integer", "minimum": 0}, "max_chars": {"type": "integer", "minimum": 1, "maximum": 15000}}, ["session_id", "ids"], read_calls),
         ]
@@ -555,9 +560,13 @@ class MemoryAgent:
 
     def run(self, kind: str, task: str, project_id: str, source: dict[str, Any] | None = None,
             job_id: str | None = None, summary_snapshot: dict[str, Any] | None = None,
-            caller_session_id: str = "") -> str:
+            caller_session_id: str = "", caller_context: dict[str, Any] | None = None) -> str:
         if kind == "recall" and not caller_session_id:
             raise ValueError("记忆查询缺少调用方会话 ID")
+        caller_context = caller_context or {}
+        cancelled = caller_context.get("cancelled")
+        if cancelled is not None and cancelled.get("value"):
+            raise CancelledError("记忆查询已取消")
         # summary_snapshot 由调用方按「边界 <= 任务边界」从 session_summaries 版本历史预先选好
         llm, _ = self.backend.create_llm()
         project = self.backend.get_project_context(project_id)
@@ -596,10 +605,16 @@ class MemoryAgent:
             errors.append(message)
             memory._record_step("error", message)
 
+        register_llm = caller_context.get("register_sub_agent_llm")
+        unregister_llm = caller_context.get("unregister_sub_agent_llm")
         try:
+            if register_llm:
+                register_llm(llm)
+            if cancelled is not None and cancelled.get("value"):
+                raise CancelledError("记忆查询已取消")
             run_agent_sync(llm=llm, tools=tools, memory=memory, session_id="memory-agent",
                            system_prompt=system_prompt,
-                           user_input="", max_turns=None, is_sub_agent=True,
+                           user_input="", max_turns=None, is_sub_agent=True, cancelled=cancelled,
                            callbacks={
                                "thinking_delta": lambda text: memory.stream_delta("thinking", text),
                                "thinking_end": lambda: memory._flush_stream("thinking"),
@@ -609,7 +624,13 @@ class MemoryAgent:
                                "error": on_error,
                            })
         finally:
-            memory.flush_streams()
+            try:
+                memory.flush_streams()
+            finally:
+                if unregister_llm:
+                    unregister_llm(llm)
+        if cancelled is not None and cancelled.get("value"):
+            raise CancelledError("记忆查询已取消")
         if errors or not finished:
             raise RuntimeError(errors[-1] if errors else "记忆 Agent 未完成任务")
         return finished[-1]

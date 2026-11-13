@@ -153,7 +153,7 @@ class ChatSearch:
 
     def search_flat(self, *, query: str = "", session_id: str | None = None, project_id: str | None = None,
                     since: str = "", until: str = "", start_message_id: int = 0, end_message_id: int = 0,
-                    include_tools: bool = False, limit: int = 20, offset: int = 0,
+                    include_tools: bool = False, offset: int = 0,
                     exclude_session_id: str = "") -> dict[str, Any]:
         """平铺返回命中消息，给记忆子 Agent 兜底检索用。
 
@@ -161,7 +161,7 @@ class ChatSearch:
         关键词上限 8 个。命中结果同时给出 turn_message_id，可直接接 read_conversation_turns。
         """
         terms = _flat_terms(query)
-        size = min(max(int(limit), 1), 50)
+        size = 10
         start = max(int(offset), 0)
         kinds = CHAT_KINDS + (TOOL_KINDS if include_tools else ())
         where = [f"m.kind IN ({_placeholders(len(kinds))})"]

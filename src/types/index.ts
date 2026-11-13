@@ -349,7 +349,7 @@ export interface MemoryJobRecord {
   session_title: string | null
   project_id: string | null
   task: string
-  status: 'queued' | 'running' | 'completed' | 'error'
+  status: 'queued' | 'running' | 'completed' | 'error' | 'cancelled'
   error: string | null
   created_at: number
   updated_at: number
