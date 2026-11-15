@@ -27,15 +27,26 @@ def _is_turn_start(message: dict[str, Any]) -> bool:
     return message.get("role") == "user" and message.get("kind", "user") == "user"
 
 
+def _count_image_attachments(message: dict[str, Any]) -> int:
+    """消息附件里的图片数量；图片成本不体现在正文中，必须单独记账。"""
+    return sum(
+        1
+        for part in (message.get("attachments") or [])
+        if isinstance(part, dict) and part.get("type") == "image"
+    )
+
+
 # 工具结果持久化阈值：超过此字符数则写入磁盘
 MAX_TOOL_RESULT_CHARS = 50_000
 
 # Skill 注入的 token 上限，超过则只注入名称
 SKILL_MAX_TOKENS = 2000
 
-# DeepSeek Vision 文档中的单图 token 量处于 300 左右；本地无法获知厂商的精确计费结果，
-# 取 500 作为跨模型的保守近似值，避免把图片 base64 当成文本 token 计算。
-IMAGE_TOKEN_ESTIMATE = 500
+# 图片的视觉 token 单价。图片挂在 attachments 上，正文只有一句“已读取图片：…”，
+# 不单独记账就等于把整张图的成本算成 0。实测口径（2560×1440、36 张图、服务端
+# 回传 prompt_tokens 与本地估算的差值反推）约为 3,200 token/张，远高于早先按
+# DeepSeek Vision 文档取的 500，取 3200 作为跨模型的保守单价。
+IMAGE_TOKEN_ESTIMATE = 3200
 
 # 幂等工具：同参数重复调用时只保留最后一次结果
 DEDUP_TOOLS = {
@@ -453,6 +464,9 @@ class MemoryManager:
             if system_prompt
             else sum(self._estimate_message_tokens(m) for m in recent_dialogue)
         )
+        # 本地只能按单价近似图片成本；服务端回传的 prompt_tokens 是实测值，取两者较大值，
+        # 避免估算偏低时错过压缩时机（该会话就是估算 5.5 万、实测 15.1 万，没能触发）。
+        total_tokens = max(total_tokens, self.store.sessions.get_prompt_tokens(session_id))
         if total_tokens > self.compact_threshold:
             compacted = self._compact_sync(session_id, recent_dialogue, llm)
             self.logger.info(
@@ -714,7 +728,10 @@ class MemoryManager:
             content = json.dumps(msg.get("tool_args", {}), ensure_ascii=False)
         else:
             content = msg.get("content", "") or ""
-        return max(1, len(_tiktoken_enc.encode_ordinary(content)))
+        tokens = max(1, len(_tiktoken_enc.encode_ordinary(content)))
+        # 图片挂在 attachments 上，正文只有一句“已读取图片：…”，只看正文会把整张图的
+        # 视觉成本算成 0（build_context 渲染后的路径由 _estimate_prompt_tokens 记账）。
+        return tokens + _count_image_attachments(msg) * IMAGE_TOKEN_ESTIMATE
 
     def _clear_old_tool_results(
         self,

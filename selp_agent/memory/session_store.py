@@ -84,6 +84,15 @@ class SessionStore:
             (session_id, prompt_tokens, cached_tokens),
         )
 
+    def get_prompt_tokens(self, session_id: str) -> int:
+        """最近一次请求的实测 prompt token 数；没有记录时返回 0。"""
+        row = self.db.fetchone(
+            "SELECT prompt_tokens FROM session_usage WHERE session_id = ?", (session_id,),
+        )
+        if not row or not isinstance(row["prompt_tokens"], int):
+            return 0
+        return row["prompt_tokens"]
+
     def get_cache_hit_rate(self, session_id: str) -> float | None:
         row = self.db.fetchone(
             "SELECT prompt_tokens, cached_tokens FROM session_usage WHERE session_id = ?", (session_id,),

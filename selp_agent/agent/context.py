@@ -11,6 +11,11 @@ from .supplement import format_supplement_text
 
 logger = get_logger("selp_agent.agent.context")
 
+# 模型上下文里保留原图的张数上限：最近 N 张图片仍作为 image_url 发送，更早的降级为
+# 只含路径的文字引用。图片单价约 3200 token，且每轮都会重传全部历史图（总量约 n²/2），
+# 不限制就会把上下文顶爆。降级只发生在构建请求时，数据库和界面仍保留原图。
+CONTEXT_IMAGE_KEEP = 5
+
 
 # 主 Agent 的完整正文模板；只有记忆策略和工作区信息随配置变化。
 # build_context 还会依次附加环境、全局记忆、项目记忆和 Skill 列表。
@@ -110,6 +115,95 @@ def build_system_prompt(
     return SYSTEM_PROMPT_TEMPLATE.format(
         memory_policy=memory_policy.strip(), memory_files=memory_files, workspace=workspace,
     ).strip()
+
+
+def _image_attachment_paths(message: dict) -> list[str]:
+    """消息附件中的图片路径，按出现顺序。"""
+    return [
+        str(part.get("path") or "")
+        for part in (message.get("attachments") or [])
+        if isinstance(part, dict) and part.get("type") == "image"
+    ]
+
+
+def _render_image_offload_text(paths: list[str]) -> str:
+    """已降级图片的模型可见文案：给出可重读的路径，否则模型无法知道自己看过什么。"""
+    if not paths:
+        return "已查看图片：路径未知，需要时用 read_image 重读"
+    if len(paths) == 1:
+        return f"已查看图片：{paths[0]}，需要时用 read_image 重读"
+    return "已查看图片：\n" + "\n".join(f"- {path}" for path in paths) + "\n需要时用 read_image 重读"
+
+
+def _replace_image_lines(content: str, note: str) -> str:
+    """把正文里“已读取图片：…”的旧行换掉，避免与降级文案重复。
+
+    read_image 的返回正文就是这句；不替换会让同一条消息里同时出现“已读取图片”和“已查看图片”，
+    白白多花 token 也容易让模型以为看了两张图。
+    """
+    lines = [
+        line for line in (content or "").splitlines()
+        if not line.strip().startswith("已读取图片：")
+    ]
+    kept = "\n".join(lines).strip()
+    return f"{kept}\n\n{note}" if kept else note
+
+
+def _offload_old_images(messages: list[dict]) -> list[dict]:
+    """把超出最近 CONTEXT_IMAGE_KEEP 张的图片附件换成文字引用。
+
+    只改构建请求时的副本，不碰数据库：前端历史气泡仍从 bubble.attachments 渲染原图。
+    图片和它所在的 tool_result 成对处理，避免同一条消息内一部分留图、一部分变成文字。
+    """
+    if CONTEXT_IMAGE_KEEP < 0:
+        return messages
+
+    total_images = sum(len(_image_attachment_paths(m)) for m in messages)
+    if total_images <= CONTEXT_IMAGE_KEEP:
+        return messages
+
+    # 从后往前数，决定哪些图片保留；其余整体降级。按数量成批降级而不是逐张稀疏保留，
+    # 这样服务端缓存前缀不会每轮往前挪一张就被打断一次。
+    keep_from = total_images - CONTEXT_IMAGE_KEEP
+    result: list[dict] = []
+    seen = 0
+    offloaded_images = 0
+    for message in messages:
+        paths = _image_attachment_paths(message)
+        if not paths:
+            result.append(message)
+            continue
+
+        kept: list[dict] = []
+        offloaded: list[str] = []
+        for part in message.get("attachments") or []:
+            if isinstance(part, dict) and part.get("type") == "image":
+                if seen < keep_from:
+                    offloaded.append(str(part.get("path") or ""))
+                    seen += 1
+                    continue
+                seen += 1
+            kept.append(part)
+
+        if not offloaded:
+            result.append(message)
+            continue
+
+        offloaded_images += len(offloaded)
+        replacement = dict(message)
+        replacement["attachments"] = kept
+        replacement["content"] = _replace_image_lines(
+            message.get("content", "") or "", _render_image_offload_text(offloaded),
+        )
+        result.append(replacement)
+
+    if offloaded_images:
+        logger.info(
+            "历史图片降级为文字引用: offloaded=%s kept=%s",
+            offloaded_images,
+            CONTEXT_IMAGE_KEEP,
+        )
+    return result
 
 
 def _render_compacted_user_messages(
@@ -238,10 +332,15 @@ def build_context(
         # 压缩区回放用 user 身份：它的内容是“历史上发生过什么”，不是系统指令。
         # 放在 system 里会得到高于用户陈述的权重，摘要写错时反而压过后续真实用户消息。
         messages.append({"role": "user", "content": notice})
+
+    # 只保留最近 N 张原图；更早的图片附件降级为带路径的文字引用。降级在渲染副本上做，
+    # 不改 recent_messages、数据库或前端气泡。
+    rendered_messages = _offload_old_images(list(recent_messages or []))
+
     # 按 kind 正确组装 OpenAI 格式的消息
     i = 0
-    while i < len(recent_messages or []):
-        item = recent_messages[i]
+    while i < len(rendered_messages):
+        item = rendered_messages[i]
         kind = item.get("kind", item.get("role", "user"))
 
         if kind in {"user", "supplement"}:
