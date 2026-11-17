@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import time
@@ -472,6 +471,35 @@ class EventStore:
         return [{"id": row["id"], "title": row["title"],
                  "at": ConversationHistory._timestamp(row["start_at"])} for row in rows]
 
-    def fingerprint(self) -> str:
-        rows = self.db.fetchall("SELECT id, prev_id, updated_at FROM event_steps ORDER BY id")
-        return hashlib.sha256(json.dumps([tuple(row) for row in rows]).encode("utf-8")).hexdigest()
+    def root_ids_since(self, after: float) -> tuple[list[str], float]:
+        """增量体检：返回 created_at 晚于水位的新事件所在链的起点，以及本次扫到的最大 created_at。
+
+        按 created_at 而非 updated_at：改接、删除是整理自己的写操作，不该触发再次体检；
+        新增事件才需要复查它所在的整条链。新事件接到老链上时沿 prev_id 找到起点，
+        起点本身被删等异常情况按事件自身 ID 兜底，避免漏检。
+        """
+        rows = self.db.fetchall(
+            "SELECT id, prev_id, created_at FROM event_steps WHERE created_at > ? ORDER BY created_at, id",
+            (after,),
+        )
+        if not rows:
+            return [], after
+        roots: list[str] = []
+        seen: set[str] = set()
+        max_created = after
+        for row in rows:
+            max_created = max(max_created, float(row["created_at"]))
+            root_id = str(row["id"])
+            current = str(row["prev_id"] or "")
+            visited = {root_id}
+            while current and current not in visited:
+                visited.add(current)
+                parent = self.get(current)
+                if parent is None or not parent.get("prev_id"):
+                    root_id = current
+                    break
+                current = str(parent["prev_id"])
+            if root_id not in seen:
+                seen.add(root_id)
+                roots.append(root_id)
+        return roots, max_created
