@@ -472,11 +472,15 @@ class EventStore:
                  "at": ConversationHistory._timestamp(row["start_at"])} for row in rows]
 
     def root_ids_since(self, after: float) -> tuple[list[str], float]:
-        """增量体检：返回 created_at 晚于水位的新事件所在链的起点，以及本次扫到的最大 created_at。
+        """增量体检：返回 created_at 晚于水位的全部新事件所在链的起点，以及区间上界。
 
-        按 created_at 而非 updated_at：改接、删除是整理自己的写操作，不该触发再次体检；
-        新增事件才需要复查它所在的整条链。新事件接到老链上时沿 prev_id 找到起点，
-        起点本身被删等异常情况按事件自身 ID 兜底，避免漏检。
+        一次扫完整个区间、不中途截断：链的身份由起点决定，一条链的后续事件可能晚于
+        起点很久。若按条数截断，水位停在中途，下一批读到同链的后续事件会重新认出
+        同一个起点，造成跨批重复体检。整段扫完再交给调用方分次处理，才能不漏不重。
+
+        按 created_at 而非 updated_at：改接、删除是整理自己的写操作，不该触发再次
+        体检；新增事件才需要复查它所在的整条链。新事件接到老链上时沿 prev_id 找到
+        起点，起点本身被删等异常情况按事件自身 ID 兜底，避免漏检。
         """
         rows = self.db.fetchall(
             "SELECT id, prev_id, created_at FROM event_steps WHERE created_at > ? ORDER BY created_at, id",
@@ -486,9 +490,7 @@ class EventStore:
             return [], after
         roots: list[str] = []
         seen: set[str] = set()
-        max_created = after
         for row in rows:
-            max_created = max(max_created, float(row["created_at"]))
             root_id = str(row["id"])
             current = str(row["prev_id"] or "")
             visited = {root_id}
@@ -502,4 +504,5 @@ class EventStore:
             if root_id not in seen:
                 seen.add(root_id)
                 roots.append(root_id)
-        return roots, max_created
+        # 区间上界取最后一条事件的 created_at：整段链根都处理完后才允许把水位推到这里。
+        return roots, float(rows[-1]["created_at"])

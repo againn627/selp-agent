@@ -27,7 +27,7 @@ ROUND_BATCH_TURNS = 20
 SCHEDULE_WINDOW_SECONDS = 7 * 86400
 # 全局整理每天查一次，每次只做一部分（超容量的记忆文件除外）。
 MAINTENANCE_SECONDS = 24 * 60 * 60
-# 一次整理最多体检几条事件链；队列是逐条 checkpoint 的，剩下的下次接着做。
+# 一次整理最多体检几条事件链；剩下的进队列，下次接着做。
 EVENT_CHAINS_PER_SCAN = 10
 # 记忆文件超过 80% 就安排整理，目标是压回 50%，一次整理留出足够余量。
 CAPACITY_TRIGGER_RATIO = 0.8
@@ -79,20 +79,6 @@ class MemoryJobs:
                 conn.execute(
                     "INSERT INTO memory_job_state(key, value) VALUES('initialized', '1') "
                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-                )
-            # 从指纹版迁移到水位版：老库把现存事件视为已体检基线，避免升级后立刻
-            # 全量重扫一遍历史；删掉旧状态键后这段天然幂等，不会重复执行。
-            legacy = conn.execute(
-                "SELECT value FROM memory_job_state WHERE key = 'event_review_fingerprint'"
-            ).fetchone()
-            if legacy:
-                conn.execute(
-                    """INSERT INTO memory_job_state(key, value) VALUES('event_review_watermark',
-                           COALESCE((SELECT MAX(created_at) FROM event_steps), 0))
-                       ON CONFLICT(key) DO UPDATE SET value = excluded.value"""
-                )
-                conn.execute(
-                    "DELETE FROM memory_job_state WHERE key IN ('event_review_fingerprint', 'event_review_queue')"
                 )
         self.backend.store.execute(
             "UPDATE memory_jobs SET status = 'queued' WHERE status = 'running' AND kind != 'recall'")
@@ -378,13 +364,39 @@ class MemoryJobs:
         row = self.backend.store.fetchone(
             "SELECT value FROM memory_job_state WHERE key = 'event_review_watermark'"
         )
-        return float(row["value"]) if row else 0.0
+        if row:
+            return float(row["value"])
+        # 水位从没设过（全新库或首次升级）：历史事件视为已体检，水位直接推到当前最大值。
+        # 这是一条通用初始化规则，不针对任何旧版本；之后只由整理成功推进。
+        initial = float(self.backend.store.fetchone(
+            "SELECT COALESCE(MAX(created_at), 0) AS m FROM event_steps"
+        )["m"])
+        self.backend.store.execute(
+            "INSERT OR IGNORE INTO memory_job_state(key, value) VALUES('event_review_watermark', ?)",
+            (str(initial),),
+        )
+        return initial
+
+    def _has_event_work(self) -> bool:
+        """只读检查：有未完成队列，或水位之后还有新事件。不写库。"""
+        row = self.backend.store.fetchone(
+            "SELECT value FROM memory_job_state WHERE key = 'event_review_batch'"
+        )
+        if row:
+            try:
+                batch = json.loads(row["value"])
+                if isinstance(batch, dict) and batch.get("ids"):
+                    return True
+            except (TypeError, ValueError):
+                pass
+        roots, _ = self.backend.events.root_ids_since(self._event_watermark())
+        return bool(roots)
 
     def _load_event_batch(self) -> dict[str, Any]:
-        """待体检批次：{"ids": [链起点...], "watermark": 本批新事件 created_at 上界}。
+        """待体检批次：{"ids": [链起点...], "watermark": 本批次覆盖的 created_at 上界}。
 
-        逐条链 checkpoint：跑完一条从 ids 移除并落盘，中断重跑只重做剩下的。
-        没有未完成批次时，才用 created_at 水位从新事件涉及的链重建一批；
+        没有未完成批次时，用水位一次扫出区间内全部新链（不截断，避免同链跨批重复），
+        存成队列；每次只取前 EVENT_CHAINS_PER_SCAN 条做，剩下的下次接着做。
         没有新事件就返回空批次。改接、删除是整理自己的写操作，不触发重扫。
         """
         row = self.backend.store.fetchone(
@@ -399,10 +411,13 @@ class MemoryJobs:
             except (TypeError, ValueError):
                 pass
         roots, latest = self.backend.events.root_ids_since(self._event_watermark())
-        return {"ids": roots[:EVENT_CHAINS_PER_SCAN], "watermark": latest}
+        batch = {"ids": roots, "watermark": latest}
+        if roots:
+            self._save_event_batch(batch)
+        return batch
 
     def _save_event_batch(self, batch: dict[str, Any]) -> None:
-        """存批次状态：ids 为空表示整批跑完，下次由水位决定是否重建。"""
+        """存当前待体检批次，中断后靠它恢复要体检哪些链。整批成功后删除。"""
         self.backend.store.execute(
             "INSERT INTO memory_job_state(key, value) VALUES('event_review_batch', ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -430,13 +445,13 @@ class MemoryJobs:
     def _maintenance_task(self, batch: dict[str, Any]) -> str:
         if batch["kind"] == "memory":
             return self._memory_task(batch)
-        # 逐条链体检：起点标题给足，让模型判断链内有没有接错、重复、断线。
+        # 一批链一次体检：起点标题给足，让模型判断链内有没有接错、重复、断线。
         roots = {item["id"]: item for item in self.backend.events.roots()}
         catalog = [roots[event_id] for event_id in batch["ids"] if event_id in roots]
         if not catalog:
             return ""
         return (
-            "链体检：下面是一条事件链的起点。检查这条链内有没有接错、重复或断线的事件，"
+            "链体检：下面是若干条事件链的起点。逐条检查每条链内有没有接错、重复或断线的事件，"
             "以及它和其他链是否是同一件事的不同阶段。起点标题明显不同的，直接判定为独立，"
             "不用读正文和来源会话；只有主题高度相似、怀疑是同一件事时，"
             "才用 read_event_thread 看链目录、read_event 核对正文，必要时再定向读来源会话。"
@@ -467,7 +482,7 @@ class MemoryJobs:
         if kind == "maintenance_memory":
             has_work = bool(self._maintenance_memory_batches())
         else:
-            has_work = bool(self._load_event_batch()["ids"])
+            has_work = self._has_event_work()
         if not has_work:
             self._mark_maintenance_run(kind)
             return
@@ -523,33 +538,38 @@ class MemoryJobs:
         return True
 
     def _run_maintenance_events(self, job: dict[str, Any]) -> bool:
-        """链体检：逐条 checkpoint，跑完一条存一条；中断只重跑剩下的链，不重复已完成的。"""
+        """链体检：每次最多做 EVENT_CHAINS_PER_SCAN 条链，剩下留在队列里。
+
+        一条链跑完就从队列里移除并落盘，中断重跑不会重复已完成的链；
+        队列空且水位已推到位时才结束。
+        """
         batch = self._load_event_batch()
         ids = batch["ids"]
         if not ids:
             self._mark_maintenance_run("maintenance_events")
             return True
-        while ids:
-            root_id = ids[0]
-            task = self._maintenance_task({"kind": "events", "ids": [root_id]})
-            if task.strip():
-                self.agent.run("maintenance_events", task, "default", job_id=job["id"])
-            ids = ids[1:]
-            # 一条成功就立刻落盘：中断重跑时它不会再被体检。
-            self._save_event_batch({"ids": ids, "watermark": batch["watermark"]})
-            self._note_progress(job, "事件链 1 条")
-            urgent = self.backend.store.fetchone(
-                "SELECT id FROM memory_jobs WHERE status = 'queued' AND kind NOT IN ('maintenance_memory', 'maintenance_events') LIMIT 1"
+        todo = ids[:EVENT_CHAINS_PER_SCAN]
+        rest = ids[EVENT_CHAINS_PER_SCAN:]
+        task = self._maintenance_task({"kind": "events", "ids": todo})
+        if task.strip():
+            # 同一个 job 已有 steps 说明是中断后续跑：让 agent 从历史重建上下文接着做。
+            has_history = self.backend.store.fetchone(
+                "SELECT 1 FROM memory_job_steps WHERE job_id = ? LIMIT 1", (job["id"],))
+            self.agent.run("maintenance_events", task, "default", job_id=job["id"],
+                           resume_from_steps=bool(has_history))
+        self._note_progress(job, f"事件链 {len(todo)} 条")
+        if rest:
+            # 这一批做完还有剩：只推进队列，水位不动，下次接着做剩下的链。
+            self._save_event_batch({"ids": rest, "watermark": batch["watermark"]})
+            return False
+        # 队列清空：水位推进到本次区间上界，并清掉批次状态。
+        with self.backend.store.transaction() as conn:
+            conn.execute(
+                "INSERT INTO memory_job_state(key, value) VALUES('event_review_watermark', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (str(batch["watermark"]),),
             )
-            if urgent:
-                # 剩下的下次接着跑；水位不动。
-                return False
-        # 整批成功：水位推进到本批新事件的 created_at 上界，这些事件以后不再触发体检。
-        self.backend.store.execute(
-            "INSERT INTO memory_job_state(key, value) VALUES('event_review_watermark', ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (str(batch["watermark"]),),
-        )
+            conn.execute("DELETE FROM memory_job_state WHERE key = 'event_review_batch'")
         self._mark_maintenance_run("maintenance_events")
         return True
 

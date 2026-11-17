@@ -271,6 +271,41 @@ class _TaskMemory:
         self.messages.append({"role": "user", "kind": "user", "content": content})
         self._record_step("task", content)
 
+    def load_steps_as_messages(self) -> None:
+        """从本 job 已落库的 steps 重建内存对话，用于中断后接着跑。
+
+        task 步骤还原成 user 消息，tool_call / tool_result 还原成对应 kind；
+        thinking / assistant 正文也带上，让模型看到完整判断链。半截的流式片段
+        是同一条 step 的多次 update，库里只留最终值，天然没有重复问题。
+        """
+        if not self.job_id:
+            return
+        rows = self.store.fetchall(
+            """SELECT kind, content, tool_name, tool_args_json, tool_call_id
+               FROM memory_job_steps WHERE job_id = ? ORDER BY id""",
+            (self.job_id,),
+        )
+        for row in rows:
+            kind = row["kind"]
+            if kind == "task":
+                self.messages.append({"role": "user", "kind": "user", "content": row["content"] or ""})
+            elif kind == "tool_call":
+                try:
+                    args = json.loads(row["tool_args_json"] or "{}")
+                except (TypeError, ValueError):
+                    args = {}
+                self.messages.append({"role": "assistant", "kind": "tool_call",
+                                      "tool_name": row["tool_name"] or "", "tool_args": args,
+                                      "tool_call_id": row["tool_call_id"] or ""})
+            elif kind == "tool_result":
+                self.messages.append({"role": "tool", "kind": "tool_result",
+                                      "content": row["content"] or "", "tool_name": row["tool_name"] or "",
+                                      "tool_call_id": row["tool_call_id"] or "", "attachments": []})
+            elif kind == "assistant" and row["content"]:
+                self.messages.append({"role": "assistant", "kind": "assistant", "content": row["content"]})
+            elif kind == "thinking" and row["content"]:
+                self.messages.append({"role": "assistant", "kind": "thinking", "content": row["content"]})
+
     def record_assistant_message(self, session_id: str, content: str, **kwargs: Any) -> None:
         self.messages.append({"role": "assistant", "kind": "assistant", "content": content})
         self._finish_stream("assistant", content)
@@ -560,7 +595,8 @@ class MemoryAgent:
 
     def run(self, kind: str, task: str, project_id: str, source: dict[str, Any] | None = None,
             job_id: str | None = None, summary_snapshot: dict[str, Any] | None = None,
-            caller_session_id: str = "", caller_context: dict[str, Any] | None = None) -> str:
+            caller_session_id: str = "", caller_context: dict[str, Any] | None = None,
+            resume_from_steps: bool = False) -> str:
         if kind == "recall" and not caller_session_id:
             raise ValueError("记忆查询缺少调用方会话 ID")
         caller_context = caller_context or {}
@@ -594,7 +630,11 @@ class MemoryAgent:
             if kind == "extract_event":
                 # 接线的候选直接放进任务：模型不需要先搜一遍也知道“刚才那件事接在哪一步”。
                 task += self._candidate_block(session_id)
-        memory.record_user_message("memory-agent", task)
+        if resume_from_steps:
+            # 中断续跑：从本 job 已落库的 steps 重建上下文，不再新增一条任务消息。
+            memory.load_steps_as_messages()
+        else:
+            memory.record_user_message("memory-agent", task)
         tools = self._tools(project_id, source, kind, caller_session_id=caller_session_id)
         system_prompt = _system_prompt(kind)
         if kind == "recall":
