@@ -25,11 +25,11 @@ from .logging_utils import get_logger
 
 PYTHON_VERSION = "3.12.10"
 NODE_VERSION = "22.17.0"
-POWERSHELL_VERSION = "7.6.7"
+POWERSHELL_VERSION = "7.7.0"
 # Official release checksums; keep these paired with the pinned version.
 POWERSHELL_SHA256 = {
-    "x64": "d2f952ebdbf24386cb8923553aa58e41a846db35a6155ea04c58142a4b16dbb7",
-    "arm64": "119bd9221254ef3637523cb1990797618f5fd68848b57de40f12b561d743149e",
+    "x64": "7c74e03b20a75b59715847439d046a6214b1863ee79b187872980f139bb4a05f",
+    "arm64": "5dc7440cd98f0ba786a44d7db9205df5058474fd4db143caf7171e8375f34f75",
 }
 GET_PIP_URL = "https://bootstrap.pypa.io/get-pip.py"
 DEFAULT_MIRROR_PREFERENCE = "cn"
@@ -65,9 +65,10 @@ class SharedRuntimeManager:
         self.cache_dir = self.root / "cache"
         self.node_global_dir = self.root / "node-global"
         self.logger = get_logger("selp_agent.runtime")
-        self._install_lock = threading.Lock()
+        # 每个组件一把锁：同一组件不会被重复安装，不同组件可并行安装。
+        self._component_locks = {component: threading.Lock() for component in RUNTIME_COMPONENTS}
         self._state_lock = threading.Lock()
-        self._install_thread: threading.Thread | None = None
+        self._install_threads: dict[RuntimeComponent, threading.Thread] = {}
         self._states: dict[RuntimeComponent, dict[str, str | None]] = {
             component: {"status": "not_installed", "phase": None, "error": None}
             for component in RUNTIME_COMPONENTS
@@ -104,13 +105,13 @@ class SharedRuntimeManager:
             and (not needs_node or self._node_ready())
         ):
             return
-        with self._install_lock:
-            if not self._component_ready("shell"):
-                self._install_component("shell", force=False)
-            if needs_python and not self._python_ready():
-                self._install_component("python", force=False)
-            if needs_node and not self._node_ready():
-                self._install_component("node", force=False)
+        # 各组件由自己的锁保护；未就绪的组件可并行安装。
+        if not self._component_ready("shell"):
+            self._install_component("shell", force=False)
+        if needs_python and not self._python_ready():
+            self._install_component("python", force=False)
+        if needs_node and not self._node_ready():
+            self._install_component("node", force=False)
 
     def start_background_install(self) -> None:
         if all(self._component_ready(component) for component in RUNTIME_COMPONENTS):
@@ -121,7 +122,7 @@ class SharedRuntimeManager:
         """启动后台安装。已有安装任务运行时返回 False。"""
         targets = list(RUNTIME_COMPONENTS) if component == "all" else [component]
         with self._state_lock:
-            if self._install_thread and self._install_thread.is_alive():
+            if any(thread.is_alive() for thread in self._install_threads.values()):
                 return False
             for target in targets:
                 self._states[target] = {
@@ -129,59 +130,56 @@ class SharedRuntimeManager:
                     "phase": "waiting",
                     "error": None,
                 }
-            self._install_thread = threading.Thread(
-                target=self._install_targets_safely,
-                args=(targets, force),
-                name="shared-runtime-install",
-                daemon=True,
-            )
-            self._install_thread.start()
+            # 每个组件一个线程，彼此独立并行；各自的临时目录与目标目录互不重叠。
+            threads = {
+                target: threading.Thread(
+                    target=self._install_target_safely,
+                    args=(target, force),
+                    name=f"shared-runtime-install-{target}",
+                    daemon=True,
+                )
+                for target in targets
+            }
+            self._install_threads = threads
+            for thread in threads.values():
+                thread.start()
         return True
 
-    def _install_targets_safely(
-        self, targets: list[RuntimeComponent], force: bool
-    ) -> None:
-        with self._install_lock:
-            for component in targets:
-                try:
-                    self._install_component(component, force=force)
-                except Exception as exc:
-                    still_ready = self._component_ready(component)
-                    self._set_state(
-                        component,
-                        status="ready" if still_ready else "error",
-                        phase=None,
-                        error=str(exc),
-                    )
-                    self.logger.warning("共享%s运行时安装失败: %s", component, exc)
+    def _install_target_safely(self, component: RuntimeComponent, force: bool) -> None:
+        try:
+            self._install_component(component, force=force)
+        except Exception as exc:
+            # _install_component 已把失败写入状态；这里只记日志，不覆盖状态。
+            self.logger.warning("共享%s运行时安装失败: %s", component, exc)
 
     def _install_component(self, component: RuntimeComponent, force: bool) -> None:
-        if not force and self._component_ready(component):
+        with self._component_locks[component]:
+            if not force and self._component_ready(component):
+                self._set_state(component, status="ready", phase=None, error=None)
+                return
+            self._set_state(component, status="installing", phase="preparing", error=None)
+            try:
+                if component == "python":
+                    self._install_python()
+                elif component == "node":
+                    self._install_node()
+                else:
+                    self._install_shell()
+            except Exception as exc:
+                still_ready = self._component_ready(component)
+                self._set_state(
+                    component,
+                    status="ready" if still_ready else "error",
+                    phase=None,
+                    error=str(exc),
+                )
+                raise
             self._set_state(component, status="ready", phase=None, error=None)
-            return
-        self._set_state(component, status="installing", phase="preparing", error=None)
-        try:
-            if component == "python":
-                self._install_python()
-            elif component == "node":
-                self._install_node()
-            else:
-                self._install_shell()
-        except Exception as exc:
-            still_ready = self._component_ready(component)
-            self._set_state(
-                component,
-                status="ready" if still_ready else "error",
-                phase=None,
-                error=str(exc),
-            )
-            raise
-        self._set_state(component, status="ready", phase=None, error=None)
 
     def get_status(self) -> dict[str, Any]:
         with self._state_lock:
             states = {key: value.copy() for key, value in self._states.items()}
-            busy = bool(self._install_thread and self._install_thread.is_alive())
+            busy = any(thread.is_alive() for thread in self._install_threads.values())
 
         shell = self.shell
         names = {
@@ -195,6 +193,9 @@ class SharedRuntimeManager:
             ready = self._component_ready(component)
             if state["status"] not in {"installing", "error"}:
                 state["status"] = "ready" if ready else "not_installed"
+            # 组件当前可用时，上次失败的报错已无意义，不再展示。
+            if state["status"] == "ready":
+                state["error"] = None
             components.append({
                 "id": component,
                 "name": names[component],
@@ -344,13 +345,24 @@ class SharedRuntimeManager:
         official_url = (
             f"https://github.com/PowerShell/PowerShell/releases/download/v{POWERSHELL_VERSION}/{name}"
         )
-        mirror_url = (
-            "https://mirror.nju.edu.cn/github-release/PowerShell/PowerShell/"
-            f"v{POWERSHELL_VERSION}%20Release%20of%20PowerShell/{name}"
+        # 南大与南科大镜像都按 "vX.Y.Z Release of PowerShell" 目录名同步 GitHub release；
+        # 单个镜像会随上游清理旧版本而短暂 404，串联多个镜像 + 官方源逐个回退。
+        release_dir = f"v{POWERSHELL_VERSION}%20Release%20of%20PowerShell"
+        nju_url = (
+            f"https://mirror.nju.edu.cn/github-release/PowerShell/PowerShell/{release_dir}/{name}"
         )
-        urls = self._ordered_download_urls(
-            "SELPA_RUNTIME_POWERSHELL_URL", mirror_url, official_url,
+        sustech_url = (
+            f"https://mirrors.sustech.edu.cn/github-release/PowerShell/PowerShell/{release_dir}/{name}"
         )
+        custom_url = os.environ.get("SELPA_RUNTIME_POWERSHELL_URL", "").strip()
+        if custom_url:
+            urls = [custom_url, nju_url, sustech_url, official_url]
+        elif os.environ.get("SELPA_RUNTIME_MIRROR", DEFAULT_MIRROR_PREFERENCE).lower() in {
+            "official", "global", "none", "off",
+        }:
+            urls = [official_url, nju_url, sustech_url]
+        else:
+            urls = [nju_url, sustech_url, official_url]
         self.root.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="shell-install-", dir=self.root) as temp_name:
             temp = Path(temp_name)
@@ -498,6 +510,27 @@ class SharedRuntimeManager:
                 detail = cls._decode_process_output(result.stderr or result.stdout)
                 raise RuntimeError(f"运行时验证失败: {display_name}: {detail[-500:]}")
 
+    @staticmethod
+    def _retry_on_file_lock(operation, description: str):
+        # Windows 上杀软/Defender 实时扫描或残留的 node.exe/python.exe 进程会
+        # 短暂占用目录，使 rename/move/rmtree 抛 WinError 5 (PermissionError)。
+        # 这类占用通常是瞬时的，短时退避重试即可成功；彻底失败时给出可操作提示。
+        last_error: Exception | None = None
+        for attempt in range(8):
+            try:
+                return operation()
+            except PermissionError as exc:
+                # WinError 5 拒绝访问、WinError 32 文件被占用，都是可重试的锁。
+                if getattr(exc, "winerror", None) not in (5, 32, None):
+                    raise
+                last_error = exc
+                time.sleep(min(2.0, 0.15 * (2 ** attempt)))
+        raise RuntimeError(
+            f"替换运行环境失败：{description} 持续被占用（{last_error}）。"
+            "请关闭正在使用该运行时的程序（如残留的 node.exe/python.exe）"
+            "或暂时退出杀毒软件后重试。"
+        ) from last_error
+
     def _replace_directory(self, source: Path, destination: Path) -> None:
         # Validate all move/delete targets before replacing a managed runtime.
         source, destination = source.resolve(), destination.resolve()
@@ -507,17 +540,29 @@ class SharedRuntimeManager:
         backup = destination.with_name(f".{destination.name}-backup-{uuid.uuid4().hex}")
         had_destination = destination.exists()
         if had_destination:
-            destination.rename(backup)
+            self._retry_on_file_lock(
+                lambda: destination.rename(backup), f"移动 {destination.name}"
+            )
         try:
-            shutil.move(str(source), str(destination))
+            self._retry_on_file_lock(
+                lambda: shutil.move(str(source), str(destination)),
+                f"安装 {destination.name}",
+            )
         except Exception:
             if destination.exists():
-                shutil.rmtree(destination)
+                self._retry_on_file_lock(
+                    lambda: shutil.rmtree(destination),
+                    f"清理 {destination.name}",
+                )
             if had_destination and backup.exists():
-                backup.rename(destination)
+                self._retry_on_file_lock(
+                    lambda: backup.rename(destination), f"回滚 {destination.name}"
+                )
             raise
         if backup.exists():
-            shutil.rmtree(backup)
+            self._retry_on_file_lock(
+                lambda: shutil.rmtree(backup), f"清理旧版 {destination.name}"
+            )
 
 
 shared_runtime = SharedRuntimeManager()
