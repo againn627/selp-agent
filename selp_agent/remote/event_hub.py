@@ -43,9 +43,15 @@ class RunEventHub:
             q.put(event)
 
     def close(self, session_id: str) -> None:
-        """run 结束时清理该 session 的订阅集合。"""
+        """run 结束时通知所有订阅者结束，并清理该 session 的订阅集合。
+
+        必须向队列投 None：session_stream 阻塞在 q.get()，只 pop 订阅引用
+        不会唤醒它，手机端会一直卡在"处理中"（尤其订阅建立在 finished 之后时）。
+        """
         with self._lock:
-            self._subscribers.pop(session_id, None)
+            subscribers = self._subscribers.pop(session_id, None) or ()
+        for q in subscribers:
+            q.put(None)
 
 
 # 全局单例，与 BackendApp 生命周期解耦（纯内存，重启自然消失）。
