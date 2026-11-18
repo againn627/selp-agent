@@ -6,8 +6,6 @@
 
 .remote-settings .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; font-size: var(--font-sm); white-space: nowrap; }
 
-.remote-settings__notice { margin: 0 0 14px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-surface1); color: var(--text-sub); font-size: var(--font-sm); }
-
 /* 标题旁问号：hover/focus 显示详细说明 */
 .remote-settings__title { display: inline-flex; align-items: center; gap: 6px; }
 .remote-settings__help { position: relative; display: inline-flex; align-items: center; color: var(--text-dim); cursor: help; outline: none; }

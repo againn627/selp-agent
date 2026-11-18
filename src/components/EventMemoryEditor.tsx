@@ -19,7 +19,6 @@ export default function EventMemoryEditor() {
   const [draft, setDraft] = useState<EventMemory | null>(null)
   const [thread, setThread] = useState<EventMemoryThreadDetail | null>(null)
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const showConfirm = useUIStore((state) => state.showConfirm)
   const showNotice = useUIStore((state) => state.showNotice)
@@ -54,7 +53,6 @@ export default function EventMemoryEditor() {
 
   const open = async (id: string) => {
     setError('')
-    setNotice('')
     try {
       const item = await api.getEventMemory(id)
       setSelected(item)
@@ -82,7 +80,6 @@ export default function EventMemoryEditor() {
   const closeEditor = () => {
     setDraft(null)
     setError('')
-    setNotice('')
   }
 
   // 收起整个右侧（事件链 + 编辑），回到单列列表。
@@ -91,7 +88,6 @@ export default function EventMemoryEditor() {
     setDraft(null)
     setThread(null)
     setError('')
-    setNotice('')
   }
 
   const save = async () => {
@@ -102,7 +98,7 @@ export default function EventMemoryEditor() {
       const item = await api.saveEventMemory(selected.id, draft)
       setSelected(item)
       setDraft({ ...item })
-      setNotice('事件已保存')
+      showNotice('事件已保存')
       await reload()
     } catch (reason) {
       setError(String(reason))
@@ -238,6 +234,5 @@ export default function EventMemoryEditor() {
       </div>}
     </div>}
     {error && <p className="memory-message memory-message--error">{error}</p>}
-    {notice && <p className="memory-message memory-message--success">{notice}</p>}
   </div>
 }

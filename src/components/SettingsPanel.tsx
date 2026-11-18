@@ -85,7 +85,6 @@ export default function SettingsPanel() {
   const [memoryLoading, setMemoryLoading] = useState(false)
   const [memorySaving, setMemorySaving] = useState<MemoryScope | null>(null)
   const [memoryError, setMemoryError] = useState('')
-  const [memoryNotice, setMemoryNotice] = useState('')
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatus | null>(null)
   const [runtimeError, setRuntimeError] = useState('')
   const [runtimeAction, setRuntimeAction] = useState<RuntimeComponentId | null>(null)
@@ -162,7 +161,6 @@ export default function SettingsPanel() {
     let disposed = false
     setMemoryLoading(true)
     setMemoryError('')
-    setMemoryNotice('')
     void api.getMemories(projectId)
       .then((overview) => {
         if (disposed) return
@@ -271,12 +269,11 @@ export default function SettingsPanel() {
   const handleSaveMemory = async (scope: MemoryScope) => {
     setMemorySaving(scope)
     setMemoryError('')
-    setMemoryNotice('')
     try {
       const result = await api.saveMemory(scope, memoryDrafts[scope], memoryProjectId || currentProjectHashId || 'default', memoryOverview?.[scope].revision)
       setMemoryOverview((overview) => overview ? { ...overview, [scope]: result.memory } : overview)
       setMemoryDrafts((drafts) => ({ ...drafts, [scope]: result.memory.content }))
-      setMemoryNotice(`${scope === 'global' ? '全局' : '项目'}记忆已保存`)
+      showNotice(`${scope === 'global' ? '全局' : '项目'}记忆已保存`)
     } catch (error) {
       setMemoryError(error instanceof Error ? error.message : '无法保存记忆')
     } finally {
@@ -289,7 +286,7 @@ export default function SettingsPanel() {
     setMemoryError('')
     try {
       await saveAppConfig({ memory: { automatic_enabled: enabled } })
-      setMemoryNotice(enabled ? '自动记忆已开启' : '自动记忆已关闭')
+      showNotice(enabled ? '自动记忆已开启' : '自动记忆已关闭')
       if (currentSessionId) await refreshContextTokens(currentSessionId)
     } catch (reason) {
       setMemoryError(reason instanceof Error ? reason.message : '切换记忆模式失败')
@@ -508,11 +505,10 @@ export default function SettingsPanel() {
                   loading={memoryLoading}
                   saving={memorySaving}
                   error={memoryError}
-                  notice={memoryNotice}
                   automaticEnabled={config?.memory?.automatic_enabled ?? true}
                   toggleSaving={memoryToggleSaving}
                   onAutomaticChange={(enabled) => { void handleAutomaticMemoryChange(enabled) }}
-                  onScopeChange={(scope) => { setMemoryScope(scope); setMemoryError(''); setMemoryNotice('') }}
+                  onScopeChange={(scope) => { setMemoryScope(scope); setMemoryError('') }}
                   onProjectChange={handleMemoryProjectChange}
                   onDraftChange={(scope, content) => setMemoryDrafts((drafts) => ({ ...drafts, [scope]: content }))}
                   onSave={(scope) => { void handleSaveMemory(scope) }}
@@ -599,7 +595,7 @@ export default function SettingsPanel() {
   )
 }
 
-function MemorySettings({ overview, projects, projectId, scope, drafts, loading, saving, error, notice, automaticEnabled, toggleSaving, onAutomaticChange, onProjectChange, onScopeChange, onDraftChange, onSave }: {
+function MemorySettings({ overview, projects, projectId, scope, drafts, loading, saving, error, automaticEnabled, toggleSaving, onAutomaticChange, onProjectChange, onScopeChange, onDraftChange, onSave }: {
   overview: MemoryOverview | null
   projects: ProjectConfig[]
   projectId: string
@@ -608,7 +604,6 @@ function MemorySettings({ overview, projects, projectId, scope, drafts, loading,
   loading: boolean
   saving: MemoryScope | null
   error: string
-  notice: string
   automaticEnabled: boolean
   toggleSaving: boolean
   onAutomaticChange: (enabled: boolean) => void
@@ -641,7 +636,6 @@ function MemorySettings({ overview, projects, projectId, scope, drafts, loading,
         <button className={`memory-scope-tab ${scope === 'events' ? 'memory-scope-tab--active' : ''}`} onClick={() => onScopeChange('events')} role="tab" aria-selected={scope === 'events'}>事件记忆</button>
       </div>
       {error && <div className="memory-message memory-message--error">{error}</div>}
-      {notice && <div className="memory-message memory-message--success">{notice}</div>}
       {scope === 'events' ? <EventMemoryEditor /> : !overview && loading ? <div className="runtime-loading">正在加载记忆...</div> : (
         <div className="memory-editor" role="tabpanel">
           <div className="memory-editor__meta">

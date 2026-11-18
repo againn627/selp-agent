@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ChevronDown, LoaderCircle, Play, Square } from 'lucide-react'
 import * as api from '@/services/api'
 import type { ServiceCapability, ServiceConfig, ServiceStatus } from '@/types'
+import { useUIStore } from '@/stores/uiStore'
 
 /**
  * 外部服务配置区（按能力 kind 复用）。
@@ -14,8 +15,9 @@ export default function ServiceSettings({ kind }: { kind: string }) {
   const [config, setConfig] = useState<ServiceConfig | null>(null)
   const [status, setStatus] = useState<ServiceStatus | null>(null)
   const [error, setError] = useState('')
-  // 启停、测试连接的结果一律显示在按钮旁边，点哪儿就在哪儿出结果
-  const [feedback, setFeedback] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null)
+  // 错误留在按钮旁供排查；成功结果走全局 toast。
+  const [feedback, setFeedback] = useState<string>('')
+  const showNotice = useUIStore((state) => state.showNotice)
   const [busy, setBusy] = useState(false)
   const [testing, setTesting] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -28,7 +30,7 @@ export default function ServiceSettings({ kind }: { kind: string }) {
     if (aliveRef.current && next) {
       setStatus(next)
       // 轮询发现服务已恢复，就把上一次“连不上”的旧结果收走，避免状态和提示对着干
-      if (next.healthy) setFeedback((current) => (current?.tone === 'error' ? null : current))
+      if (next.healthy) setFeedback('')
     }
     return next
   }, [kind])
@@ -58,7 +60,7 @@ export default function ServiceSettings({ kind }: { kind: string }) {
 
   const save = async () => {
     if (!config) return
-    setSaving(true); setError(''); setFeedback(null)
+    setSaving(true); setError(''); setFeedback('')
     try {
       setConfig(await api.saveServiceConfig(kind, {
         base_url: config.base_url, token: config.token,
@@ -67,29 +69,30 @@ export default function ServiceSettings({ kind }: { kind: string }) {
         stop_command: config.stop_command, timeout: config.timeout,
       }))
       setSaved(true)
+      showNotice('配置已保存')
       void poll()
     } catch (err) {
-      setFeedback({ tone: 'error', text: err instanceof Error ? err.message : '保存失败' })
+      setFeedback(err instanceof Error ? err.message : '保存失败')
     } finally { setSaving(false) }
   }
 
   const run = async (action: 'start' | 'stop') => {
-    setBusy(true); setError(''); setFeedback(null)
+    setBusy(true); setError(''); setFeedback('')
     try {
       const result = action === 'start' ? await api.startService(kind) : await api.stopService(kind)
       setStatus(result)
-      setFeedback({ tone: 'ok', text: result.message })
+      showNotice(result.message)
       // 用户主动点启动，就地把服务准备好（加载模型），不用等第一次说话才加载
       if (action === 'start' && result.reachable) void api.warmupService(kind).catch(() => undefined)
     } catch (err) {
-      setFeedback({ tone: 'error', text: err instanceof Error ? err.message : '操作失败' })
+      setFeedback(err instanceof Error ? err.message : '操作失败')
       void poll()
     } finally { setBusy(false) }
   }
 
   const testConnection = async () => {
     if (!config) return
-    setTesting(true); setError(''); setFeedback(null)
+    setTesting(true); setError(''); setFeedback('')
     try {
       // 用表单当前值测试，不必先保存；改了地址也能直接验证
       const next = await api.testService(kind, {
@@ -99,11 +102,11 @@ export default function ServiceSettings({ kind }: { kind: string }) {
         timeout: config.timeout,
       })
       setStatus(next)
-      if (next.healthy) setFeedback({ tone: 'ok', text: '连接正常' })
-      else if (next.reachable) setFeedback({ tone: 'error', text: next.error || '地址可达，但健康检查未通过' })
-      else setFeedback({ tone: 'error', text: '连不上，确认地址和令牌，并确认服务已启动' })
+      if (next.healthy) showNotice('连接正常')
+      else if (next.reachable) setFeedback(next.error || '地址可达，但健康检查未通过')
+      else setFeedback('连不上，确认地址和令牌，并确认服务已启动')
     } catch (err) {
-      setFeedback({ tone: 'error', text: err instanceof Error ? err.message : '测试失败' })
+      setFeedback(err instanceof Error ? err.message : '测试失败')
     } finally { setTesting(false) }
   }
 
@@ -202,9 +205,7 @@ export default function ServiceSettings({ kind }: { kind: string }) {
           )}
 
           <div className="service-form__footer">
-            {feedback && (
-              <span className={`service-form__feedback service-form__feedback--${feedback.tone}`}>{feedback.text}</span>
-            )}
+            {feedback && <span className="service-form__feedback service-form__feedback--error">{feedback}</span>}
             <button className="btn btn--secondary" disabled={testing || busy} onClick={() => void testConnection()}>
               {testing ? '测试中' : '测试连接'}
             </button>

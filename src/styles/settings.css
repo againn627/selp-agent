@@ -922,12 +922,6 @@ html[data-background='on'] .settings-panel {
   color: var(--red);
 }
 
-.memory-message--success {
-  border-color: rgba(25, 131, 103, 0.22);
-  background: rgba(25, 131, 103, 0.06);
-  color: var(--green);
-}
-
 .memory-editor {
   min-width: 0;
   padding: 13px;
@@ -1330,7 +1324,6 @@ html[data-background='on'] .settings-panel {
   overflow-wrap: anywhere;
 }
 
-.service-form__feedback--ok { color: var(--green); }
 .service-form__feedback--error { color: var(--red); }
 
 @media (max-width: 760px) {

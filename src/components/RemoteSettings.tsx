@@ -16,7 +16,7 @@ export default function RemoteSettings() {
   const [ttlDraft, setTtlDraft] = useState('24')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
+  const showNotice = useUIStore((state) => state.showNotice)
   const mounted = useRef(false)
 
   const load = async () => {
@@ -32,10 +32,6 @@ export default function RemoteSettings() {
   }
   useEffect(() => { mounted.current = true; void load(); return () => { mounted.current = false } }, [])
 
-  const flash = (message: string) => {
-    setNotice(message)
-    window.setTimeout(() => { if (mounted.current) setNotice('') }, 2500)
-  }
   const run = async (task: () => Promise<unknown>, done?: (result: any) => void) => {
     if (busy) return
     setBusy(true); setError('')
@@ -51,21 +47,21 @@ export default function RemoteSettings() {
 
   const generate = () => run(
     () => api.generateRemoteCode(),
-    (result) => { setCode(result.code || ''); setShowCode(true); flash('新访问码已生成，请妥善保存') },
+    (result) => { setCode(result.code || ''); setShowCode(true); showNotice('新访问码已生成，请妥善保存') },
   )
   const revoke = () => useUIStore.getState().showConfirm({
     message: '清空访问码？所有已登录的手机设备会立即下线。',
     danger: true,
-    onConfirm: () => { void run(() => api.clearRemoteCode(), () => { setCode(''); setShowCode(false); flash('访问码已清空') }) },
+    onConfirm: () => { void run(() => api.clearRemoteCode(), () => { setCode(''); setShowCode(false); showNotice('访问码已清空') }) },
   })
   const toggle = (enabled: boolean) => run(() => api.setRemoteEnabled(enabled))
   const saveTtl = () => {
     const hours = Number(ttlDraft)
     if (!Number.isInteger(hours) || hours < 1 || hours > 720) { setError('令牌有效期需为 1–720 的整数小时'); return }
-    void run(() => api.setRemoteTtl(hours), () => flash('令牌有效期已保存'))
+    void run(() => api.setRemoteTtl(hours), () => showNotice('令牌有效期已保存'))
   }
   const copy = async (value: string, label: string) => {
-    try { await navigator.clipboard.writeText(value); flash(`${label}已复制`) }
+    try { await navigator.clipboard.writeText(value); showNotice(`${label}已复制`) }
     catch { setError('复制失败，请手动选择复制') }
   }
 
@@ -94,7 +90,6 @@ export default function RemoteSettings() {
       </div>
 
       {error && <p className="form-dialog__error" role="alert">{error}</p>}
-      {notice && <p className="remote-settings__notice" role="status">{notice}</p>}
 
       {!status ? (
         <p className="settings-list__empty">加载中…</p>
