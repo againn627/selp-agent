@@ -40,6 +40,7 @@
 .remote-settings__address { display: flex; align-items: center; gap: 8px; }
 .remote-settings__address input { flex: 1; min-width: 200px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-base); color: var(--text); font-family: monospace; font-size: 13px; }
 .remote-settings__address input:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 9%, transparent); }
+.remote-settings__command { flex: 1; min-width: 200px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-base); color: var(--text); font-family: monospace; font-size: 13px; overflow-wrap: anywhere; }
 
 .remote-settings__ttl { display: flex; align-items: center; gap: 8px; flex: none; }
 .remote-settings__ttl input { width: 84px; padding: 6px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-base); color: var(--text); font-size: var(--font-sm); }

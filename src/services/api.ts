@@ -415,6 +415,25 @@ export interface RemoteStatus extends RemoteConfig {
   port: number
   access_address: string
   tailscale_detected: boolean
+  tailscale_running: boolean
+  https_enabled: boolean
+  https_hostname: string
+  https_exposed_port: number | null
+  serve_ports: number[]
+  serve_command: string
+  serve_off_command: string
+  authorize_url: string
+  serve_pending: boolean
+}
+export interface ServeApplyResult {
+  ok: boolean
+  exposed_port?: number
+  error?: string
+  needs_authorization?: boolean
+  authorize_url?: string
+}
+export interface RemoteActionResult extends RemoteStatus {
+  apply_result?: ServeApplyResult
 }
 export function getRemoteConfig(): Promise<RemoteConfig> {
   return get('/api/remote/config')
@@ -431,8 +450,12 @@ export function setRemoteCode(code: string): Promise<RemoteConfig> {
 export function clearRemoteCode(): Promise<RemoteConfig> {
   return del('/api/remote/access-code')
 }
-export function setRemoteEnabled(enabled: boolean): Promise<RemoteConfig> {
+export function setRemoteEnabled(enabled: boolean): Promise<RemoteActionResult> {
   return put('/api/remote/enabled', { enabled })
+}
+/** 重试配置/撤销 Serve（不改启用开关本身）。 */
+export function applyRemoteServe(enabled: boolean): Promise<RemoteActionResult> {
+  return post('/api/remote/serve/apply', { enabled })
 }
 export function setRemoteTtl(hours: number): Promise<RemoteConfig> {
   return put('/api/remote/ttl', { hours })

@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, CheckCircle2, CircleHelp, Copy, Eye, EyeOff, LoaderCircle, RefreshCw, Trash2 } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, CircleHelp, Copy, ExternalLink, Eye, EyeOff, LoaderCircle, RefreshCw, Trash2 } from 'lucide-react'
 import * as api from '@/services/api'
-import type { RemoteStatus } from '@/services/api'
+import type { RemoteStatus, ServeApplyResult } from '@/services/api'
 import { useUIStore } from '@/stores/uiStore'
 import '@/styles/interactions.css'
 import '@/styles/remoteSettings.css'
 
-const HELP_TEXT = '手机需安装 Tailscale 并登录同一网络才能访问上方地址；这是 Tailscale 私有网络，出门在外只要有网也能用，比直接暴露公网更安全。在手机浏览器打开后选「添加到主屏幕」，即可像 App 一样使用。开启或关闭远程访问会在重启应用后生效。访问码等同于本机操作权限，请勿外泄。'
+const HELP_TEXT = '手机需安装 Tailscale 并登录同一网络。开启「远程访问」后应用会自动通过 Tailscale Serve 配置 HTTPS，立即生效、无需重启；首次使用需在网页授权一次 Serve 功能（按页面提示操作）。HTTPS 是手机系统通知和录音的前提。在手机浏览器打开访问地址后选「添加到主屏幕」，即可像 App 一样使用。访问码等同于本机操作权限，请勿外泄。'
 
-/** 远程访问设置：管理访问码、启用开关、令牌有效期，并检测监听是否生效。 */
+/** 远程访问设置：管理访问码、启用开关、令牌有效期，并展示 HTTPS（Tailscale Serve）配置状态。 */
 export default function RemoteSettings() {
   const [status, setStatus] = useState<RemoteStatus | null>(null)
   const [code, setCode] = useState('')
@@ -16,6 +16,7 @@ export default function RemoteSettings() {
   const [ttlDraft, setTtlDraft] = useState('24')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [applyResult, setApplyResult] = useState<ServeApplyResult | null>(null)
   const showNotice = useUIStore((state) => state.showNotice)
   const mounted = useRef(false)
 
@@ -32,7 +33,7 @@ export default function RemoteSettings() {
   }
   useEffect(() => { mounted.current = true; void load(); return () => { mounted.current = false } }, [])
 
-  const run = async (task: () => Promise<unknown>, done?: (result: any) => void) => {
+  const run = async (task: () => Promise<any>, done?: (result: any) => void) => {
     if (busy) return
     setBusy(true); setError('')
     try {
@@ -54,7 +55,33 @@ export default function RemoteSettings() {
     danger: true,
     onConfirm: () => { void run(() => api.clearRemoteCode(), () => { setCode(''); setShowCode(false); showNotice('访问码已清空') }) },
   })
-  const toggle = (enabled: boolean) => run(() => api.setRemoteEnabled(enabled))
+  /** 开关远程访问：后端自动配置/撤销 Serve，立即生效。 */
+  const toggle = (enabled: boolean) => run(
+    () => api.setRemoteEnabled(enabled),
+    (result) => {
+      setApplyResult(result.apply_result ?? null)
+      if (result.apply_result?.ok && enabled) showNotice('HTTPS 已自动开启，手机地址已更新')
+    },
+  )
+  /** 重试配置 HTTPS（不改启用开关）；未启用时仅刷新状态。 */
+  const retry = () => {
+    if (!status?.enabled) { void run(() => Promise.resolve()); return }
+    void run(
+      () => api.applyRemoteServe(true),
+      (result) => {
+        setApplyResult(result.apply_result ?? null)
+        if (result.apply_result?.ok) showNotice('HTTPS 已自动开启，手机地址已更新')
+      },
+    )
+  }
+  /** 用系统浏览器打开一次性授权页，避免落在内置浏览器里。 */
+  const openAuthorize = () => {
+    const url = applyResult?.authorize_url || status?.authorize_url
+    if (!url) return
+    void Promise.resolve(window.electronAPI?.openExternal(url))
+      .then(() => showNotice('已用浏览器打开授权页面，开启后回到这里点「重试」'))
+      .catch(() => setError('打开浏览器失败，请手动复制下方授权链接访问'))
+  }
   const saveTtl = () => {
     const hours = Number(ttlDraft)
     if (!Number.isInteger(hours) || hours < 1 || hours > 720) { setError('令牌有效期需为 1–720 的整数小时'); return }
@@ -65,13 +92,75 @@ export default function RemoteSettings() {
     catch { setError('复制失败，请手动选择复制') }
   }
 
-  /** 紧凑状态：图标 + 文案，跟在「启用远程访问」标题后。 */
+  /** 开关旁紧凑状态：看 HTTPS 是否已配好，而不是监听地址。 */
   const statusBadge = () => {
     if (!status?.enabled) return null
-    if (status.needs_restart) {
-      return <span className="remote-settings__badge remote-settings__badge--warn" title="需完全退出并重新打开 Selp Agent，后端才会监听远程地址；当前手机还连不上。"><AlertTriangle size={13} />重启后生效</span>
+    if (status.https_enabled) return <span className="remote-settings__badge remote-settings__badge--ok"><CheckCircle2 size={13} />当前已生效</span>
+    if (status.serve_pending || applyResult?.needs_authorization || (applyResult && !applyResult.ok)) {
+      return <span className="remote-settings__badge remote-settings__badge--warn"><AlertTriangle size={13} />HTTPS 待配置</span>
     }
     return <span className="remote-settings__badge remote-settings__badge--ok"><CheckCircle2 size={13} />当前已生效</span>
+  }
+
+  /** HTTPS 状态徽章：检测 Tailscale Serve 是否已把当前端口代理成 HTTPS。 */
+  const httpsBadge = () => {
+    if (!status) return null
+    if (status.https_enabled) {
+      const exposed = status.https_exposed_port ?? 443
+      return <span className="remote-settings__badge remote-settings__badge--ok" title={`对外 HTTPS 端口 ${exposed}`}><CheckCircle2 size={13} />HTTPS {exposed} 已生效</span>
+    }
+    if (!status.tailscale_running) {
+      return <span className="remote-settings__badge remote-settings__badge--warn"><AlertTriangle size={13} />Tailscale 未运行</span>
+    }
+    return <span className="remote-settings__badge remote-settings__badge--warn"><AlertTriangle size={13} />待开启 HTTPS</span>
+  }
+
+  /** 访问地址下方的 HTTPS 引导区：授权 / 失败重试 / 正常提示。 */
+  const httpsGuide = () => {
+    if (!status) return null
+    if (status.https_enabled) {
+      return <p className="remote-settings__hint">HTTPS 已生效。系统通知和手机录音需要 HTTPS，现在可以使用了。服务在后台持续生效，重启电脑后也会自动恢复。</p>
+    }
+    if (!status.tailscale_running) {
+      return (
+        <>
+          <p className="remote-settings__hint">未检测到 Tailscale 连接。请先在电脑上安装 Tailscale 并登录，确认系统托盘已连接，再点「重新检测」。</p>
+          <div className="remote-settings__address">
+            <button type="button" className="btn btn--secondary" disabled={busy} onClick={retry}><RefreshCw size={14} />重新检测</button>
+          </div>
+        </>
+      )
+    }
+    if (applyResult?.needs_authorization) {
+      return (
+        <>
+          <p className="remote-settings__hint"><AlertTriangle size={14} /> Tailscale Serve 需要在网页授权一次（整个网络只需一次）。点击下方按钮用系统浏览器打开授权页，开启后回来点「我授权好了，重试」。</p>
+          <div className="remote-settings__address">
+            <button type="button" className="btn btn--primary" disabled={busy} onClick={openAuthorize}><ExternalLink size={14} />用浏览器打开授权页</button>
+            <button type="button" className="btn btn--secondary" disabled={busy} onClick={retry}><RefreshCw size={14} />我授权好了，重试</button>
+          </div>
+          <p className="remote-settings__hint">若浏览器没自动打开，请手动复制此链接访问：<code>{applyResult.authorize_url || status.authorize_url}</code></p>
+        </>
+      )
+    }
+    if (applyResult && !applyResult.ok) {
+      return (
+        <>
+          <p className="remote-settings__hint"><AlertTriangle size={14} /> HTTPS 配置失败：{applyResult.error}</p>
+          <div className="remote-settings__address">
+            <button type="button" className="btn btn--secondary" disabled={busy} onClick={retry}><RefreshCw size={14} />重试</button>
+          </div>
+        </>
+      )
+    }
+    return (
+      <>
+        <p className="remote-settings__hint">开启「启用远程访问」后会自动配置 HTTPS，立即生效、无需重启。系统通知和手机录音需要 HTTPS。</p>
+        <div className="remote-settings__address">
+          <button type="button" className="btn btn--secondary" disabled={busy} onClick={retry}><RefreshCw size={14} />重新检测 / 配置</button>
+        </div>
+      </>
+    )
   }
 
   return (
@@ -98,14 +187,14 @@ export default function RemoteSettings() {
           <div className="remote-settings__row">
             <div className="remote-settings__info">
               <strong className="remote-settings__row-title">启用远程访问 {statusBadge()}</strong>
-              <span>开启后手机可在同一 Tailscale 网络内访问</span>
+              <span>开启后自动配置 HTTPS，手机可在同一 Tailscale 网络内访问</span>
             </div>
             <button
               type="button"
               className={`btn ${status.enabled ? 'btn--primary' : 'btn--secondary'}`}
               disabled={busy || !status.has_access_code}
               onClick={() => toggle(!status.enabled)}
-            >{status.enabled ? '已启用' : '未启用'}</button>
+            >{busy ? <LoaderCircle className="form-dialog__spinner" size={14} /> : null}{status.enabled ? '已启用' : '未启用'}</button>
           </div>
 
           <div className="remote-settings__row remote-settings__row--stack">
@@ -145,7 +234,7 @@ export default function RemoteSettings() {
 
           <div className="remote-settings__row remote-settings__row--stack">
             <div className="remote-settings__info">
-              <strong>访问地址</strong>
+              <strong>访问地址 {httpsBadge()}</strong>
               <span>手机连接同一 Tailscale 网络后，用浏览器打开此地址，输入访问码即可</span>
             </div>
             <div className="remote-settings__address">
@@ -159,9 +248,7 @@ export default function RemoteSettings() {
                 <Copy size={14} />复制
               </button>
             </div>
-            {!status.tailscale_detected && (
-              <p className="remote-settings__hint">未检测到本机 Tailscale 地址，上方为占位示例。请确认 Tailscale 已安装并登录，再重新打开本页。</p>
-            )}
+            {httpsGuide()}
           </div>
 
           <div className="remote-settings__row">
