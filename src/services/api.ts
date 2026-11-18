@@ -406,6 +406,38 @@ export const listInteractions = (sessionId: string) => get<{requests: import('@/
 export interface PendingInteraction { id: string; session_id: string; title: string; created_at: number }
 export const listPendingInteractions = () => get<{requests: PendingInteraction[]}>('/api/interactions/pending')
 export const respondInteraction = (sessionId: string, id: string, status: string, values: Record<string, unknown>, note = '') => post(`/api/sessions/${sessionId}/interactions/${id}`, {status, values, note})
+// ─── 远程访问 ────────────────────────────────
+export interface RemoteConfig { enabled: boolean; has_access_code: boolean; token_ttl_hours: number; version: number }
+export interface RemoteStatus extends RemoteConfig {
+  listen_all: boolean
+  effectively_listening: boolean
+  needs_restart: boolean
+  port: number
+  access_address: string
+  tailscale_detected: boolean
+}
+export function getRemoteConfig(): Promise<RemoteConfig> {
+  return get('/api/remote/config')
+}
+export function getRemoteStatus(): Promise<RemoteStatus> {
+  return get('/api/remote/status')
+}
+export function generateRemoteCode(): Promise<RemoteConfig & { code: string }> {
+  return post('/api/remote/access-code')
+}
+export function setRemoteCode(code: string): Promise<RemoteConfig> {
+  return put('/api/remote/access-code', { code })
+}
+export function clearRemoteCode(): Promise<RemoteConfig> {
+  return del('/api/remote/access-code')
+}
+export function setRemoteEnabled(enabled: boolean): Promise<RemoteConfig> {
+  return put('/api/remote/enabled', { enabled })
+}
+export function setRemoteTtl(hours: number): Promise<RemoteConfig> {
+  return put('/api/remote/ttl', { hours })
+}
+
 export const listCredentials = () => get<{credentials: import('@/types').Credential[]}>('/api/credentials')
 export const getCredential = (id: string) => get<import('@/types').Credential>(`/api/credentials/${id}`)
 export const saveCredential = (value: Omit<import('@/types').Credential, 'id'> & {credential_id?: string}) => post('/api/credentials', value)

@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import type { SearchHit } from '@/services/api'
-export type SettingsTab = 'providers' | 'projects' | 'archived' | 'memory' | 'skills' | 'general' | 'runtime' | 'credentials' | 'speech'
+export type SettingsTab = 'providers' | 'projects' | 'archived' | 'memory' | 'skills' | 'general' | 'runtime' | 'credentials' | 'speech' | 'remote'
 export type MemorySection = 'content' | 'activity'
 
 interface ConfirmConfig {

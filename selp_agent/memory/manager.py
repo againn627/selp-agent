@@ -494,24 +494,41 @@ class MemoryManager:
 
     @classmethod
     def _estimate_prompt_tokens(cls, messages: list[dict[str, Any]]) -> int:
-        """估算已经组装好的模型消息，文本和图片使用统一口径。"""
+        """估算已经组装好的模型消息，文本和图片使用统一口径。
+
+        只累加模型真正会读到的文本内容：各 role 的正文、工具调用的函数名与参数。
+        不再把整条消息 json.dumps 后计数——那样会把 role / tool_call_id / 引号 /
+        花括号等 JSON 结构外壳也算进去，长会话里可虚高 14% 以上，导致过早压缩。
+        图片不按正文计价，仍按固定单价单独记账。
+        """
         total = 0
         image_count = 0
         for message in messages:
-            normalized = dict(message)
-            content = normalized.get("content", "")
+            content = message.get("content", "")
             if isinstance(content, list):
-                parts: list[dict[str, Any]] = []
+                # 多模态正文：文本片段按 text 计数，图片片段只数张数、按单价记账。
                 for part in content:
                     if not isinstance(part, dict):
                         continue
                     if part.get("type") == "image_url":
                         image_count += 1
-                        parts.append({"type": "image_url", "image_url": "[image]"})
                     else:
-                        parts.append(part)
-                normalized["content"] = parts
-            total += len(_tiktoken_enc.encode_ordinary(json.dumps(normalized, ensure_ascii=False)))
+                        text = part.get("text")
+                        if isinstance(text, str):
+                            total += len(_tiktoken_enc.encode_ordinary(text))
+            elif isinstance(content, str):
+                total += len(_tiktoken_enc.encode_ordinary(content))
+            # 工具调用的函数名与参数是真实发给模型的内容，需计入。
+            for tool_call in message.get("tool_calls") or []:
+                function = tool_call.get("function", {}) if isinstance(tool_call, dict) else {}
+                if not isinstance(function, dict):
+                    continue
+                name = function.get("name", "")
+                arguments = function.get("arguments", "")
+                if isinstance(name, str):
+                    total += len(_tiktoken_enc.encode_ordinary(name))
+                if isinstance(arguments, str):
+                    total += len(_tiktoken_enc.encode_ordinary(arguments))
         return total + image_count * IMAGE_TOKEN_ESTIMATE
 
     @staticmethod

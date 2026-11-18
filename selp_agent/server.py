@@ -218,9 +218,12 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="selp-agent", lifespan=lifespan)
+
+# CORS：手机端 PWA 由后端同源托管，不依赖跨域；这里只保留桌面开发端口放行。
+_default_cors = ["http://localhost:5174", "http://127.0.0.1:5174", "http://localhost:5176", "http://127.0.0.1:5176"]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5174", "http://127.0.0.1:5174", "http://localhost:5176", "http://127.0.0.1:5176"],
+    allow_origins=_default_cors,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -258,7 +261,12 @@ def status() -> dict[str, Any]:
 
 from .api import interaction, chat, codebuddy, memories, messages, providers, projects, runtime, search, sessions, settings, skills  # noqa: E402
 from .api import services as services_api  # noqa: E402
+from .remote.router import admin_router, remote_router  # noqa: E402
+from .remote.pwa import mount_pwa  # noqa: E402
+from .remote.state import get_bind_host, record_runtime_listen  # noqa: E402
 
+app.include_router(remote_router)
+app.include_router(admin_router)
 app.include_router(interaction.router)
 app.include_router(sessions.router)
 app.include_router(search.router)
@@ -273,10 +281,16 @@ app.include_router(settings.router)
 app.include_router(skills.router)
 app.include_router(services_api.router)
 
+# PWA 通配路由必须最后注册，避免吞掉 /remote/* 与 /api/* 接口。
+mount_pwa(app)
+
 
 def main() -> None:
     port = int(os.environ.get("SELPA_BACKEND_PORT", str(DEFAULT_BACKEND_PORT)))
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")
+    # 默认只监听回环；「启用远程访问」开启后监听 0.0.0.0（见 remote/state.py），重启应用生效。
+    host = get_bind_host(os.environ.get("SELPA_BACKEND_HOST") or None)
+    record_runtime_listen(host, port)
+    uvicorn.run(app, host=host, port=port, log_level="info")
 
 
 if __name__ == "__main__":

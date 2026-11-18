@@ -20,6 +20,7 @@ from .._backend_ref import get_backend
 from ..agent.loop import AgentRunner, run_agent_in_thread
 from ..agent.plan import build_plan_context, plan_needs_reset
 from ..change_tracking import ChangeRecorder
+from ..remote.event_hub import hub as event_hub
 
 
 router = APIRouter()
@@ -67,12 +68,16 @@ class _EventBridge:
         self.error_text = ""
 
     def _put(self, payload: dict) -> None:
-        self.q.put({
+        event = {
             "run_id": self.run_id,
             "project_id": self.project_id,
             "session_id": self.session_id,
             **payload,
-        })
+        }
+        self.q.put(event)
+        # 手机端 SSE 重连订阅：有订阅者就推，没有就丢弃（历史仍落 messages 表）。
+        # 桌面端仍走上面的本地 queue，行为不变。
+        event_hub.publish(self.session_id, event)
 
     def cb_thinking_start(self): self._put({"type": "thinking_start"})
     def cb_thinking_delta(self, text): self._put({"type": "thinking_delta", "text": text})
@@ -227,6 +232,9 @@ def _stream_run(
             )
             backend.run_manager.finish(run.run_id, status, error)
             event_queue.put(None)
+            # 终结事件已全部 publish，清理该 session 的订阅集合；
+            # 晚到的重连连不上订阅端点，会自然退化为只拉历史。
+            event_hub.close(session_id)
 
     threading.Thread(target=start_agent, name=f"run-{run.run_id[:8]}", daemon=True).start()
     loop = asyncio.get_running_loop()

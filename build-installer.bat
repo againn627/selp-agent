@@ -151,7 +151,7 @@ function Invoke-PackagingWithRetry {
     $attempts = 3
     for ($attempt = 1; $attempt -le $attempts; $attempt++) {
         Clear-PackagingStaging
-        Write-Host "[4/4 Packaging Windows installer - attempt $attempt/$attempts]"
+        Write-Host "[Packaging Windows installer - attempt $attempt/$attempts]"
         & npm.cmd run pack:win
         if ($LASTEXITCODE -eq 0) {
             return
@@ -190,22 +190,36 @@ try {
         $env:PATH = "$pythonDir;$env:PATH"
     }
 
+    $appProject = [System.IO.Path]::GetFullPath((Join-Path $repoRoot "..\selp-app"))
+
     Write-Host "Selp Agent Windows installer build"
     Write-Host "Repository: $repoRoot"
     Write-Host "Python: $($pythonInfo.Label) ($($pythonInfo.Version))"
     Write-Host ""
 
     Stop-ProjectElectron
-    Invoke-BuildStep $pythonInfo.Cmd @($pythonInfo.Args + @("-m", "pip", "install", "-e", ".", "pyinstaller")) "1/4 Installing Python dependencies"
-    Invoke-BuildStep "npm.cmd" @("install", "--include=dev") "2/4 Installing Node dependencies"
+    Invoke-BuildStep $pythonInfo.Cmd @($pythonInfo.Args + @("-m", "pip", "install", "-e", ".", "pyinstaller")) "1/5 Installing Python dependencies"
+    Invoke-BuildStep "npm.cmd" @("install", "--include=dev") "2/5 Installing Node dependencies"
     # 分开构建前端和后端。后端直接使用已探测到的 Python 绝对路径，
     # 避免 npm.cmd 内部由 cmd.exe 再解析裸 "python" 时因双击启动环境不同而返回 9009。
-    Invoke-BuildStep "npm.cmd" @("run", "build") "3/4 Building frontend"
+    Invoke-BuildStep "npm.cmd" @("run", "build") "3/5 Building desktop frontend"
+    # 手机端 PWA：独立项目，先装依赖再构建，产物随后端一起打包。
+    if (Test-Path -LiteralPath $appProject) {
+        Push-Location $appProject
+        try {
+            Invoke-BuildStep "npm.cmd" @("install") "4/5 Installing mobile app dependencies"
+            Invoke-BuildStep "npm.cmd" @("run", "build") "4/5 Building mobile PWA"
+        } finally {
+            Pop-Location
+        }
+    } else {
+        Write-Host "[4/5 Building mobile PWA] skipped: $appProject not found" -ForegroundColor Yellow
+    }
     Invoke-BuildStep $pythonInfo.Cmd @($pythonInfo.Args + @(
         "-m", "PyInstaller", "--noconfirm", "--clean",
         "--distpath", "dist-backend", "--workpath", "build/backend",
         "selp-agent-backend.spec"
-    )) "3/4 Building backend"
+    )) "5/5 Building backend"
     Invoke-PackagingWithRetry
 
     $appVersionOutput = & node -p "require('./package.json').version" 2>&1

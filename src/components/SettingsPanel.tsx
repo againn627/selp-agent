@@ -5,8 +5,9 @@ import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import * as api from '@/services/api'
 import type { MemoryOverview, MemoryScope, ProjectConfig, RuntimeComponentId, RuntimeComponentStatus, RuntimeStatus, Session, Skill } from '@/types'
-import { Archive, ArchiveRestore, Brain, FolderKanban, KeyRound, LoaderCircle, Mic, Server, Settings, Sparkles, Wrench } from 'lucide-react'
+import { Archive, ArchiveRestore, Brain, FolderKanban, KeyRound, LoaderCircle, Mic, Server, Settings, Smartphone, Sparkles, Wrench } from 'lucide-react'
 import CredentialSettings from './CredentialSettings'
+import RemoteSettings from './RemoteSettings'
 import ServiceSettings from './ServiceSettings'
 import ProviderSettings from './ProviderSettings'
 import EventMemoryEditor from './EventMemoryEditor'
@@ -23,6 +24,7 @@ const TABS: { key: SettingsTab; label: string }[] = [
   { key: 'skills', label: '技能' },
   { key: 'providers', label: '提供商' },
   { key: 'credentials', label: '密码' },
+  { key: 'remote', label: '远程访问' },
   { key: 'general', label: '通用' },
   { key: 'speech', label: '语音输入' },
   { key: 'runtime', label: '运行环境' },
@@ -37,6 +39,7 @@ const TAB_ICONS = {
   skills: Sparkles,
   general: Settings,
   credentials: KeyRound,
+  remote: Smartphone,
   runtime: Wrench,
   speech: Mic,
 } as const
@@ -433,6 +436,7 @@ export default function SettingsPanel() {
 
           <div className={`settings-panel__body ${settingsTab === 'memory' && memorySection === 'activity' ? 'settings-panel__body--memory-activity' : ''}`}>
           {settingsTab === 'credentials' && <CredentialSettings />}
+          {settingsTab === 'remote' && <RemoteSettings />}
           {settingsTab === 'providers' && <ProviderSettings />}
 
           {settingsTab === 'projects' && (

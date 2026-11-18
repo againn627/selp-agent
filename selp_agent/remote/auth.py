@@ -1,0 +1,182 @@
+"""远程访问鉴权：访问码管理 + 无状态短期令牌。
+
+访问码存在 module_config(remote, access_secret)，key 以 secret 结尾会自动 DPAPI 加密。
+令牌用 HMAC 签名的无状态格式（base64(payload).base64(sig)），不引入额外依赖：
+- 含版本号 ver，更换访问码即 ver+1，旧令牌全部失效；
+- 含过期时间 exp（默认 24h）；
+- 签名密钥由访问码派生，访问码一变密钥也变。
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import string
+import time
+from typing import Any
+
+from fastapi import HTTPException
+
+from .._backend_ref import get_backend
+from . import state as listen_state
+
+MODULE = "remote"
+KEY_SECRET = "access_secret"
+KEY_ENABLED = "enabled"
+KEY_VER = "token_version"
+KEY_TTL = "token_ttl_hours"
+DEFAULT_TTL_HOURS = 24
+
+_CODE_ALPHABET = string.ascii_uppercase + string.digits  # 去掉易混淆的 I/O/0/1
+_CODE_LENGTH = 12
+_FAILED_ATTEMPTS: dict[str, tuple[int, float]] = {}  # ip -> (失败次数, 首次失败时间)
+_MAX_ATTEMPTS = 8
+_LOCK_SECONDS = 300
+
+
+def _config():
+    return get_backend().module_config
+
+
+def get_config() -> dict[str, Any]:
+    """读取远程访问配置（不返回访问码明文）。"""
+    values = _config().get_module(MODULE, {
+        KEY_ENABLED: False,
+        KEY_VER: 1,
+        KEY_TTL: DEFAULT_TTL_HOURS,
+    })
+    return {
+        "enabled": bool(values.get(KEY_ENABLED, False)),
+        "has_access_code": bool(values.get(KEY_SECRET)),
+        "token_ttl_hours": int(values.get(KEY_TTL, DEFAULT_TTL_HOURS)),
+        "version": int(values.get(KEY_VER, 1)),
+    }
+
+
+def generate_code() -> str:
+    """生成新访问码，同时令牌版本 +1（使旧令牌失效），返回明文一次。"""
+    code = "".join(secrets.choice(_CODE_ALPHABET) for _ in range(_CODE_LENGTH))
+    current = get_config()
+    _config().set_module(MODULE, {
+        KEY_SECRET: code,
+        KEY_ENABLED: True,
+        KEY_VER: current["version"] + 1,
+    })
+    listen_state.set_listen_all(True)
+    return code
+
+
+def set_code(code: str) -> None:
+    """手动设置访问码，令牌版本 +1。"""
+    code = (code or "").strip().upper()
+    if len(code) < 6:
+        raise HTTPException(400, "访问码至少 6 位")
+    current = get_config()
+    _config().set_module(MODULE, {
+        KEY_SECRET: code,
+        KEY_ENABLED: True,
+        KEY_VER: current["version"] + 1,
+    })
+    listen_state.set_listen_all(True)
+
+
+def clear_code() -> None:
+    """吊销访问码，关闭远程访问，令牌版本 +1。"""
+    current = get_config()
+    _config().set_module(MODULE, {
+        KEY_SECRET: None,
+        KEY_ENABLED: False,
+        KEY_VER: current["version"] + 1,
+    })
+    listen_state.set_listen_all(False)
+
+
+def set_enabled(enabled: bool) -> None:
+    """开关远程访问（不影响访问码本身）。监听地址在重启应用后生效。"""
+    _config().set_module(MODULE, {KEY_ENABLED: bool(enabled)})
+    listen_state.set_listen_all(bool(enabled))
+
+
+def set_ttl(hours: int) -> None:
+    if hours < 1 or hours > 720:
+        raise HTTPException(400, "令牌有效期需在 1–720 小时之间")
+    _config().set_module(MODULE, {KEY_TTL: int(hours)})
+
+
+def _signing_key() -> bytes:
+    """签名密钥 = 访问码 + 版本号，访问码或版本变化都会使旧令牌失效。"""
+    values = _config().get_module(MODULE)
+    secret = str(values.get(KEY_SECRET) or "")
+    version = int(values.get(KEY_VER, 1))
+    if not secret:
+        raise HTTPException(503, "远程访问未配置访问码")
+    return hashlib.sha256(f"{secret}|{version}|selp-remote".encode("utf-8")).digest()
+
+
+def _b64encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _b64decode(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def issue_token() -> tuple[str, float]:
+    """签发令牌，返回 (token, expires_at 时间戳秒)。"""
+    values = _config().get_module(MODULE, {KEY_TTL: DEFAULT_TTL_HOURS})
+    version = int(values.get(KEY_VER, 1))
+    ttl = int(values.get(KEY_TTL, DEFAULT_TTL_HOURS))
+    expires_at = time.time() + ttl * 3600
+    payload = {"ver": version, "exp": expires_at}
+    body = _b64encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+    sig = _b64encode(hmac.new(_signing_key(), body.encode("ascii"), hashlib.sha256).digest())
+    return f"{body}.{sig}", expires_at
+
+
+def verify_token(token: str) -> bool:
+    """校验令牌签名、版本与有效期。"""
+    if not token or "." not in token:
+        return False
+    body, _, sig = token.partition(".")
+    expected = _b64encode(hmac.new(_signing_key(), body.encode("ascii"), hashlib.sha256).digest())
+    if not hmac.compare_digest(sig, expected):
+        return False
+    try:
+        payload = json.loads(_b64decode(body))
+    except (ValueError, TypeError):
+        return False
+    values = _config().get_module(MODULE)
+    if int(payload.get("ver", -1)) != int(values.get(KEY_VER, 1)):
+        return False
+    return float(payload.get("exp", 0)) > time.time()
+
+
+def login(access_code: str, client_ip: str) -> tuple[str, float]:
+    """校验访问码并签发令牌；含简单失败限流。"""
+    now = time.time()
+    attempts, first_at = _FAILED_ATTEMPTS.get(client_ip, (0, now))
+    if attempts >= _MAX_ATTEMPTS and now - first_at < _LOCK_SECONDS:
+        raise HTTPException(429, "尝试次数过多，请稍后再试")
+
+    values = _config().get_module(MODULE)
+    if not values.get(KEY_ENABLED):
+        raise HTTPException(403, "远程访问未启用")
+    secret = str(values.get(KEY_SECRET) or "")
+    if not secret or not hmac.compare_digest((access_code or "").strip().upper(), secret):
+        if attempts == 0 or now - first_at >= _LOCK_SECONDS:
+            _FAILED_ATTEMPTS[client_ip] = (1, now)
+        else:
+            _FAILED_ATTEMPTS[client_ip] = (attempts + 1, first_at)
+        raise HTTPException(401, "访问码错误")
+    _FAILED_ATTEMPTS.pop(client_ip, None)
+    return issue_token()
+
+
+def token_from_header(authorization: str) -> str:
+    prefix = "Bearer "
+    if authorization.startswith(prefix):
+        return authorization[len(prefix):].strip()
+    return ""
