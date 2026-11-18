@@ -15,13 +15,19 @@ interface Tab {
   // 页面始终使用固定视口，scale 只让同一页面适配右侧预览区。
   viewportScale?: number
   viewportTask?: Promise<void>
-  preview?: { scale?: number; offsetX: number; offsetY: number }
+  preview?: { scale?: number; offsetX: number; offsetY: number; mobile?: boolean }
   viewBounds?: Rectangle
+  // 已生效的视口模式与默认 UA，用于判断是否需要切换（含 UA 重载）。
+  viewportMode?: ViewportMode
+  defaultUA?: string
   // 元素编号 -> tag/role/type/label 指纹，用于过期后确认仍是同一个元素
   elements?: Map<string, string>
 }
 
-const DEFAULT_VIEWPORT: Rectangle = { x: 0, y: 0, width: 1440, height: 900 }
+type ViewportMode = 'desktop' | 'mobile'
+const DESKTOP_VIEWPORT: Rectangle = { x: 0, y: 0, width: 1440, height: 900 }
+const MOBILE_VIEWPORT: Rectangle = { x: 0, y: 0, width: 390, height: 844 }
+const MOBILE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
 // Electron 34 的 input-event 保留 Chromium 原始修饰位：kFromDebugger = 1 << 23。
 // 必须按来源区分，不能用时间窗口屏蔽真实用户输入。升级 Electron 时需验证此字段。
 const INPUT_FROM_DEBUGGER = 1 << 23
@@ -93,7 +99,7 @@ export class BrowserService {
     if (!this.disposed) this.window.webContents.send('browser:state', this.state())
   }
 
-  layout(bounds: Rectangle | null, tabId?: string, preview?: { scale?: number; offsetX?: number; offsetY?: number }) {
+  layout(bounds: Rectangle | null, tabId?: string, preview?: { scale?: number; offsetX?: number; offsetY?: number; mobile?: boolean }) {
     if (this.disposed) return
     const next = bounds && bounds.width > 0 && bounds.height > 0 ? {
       x: Math.max(0, Math.round(bounds.x)), y: Math.max(0, Math.round(bounds.y)),
@@ -105,14 +111,16 @@ export class BrowserService {
     if (tabId && this.tabs.has(tabId)) this.activeId = tabId
     const selected = this.tabs.get(this.activeId)
     const previousScale = selected?.preview?.scale
+    const previousMobile = selected?.preview?.mobile
     if (selected && preview) selected.preview = {
       scale: Number.isFinite(preview.scale) ? Math.max(0.1, Math.min(2, preview.scale!)) : undefined,
       offsetX: Math.max(0, Number(preview.offsetX) || 0),
       offsetY: Math.max(0, Number(preview.offsetY) || 0),
+      mobile: !!preview.mobile,
     }
     // 滚动只平移当前原生视图，不遍历后台标签、不刷新可见性或触发 CDP。
     if (preview && selected && this.bounds && !boundsChanged && previousId === this.activeId &&
-      previousScale === selected.preview?.scale && !selected.inRenderHost &&
+      previousScale === selected.preview?.scale && previousMobile === selected.preview?.mobile && !selected.inRenderHost &&
       this.window.isVisible() && !this.window.isMinimized()) {
       this.positionPreview(selected)
       return
@@ -124,7 +132,7 @@ export class BrowserService {
       // 隐藏 WebContentsView 会停止合成。后台沿用同一个页面，放入透明、无输入的渲染宿主。
       if (!visible && !tab.renderHost) {
         tab.renderHost = new BrowserWindow({
-          width: DEFAULT_VIEWPORT.width, height: DEFAULT_VIEWPORT.height,
+          width: DESKTOP_VIEWPORT.width, height: DESKTOP_VIEWPORT.height,
           useContentSize: true, show: false, frame: false, opacity: 0,
           skipTaskbar: true, focusable: false,
         })
@@ -150,13 +158,14 @@ export class BrowserService {
 
   private positionPreview(tab: Tab, visible = true) {
     const scale = visible ? this.previewScale(tab) : 1
-    const width = Math.round(DEFAULT_VIEWPORT.width * scale)
-    const height = Math.round(DEFAULT_VIEWPORT.height * scale)
+    const viewport = this.viewportFor(tab)
+    const width = Math.round(viewport.width * scale)
+    const height = Math.round(viewport.height * scale)
     const bounds = visible ? {
       x: -Math.round(Math.min(tab.preview?.offsetX || 0, Math.max(0, width - this.bounds!.width))),
       y: -Math.round(Math.min(tab.preview?.offsetY || 0, Math.max(0, height - this.bounds!.height))),
       width, height,
-    } : DEFAULT_VIEWPORT
+    } : viewport
     if (!sameBounds(tab.viewBounds, bounds)) {
       tab.view.setBounds(bounds)
       tab.viewBounds = bounds
@@ -172,14 +181,14 @@ export class BrowserService {
   private create(projectId: string, sessionId: string) {
     const partition = `persist:browser-${createHash('sha256').update(projectId).digest('hex').slice(0,24)}`
     const view = new WebContentsView({ webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true } })
-    const tab: Tab = { id: randomUUID(), projectId, sessionId, view }
+    const contents = view.webContents
+    const tab: Tab = { id: randomUUID(), projectId, sessionId, view, defaultUA: contents.getUserAgent() }
     this.tabs.set(tab.id, tab)
     this.preview.addChildView(view)
     // 面板没在显示时新标签直接接前台；面板正在看别的标签时不抢，
     // 否则并行会话会互相把对方挤下去。
     if (!this.bounds) this.activeId = tab.id
     view.setVisible(false)
-    const contents = view.webContents
     contents.on('input-event', (_event, input) => {
       const modifiers = (input as typeof input & { _modifiers?: number })._modifiers || 0
       if (modifiers & INPUT_FROM_DEBUGGER) return
@@ -262,29 +271,46 @@ export class BrowserService {
 
   private previewScale(tab: Tab) {
     if (tab.inRenderHost || tab.id !== this.activeId || !this.bounds) return 1
+    // 手机模式按真实设备像素展示，不做 fit 放大，避免页面被拉伸失真。
+    if (tab.preview?.mobile) return 1
     if (tab.preview?.scale) return tab.preview.scale
-    return Math.min(1, this.bounds.width / DEFAULT_VIEWPORT.width, this.bounds.height / DEFAULT_VIEWPORT.height)
+    return Math.min(1, this.bounds.width / DESKTOP_VIEWPORT.width, this.bounds.height / DESKTOP_VIEWPORT.height)
   }
 
   private applyViewport(tab: Tab): Promise<void> {
+    const mode: ViewportMode = tab.preview?.mobile ? 'mobile' : 'desktop'
+    const viewport = this.viewportFor(tab)
     const scale = this.previewScale(tab)
-    if (tab.viewportScale === scale) return tab.viewportTask ?? Promise.resolve()
+    const modeChanged = tab.viewportMode !== undefined && tab.viewportMode !== mode
+    if (tab.viewportScale === scale && tab.viewportMode === mode) return tab.viewportTask ?? Promise.resolve()
     tab.viewportScale = scale
+    tab.viewportMode = mode
     // 连续拖拽或切换标签时串行应用，避免较早的尺寸更新覆盖较新的预览比例。
     const task = (tab.viewportTask ?? Promise.resolve()).catch(() => undefined).then(async () => {
-      tab.view.webContents.setZoomFactor(1)
+      const contents = tab.view.webContents
+      contents.setZoomFactor(1)
+      const ua = mode === 'mobile' ? MOBILE_UA : tab.defaultUA
+      if (ua && contents.getUserAgent() !== ua) contents.setUserAgent(ua)
       await this.cdp(tab, 'Emulation.setDeviceMetricsOverride', {
-        width: DEFAULT_VIEWPORT.width, height: DEFAULT_VIEWPORT.height,
-        deviceScaleFactor: 1, mobile: false, scale,
+        width: viewport.width, height: viewport.height,
+        deviceScaleFactor: 1, mobile: mode === 'mobile', scale,
       })
+      // UA 和设备指标变化后必须重载，页面才会按新的手机/桌面环境重新渲染。
+      if (modeChanged) contents.reload()
     })
     tab.viewportTask = task
-    void task.catch(() => { if (tab.viewportTask === task) tab.viewportScale = undefined })
+    void task.catch(() => {
+      if (tab.viewportTask === task) { tab.viewportScale = undefined; tab.viewportMode = undefined }
+    })
     return task
   }
 
-  private viewportSize(_tab: Tab) {
-    return DEFAULT_VIEWPORT
+  private viewportFor(tab: Tab): Rectangle {
+    return tab.preview?.mobile ? MOBILE_VIEWPORT : DESKTOP_VIEWPORT
+  }
+
+  private viewportSize(tab: Tab): Rectangle {
+    return this.viewportFor(tab)
   }
 
   /**
@@ -318,7 +344,7 @@ export class BrowserService {
       const data = await Promise.race([
         this.cdp(tab, 'Page.captureScreenshot', {
           format: 'png', fromSurface: true, captureBeyondViewport: true,
-          clip: { x: origin.x, y: origin.y, width: DEFAULT_VIEWPORT.width, height: DEFAULT_VIEWPORT.height, scale: 1 },
+          clip: { x: origin.x, y: origin.y, width: this.viewportFor(tab).width, height: this.viewportFor(tab).height, scale: 1 },
         }),
         new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('截图超时，请稍后重试')), timeoutMs) }),
       ])
@@ -503,7 +529,7 @@ export class BrowserService {
 
   private async pageState(tab: Tab) {
     // 预览区缩放不改变页面布局和截图坐标；导航或滚动后旧截图仍会失效。
-    const view = DEFAULT_VIEWPORT
+    const view = this.viewportFor(tab)
     return this.evaluate(tab, `JSON.stringify([location.href,scrollX,scrollY,innerWidth,innerHeight])`)
       .then((state: string) => `${state}|${view.width}x${view.height}`)
   }

@@ -10,6 +10,8 @@ import type { WorkspaceFilePreview } from '@/types'
 import { MarkdownContent } from './ChatBubble'
 
 type PreviewLayout = Parameters<NonNullable<Window['electronAPI']>['browserLayout']>
+const DESKTOP_VIEWPORT = { width: 1440, height: 900 }
+const MOBILE_VIEWPORT = { width: 390, height: 844 }
 let pendingPreviewLayout: PreviewLayout | undefined
 let previewLayoutInFlight = false
 
@@ -49,6 +51,7 @@ function WebPreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
   const [address,setAddress] = useState(tab.target)
   const [error,setError] = useState('')
   const [previewScale, setPreviewScale] = useState<number | undefined>()
+  const [mobileMode, setMobileMode] = useState(false)
   const updateLayout = useRef<() => void>(() => {})
   const browser = useBrowserStore()
   const ui = useUIStore()
@@ -89,9 +92,9 @@ function WebPreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
           measure=false
         }
         const preview={
-          scale:previewScale,offsetX:target.scrollLeft,offsetY:target.scrollTop,
+          scale:previewScale,offsetX:target.scrollLeft,offsetY:target.scrollTop,mobile:mobileMode,
         }
-        const key=[bounds.x,bounds.y,bounds.width,bounds.height,preview.scale,preview.offsetX,preview.offsetY].join(',')
+        const key=[bounds.x,bounds.y,bounds.width,bounds.height,preview.scale,preview.offsetX,preview.offsetY,mobileMode].join(',')
         if(key===previousRequest)return
         previousRequest=key
         syncPreviewLayout(bounds,tab.id,preview)
@@ -121,7 +124,7 @@ function WebPreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
     updateLayout.current=()=>schedule()
     checkOverlays()
     return()=>{disposed=true;updateLayout.current=()=>{};cancelAnimationFrame(frame);resize.disconnect();mutations.disconnect();window.removeEventListener('resize',layout);if(active)syncPreviewLayout(null)}
-  },[active,tab.id,previewScale,ui.settingsOpen,ui.projectDialogOpen,ui.providerDialogOpen,ui.confirmDialog])
+  },[active,tab.id,previewScale,mobileMode,ui.settingsOpen,ui.projectDialogOpen,ui.providerDialogOpen,ui.confirmDialog])
   return <div className="workspace-preview">
     <div className="workspace-preview__toolbar" role="group" aria-label="网页导航">
       <div className="workspace-preview__navigation">
@@ -138,10 +141,14 @@ function WebPreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
         <span className="workspace-preview__status-text">{statusText}</span>
       </div>
       <div className="workspace-preview__control-actions">
-        <select className="workspace-preview__scale" aria-label="预览显示比例" title="只调整预览显示比例，不改变网页布局或 AI 截图" value={previewScale ?? 'fit'} onChange={event=>{
-          setPreviewScale(event.target.value === 'fit' ? undefined : Number(event.target.value))
+        <select className="workspace-preview__scale" aria-label="预览显示比例" title="适应窗口/百分比只调整预览比例；手机端切换为 390×844 视口并按移动设备重新渲染页面" value={mobileMode ? 'mobile' : (previewScale ?? 'fit')} onChange={event=>{
+          const value=event.target.value
+          if(value==='mobile'){setMobileMode(true);setPreviewScale(undefined)}
+          else if(value==='fit'){setMobileMode(false);setPreviewScale(undefined)}
+          else{setMobileMode(false);setPreviewScale(Number(value))}
         }}>
           <option value="fit">适应窗口</option>
+          <option value="mobile">手机端</option>
           {[0.25,0.5,0.75,1,1.25,1.5,2].map(scale=><option key={scale} value={scale}>{Math.round(scale*100)}%</option>)}
         </select>
         <button className={`workspace-preview__control${heldHere ? ' workspace-preview__control--resume' : ''}`} title={heldHere ? '恢复 Agent 的浏览器操作' : '暂停 Agent，由你操作浏览器'} onClick={()=>void window.electronAPI?.browserControl(heldHere?'resume':'takeover',currentSession||'')}>
@@ -156,7 +163,7 @@ function WebPreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
     {error&&<div className="workspace-preview__error">{error}</div>}
     <div className="workspace-preview__web-host" ref={host} onScroll={()=>updateLayout.current()}>
       {window.electronAPI
-        ? <div aria-hidden="true" className="workspace-preview__surface" style={{width:previewScale ? 1440*previewScale : '100%',height:previewScale ? 900*previewScale : '100%'}} />
+        ? <div aria-hidden="true" className="workspace-preview__surface" style={mobileMode ? {width:MOBILE_VIEWPORT.width,height:MOBILE_VIEWPORT.height} : previewScale ? {width:DESKTOP_VIEWPORT.width*previewScale,height:DESKTOP_VIEWPORT.height*previewScale} : {width:'100%',height:'100%'}} />
         : <iframe title={tab.title} src={tab.target}/>}
     </div>
   </div>
