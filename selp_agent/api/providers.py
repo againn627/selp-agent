@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from .._backend_ref import get_backend
 from ..config import get_active_model, load_config_dict, get_providers, save_providers, set_active_model
+from ..global_events import bus as events
 from ..llm.provider import DEFAULT_MAX_TOKENS
 
 
@@ -95,6 +96,7 @@ def save_all(req: SaveProvidersReq) -> dict[str, str]:
     _check_active(providers, active)
     save_providers(providers, active)
     get_backend()._init_llm()
+    events.publish("config.changed")
     return {"status": "ok"}
 
 
@@ -103,6 +105,7 @@ def switch_active(req: ActiveModel) -> dict[str, str]:
     _check_active(get_providers(), req.model_dump())
     set_active_model(req.provider_id, req.model_id, req.reasoning_effort)
     get_backend()._init_llm()
+    events.publish("config.changed")
     return {"status": "ok"}
 
 

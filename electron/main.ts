@@ -297,6 +297,49 @@ function setupIPC(): void {
     })
   })
   ipcMain.handle('get:backendUrl', () => BACKEND_URL)
+
+  // 通用 SSE 流式代理：渲染进程（打包后为 file:// origin，直连会被 CORS 拦）
+  // 通过主进程订阅后端长连接，token 留在主进程侧。仅允许 /api/ 路径。
+  const streamControllers = new Map<string, AbortController>()
+  ipcMain.on('api:stream:start', async (event, id: string, endpoint: string) => {
+    if (typeof endpoint !== 'string' || !endpoint.startsWith('/api/')) {
+      event.sender.send('api:stream:error', id, '非法的流地址')
+      return
+    }
+    streamControllers.get(id)?.abort()
+    const controller = new AbortController()
+    streamControllers.set(id, controller)
+    try {
+      const res = await fetch(`${BACKEND_URL}${endpoint}`, {
+        headers: { Authorization: `Bearer ${browserToken}`, Accept: 'text/event-stream' },
+        signal: controller.signal,
+      })
+      if (!res.ok || !res.body) {
+        event.sender.send('api:stream:error', id, `流请求失败（HTTP ${res.status}）`)
+        return
+      }
+      const reader = res.body.getReader()
+      const decoder = new TextDecoder('utf-8')
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (event.sender.isDestroyed()) break
+        event.sender.send('api:stream:chunk', id, decoder.decode(value, { stream: true }))
+      }
+      event.sender.send('api:stream:end', id)
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        event.sender.send('api:stream:error', id, err?.message || '流连接中断')
+      }
+    } finally {
+      if (streamControllers.get(id) === controller) streamControllers.delete(id)
+    }
+  })
+  ipcMain.on('api:stream:abort', (_e, id: string) => {
+    streamControllers.get(id)?.abort()
+    streamControllers.delete(id)
+  })
+
   ipcMain.handle('browser:open-external', async (_e, url: string) => {
     if (new URL(url).protocol !== 'https:') throw new Error('只允许打开 HTTPS 登录地址')
     await shell.openExternal(url)

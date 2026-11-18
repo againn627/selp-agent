@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from ..config import get_compaction_settings, get_ui_settings, load_config_dict, save_config_dict
 from ..config import DATABASE_PATH
 from .._backend_ref import get_backend
+from ..global_events import bus as events
 
 
 router = APIRouter()
@@ -65,6 +66,7 @@ def save_config(req: SaveConfigReq) -> dict[str, Any]:
         cfg["ui"].update(req.ui)
         cfg["ui"] = get_ui_settings(cfg["ui"])
     save_config_dict(cfg)
+    events.publish("config.changed")
     compact_threshold, keep_tokens = get_compaction_settings(cfg.get("memory"))
     return {"status": "ok", "config": {
         "agent": cfg.get("agent", {}),

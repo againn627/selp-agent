@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from .._backend_ref import get_backend
 from ..config import USER_DATA_DIR, _hash_path, get_project_dir
+from ..global_events import bus as events
 from ..tools.shell import shared_background_processes
 
 
@@ -57,6 +58,7 @@ def set_order(req: SetProjectOrderReq) -> dict[str, str]:
         get_backend().store.projects.set_order(req.project_ids)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+    events.publish("project.reordered")
     return {"status": "ok"}
 
 
@@ -76,6 +78,7 @@ def upsert(req: UpsertProjectReq) -> dict[str, Any]:
     project_id = req.hash_id or _hash_path(paths[0])
     name = (req.name or "").strip() or Path(paths[0]).name or paths[0]
     project = get_backend().store.projects.upsert(project_id, name, paths[0], paths[1:])
+    events.publish("project.changed", project_id=project_id)
     return {"hash_id": project_id, "status": "ok", "project": project}
 
 
@@ -83,6 +86,7 @@ def upsert(req: UpsertProjectReq) -> dict[str, Any]:
 def set_enabled(project_id: str, req: SetVisibilityReq) -> dict[str, Any]:
     if not get_backend().store.projects.set_enabled(project_id, req.enabled):
         raise HTTPException(404, "项目不存在")
+    events.publish("project.changed", project_id=project_id)
     return {"status": "ok", "enabled": req.enabled}
 
 
@@ -104,6 +108,7 @@ def delete_one(project_id: str) -> dict[str, Any]:
     for session in sessions:
         shutil.rmtree(USER_DATA_DIR / "tool_results" / session["id"], ignore_errors=True)
     shutil.rmtree(get_project_dir(project_id), ignore_errors=True)
+    events.publish("project.deleted", project_id=project_id)
     return {"status": "ok"}
 
 

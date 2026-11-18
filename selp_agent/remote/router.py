@@ -1,10 +1,12 @@
 """远程访问 HTTP 路由。
 
-两类路由：
-- /remote/*     手机端，用访问码换发的短期令牌鉴权（require_token 依赖）
-- /api/remote/* 桌面端设置菜单，沿用 server.py 全局 browser token 中间件鉴权
+- /remote/auth/*  唯一的鉴权入口：访问码换发短期令牌（手机端用）。
+- /api/events     全局状态事件流；/api/sessions/{id}/stream 运行事件流。
+  这两条 SSE 挂在 /api/* 下，由 server.py 统一鉴权中间件守护（browser token
+  或远程令牌任一有效即可），桌面端与手机端共用同一套接口。
+- /api/remote/*   桌面端设置菜单（browser token 中间件鉴权）。
 
-业务能力一律复用现有 api 层函数，不重复实现；事件流走 event_hub 订阅。
+业务能力一律复用现有 api 层函数，不再维护 /remote/* 的业务副本。
 """
 from __future__ import annotations
 
@@ -15,32 +17,19 @@ import shutil
 import subprocess
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Header, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from . import auth
 from . import state as listen_state
 from .event_hub import hub
+from .. import global_events
 from .._backend_ref import get_backend
-from ..agent_runtime import RunManager
-from ..api import chat as chat_api
-from ..api import messages as messages_api
-from ..api import projects as projects_api
-from ..api import providers as providers_api
-from ..api import sessions as sessions_api
-from ..api import settings as settings_api
 
 remote_router = APIRouter(prefix="/remote", tags=["remote"])
 admin_router = APIRouter(prefix="/api/remote", tags=["remote-admin"])
-
-
-# ── 依赖：令牌鉴权 ─────────────────────────────────
-
-def require_token(authorization: str = Header(default="")) -> None:
-    token = auth.token_from_header(authorization)
-    if not token or not auth.verify_token(token):
-        raise HTTPException(401, "令牌无效或已过期，请重新输入访问码")
+events_router = APIRouter(prefix="/api", tags=["events"])
 
 
 # ── 请求模型 ──────────────────────────────────────
@@ -61,7 +50,7 @@ class TtlReq(BaseModel):
     hours: int
 
 
-# ── /remote/* 手机端鉴权 ──────────────────────────
+# ── /remote/auth/* 唯一鉴权入口 ───────────────────
 
 @remote_router.post("/auth/login")
 def login(req: LoginReq, request: Request) -> dict[str, Any]:
@@ -76,66 +65,44 @@ def verify(authorization: str = Header(default="")) -> dict[str, Any]:
     return {"valid": bool(token) and auth.verify_token(token)}
 
 
-# ── /remote/* 手机端业务（令牌鉴权）────────────────
+# ── 通用 SSE：挂在 /api/*，由统一鉴权中间件守护，两端共用 ──
 
-@remote_router.get("/projects", dependencies=[Depends(require_token)])
-def remote_projects() -> dict[str, Any]:
-    return projects_api.list_all()
+@events_router.get("/events")
+async def global_event_stream(after: int = Query(0, ge=0)) -> StreamingResponse:
+    """全局状态事件流：只推“某物变了”的通知，客户端收到后自行重拉。
 
+    断线重连带 after=<最后收到的 id>，从环形缓存补发；缺口过大时先发 resync，
+    客户端据此全量重拉。
+    """
+    loop = asyncio.get_running_loop()
+    needs_resync, replay, q = global_events.bus.subscribe(after)
 
-@remote_router.get("/sessions", dependencies=[Depends(require_token)])
-def remote_sessions(
-    limit: int = Query(500, ge=1, le=2000),
-    project_id: str | None = None,
-) -> dict[str, Any]:
-    return sessions_api.list_sessions(limit=limit, project_id=project_id)
+    async def event_stream():
+        try:
+            if needs_resync:
+                yield f"data: {json.dumps({'type': 'resync'}, ensure_ascii=False)}\n\n".encode("utf-8")
+            for event in replay:
+                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n".encode("utf-8")
+            while True:
+                event = await loop.run_in_executor(None, q.get)
+                if event is None:
+                    break
+                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n".encode("utf-8")
+        except asyncio.CancelledError:
+            raise
+        finally:
+            global_events.bus.unsubscribe(q)
 
-
-@remote_router.post("/sessions", dependencies=[Depends(require_token)])
-def remote_create_session(req: sessions_api.CreateSessionReq) -> dict[str, Any]:
-    return sessions_api.create_session(req)
-
-
-@remote_router.post("/sessions/{session_id}/title/generate", dependencies=[Depends(require_token)])
-def remote_generate_title(session_id: str, req: sessions_api.GenerateTitleReq) -> dict[str, Any]:
-    """首条消息后自动生成会话标题，与桌面端 /api/.../title/generate 同一实现。"""
-    return sessions_api.generate_session_title(session_id, req)
-
-
-@remote_router.post("/sessions/{session_id}/messages", dependencies=[Depends(require_token)])
-async def remote_send_message(session_id: str, req: chat_api.SendMessageReq) -> StreamingResponse:
-    """发任务，返回 SSE；事件同时推给 event_hub 供重连订阅。"""
-    return await chat_api.send_message(session_id, req)
-
-
-@remote_router.get("/sessions/{session_id}/messages", dependencies=[Depends(require_token)])
-def remote_get_messages(
-    session_id: str,
-    turns: int = Query(5, ge=1, le=20),
-    limit: int = Query(200, ge=1, le=500),
-    before_id: int | None = Query(None, ge=1),
-) -> dict[str, Any]:
-    return messages_api.get_messages(session_id, turns=turns, limit=limit, before_id=before_id)
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
-@remote_router.get("/sessions/{session_id}/turns", dependencies=[Depends(require_token)])
-def remote_get_turns(session_id: str) -> dict[str, Any]:
-    return messages_api.get_turns(session_id)
-
-
-@remote_router.post("/sessions/{session_id}/cancel", dependencies=[Depends(require_token)])
-def remote_cancel(session_id: str) -> dict[str, Any]:
-    return chat_api.cancel_session(session_id)
-
-
-@remote_router.post("/sessions/{session_id}/supplement", dependencies=[Depends(require_token)])
-def remote_supplement(session_id: str, req: chat_api.SupplementReq) -> dict[str, Any]:
-    return chat_api.supplement_message(session_id, req)
-
-
-@remote_router.get("/sessions/{session_id}/stream", dependencies=[Depends(require_token)])
-async def remote_stream(session_id: str) -> StreamingResponse:
-    """SSE 订阅端点：只推订阅建立之后的新事件，不补历史。
+@events_router.get("/sessions/{session_id}/stream")
+async def session_stream(session_id: str) -> StreamingResponse:
+    """运行事件流：只推订阅建立之后的新事件，不补历史。
 
     重连流程：先连本端点建订阅，再拉 messages 历史，按 message_id 去重。
     """
@@ -175,28 +142,6 @@ async def remote_stream(session_id: str) -> StreamingResponse:
 
 async def _single_event(loop: asyncio.AbstractEventLoop, event: dict[str, Any]):
     yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n".encode("utf-8")
-
-
-# ── /remote/* 配置（令牌鉴权，完全开放，与桌面端一致）──
-
-@remote_router.get("/config", dependencies=[Depends(require_token)])
-def remote_get_config() -> dict[str, Any]:
-    return settings_api.get_config()
-
-
-@remote_router.put("/config", dependencies=[Depends(require_token)])
-def remote_save_config(req: settings_api.SaveConfigReq) -> dict[str, Any]:
-    return settings_api.save_config(req)
-
-
-@remote_router.get("/providers", dependencies=[Depends(require_token)])
-def remote_providers() -> dict[str, Any]:
-    return providers_api.list_providers()
-
-
-@remote_router.put("/providers/active", dependencies=[Depends(require_token)])
-def remote_switch_provider(req: providers_api.ActiveModel) -> dict[str, Any]:
-    return providers_api.switch_active(req)
 
 
 # ── /api/remote/* 桌面端管理（browser token 中间件鉴权）──

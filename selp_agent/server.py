@@ -231,13 +231,39 @@ app.add_middleware(
 
 
 @app.middleware("http")
-async def authenticate_local_api(request, call_next):
+async def authenticate_api(request, call_next):
+    """统一鉴权：/api/* 接受 desktop browser token 或远程短期令牌任一。
+
+    - desktop：Electron 注入 SELPA_BROWSER_TOKEN，未注入时保持宽容（兼容纯本地/开发直跑）。
+    - 手机 PWA：访问码换发的短期令牌，由 remote.auth 校验签名/版本/过期。
+    这样一套 /api/* 接口同时服务两端，不再维护 /remote/* 的业务副本。
+    """
     import hmac
     from fastapi.responses import JSONResponse
-    token = os.environ.get("SELPA_BROWSER_TOKEN", "")
-    if token and request.url.path.startswith("/api/") and request.url.path != "/api/health" and request.method != "OPTIONS":
-        if not hmac.compare_digest(request.headers.get("authorization", ""), f"Bearer {token}"):
-            return JSONResponse({"detail": "未授权的本地请求"}, status_code=401)
+
+    path = request.url.path
+    if not path.startswith("/api/") or path == "/api/health" or request.method == "OPTIONS":
+        return await call_next(request)
+
+    authorization = request.headers.get("authorization", "")
+    bearer = authorization[7:].strip() if authorization.startswith("Bearer ") else ""
+
+    local_token = os.environ.get("SELPA_BROWSER_TOKEN", "")
+    if local_token and hmac.compare_digest(authorization, f"Bearer {local_token}"):
+        return await call_next(request)
+
+    # 远程令牌：仅当配置了访问码时校验；有效则放行。
+    if bearer:
+        try:
+            from .remote import auth as remote_auth
+            if remote_auth.verify_token(bearer):
+                return await call_next(request)
+        except Exception:
+            pass
+
+    if local_token or bearer:
+        return JSONResponse({"detail": "未授权的请求"}, status_code=401)
+    # browser token 未注入且请求无令牌：本地直跑宽容模式，保持既有行为。
     return await call_next(request)
 
 
@@ -261,11 +287,12 @@ def status() -> dict[str, Any]:
 
 from .api import interaction, chat, codebuddy, memories, messages, providers, projects, runtime, search, sessions, settings, skills  # noqa: E402
 from .api import services as services_api  # noqa: E402
-from .remote.router import admin_router, remote_router  # noqa: E402
+from .remote.router import admin_router, events_router, remote_router  # noqa: E402
 from .remote.pwa import mount_pwa  # noqa: E402
 from .remote.state import get_bind_host, record_runtime_listen  # noqa: E402
 
 app.include_router(remote_router)
+app.include_router(events_router)
 app.include_router(admin_router)
 app.include_router(interaction.router)
 app.include_router(sessions.router)

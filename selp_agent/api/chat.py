@@ -20,6 +20,7 @@ from .._backend_ref import get_backend
 from ..agent.loop import AgentRunner, run_agent_in_thread
 from ..agent.plan import build_plan_context, plan_needs_reset
 from ..change_tracking import ChangeRecorder
+from ..global_events import bus as events
 from ..remote.event_hub import hub as event_hub
 
 
@@ -150,10 +151,12 @@ def _stream_run(
     user_event 为 None 表示本条 SSE 不新增用户消息（重试沿用已有的一轮），
     此时 text 为空，模型直接接着上一次失败前落库的上下文继续请求。
     """
+    events.publish("run.started", session_id=session_id, run_id=run.run_id)
     event_queue: queue.Queue = queue.Queue()
     bridge = _EventBridge(event_queue, run.run_id, run.project.project_id, session_id)
     if user_event is not None:
         bridge._put({"type": "user_message", "message_id": message_id, **user_event})
+        events.publish("message.created", session_id=session_id, message_id=message_id)
 
     # 补充消息与当前 SSE 流共用同一队列；落库在交付那一刻发生，保证 DB 顺序
     # 等于模型实际看到的顺序。
@@ -231,6 +234,10 @@ def _stream_run(
                 status if status in ("completed", "cancelled", "error") else "cancelled",
             )
             backend.run_manager.finish(run.run_id, status, error)
+            events.publish(
+                "run.finished" if status == "completed" else ("run.cancelled" if status == "cancelled" else "run.error"),
+                session_id=session_id, run_id=run.run_id, status=status, error=error,
+            )
             event_queue.put(None)
             # 终结事件已全部 publish，清理该 session 的订阅集合；
             # 晚到的重连连不上订阅端点，会自然退化为只拉历史。
@@ -364,4 +371,6 @@ def cancel_session(session_id: str) -> dict[str, Any]:
     except Exception:
         get_backend().logger.exception("取消 Agent 失败")
         return {"status": "error"}
+    if cancelled or stopping:
+        events.publish("run.cancel_requested", session_id=session_id)
     return {"status": "cancelled" if cancelled else ("stopping" if stopping else "nothing")}

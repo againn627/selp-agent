@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from .._backend_ref import get_backend
 from ..agent.plan import build_plan_context
+from ..global_events import bus as events
 
 
 router = APIRouter()
@@ -82,6 +83,7 @@ def set_session_archived(session_id: str, req: ArchiveSessionReq) -> dict[str, A
     if req.archived and backend.run_manager.is_running(session_id):
         raise HTTPException(409, "会话正在运行，完成后才能归档")
     backend.store.sessions.set_archived(session_id, req.archived)
+    events.publish("session.archived" if req.archived else "session.restored", session_id=session_id)
     return {"status": "ok", "archived": req.archived}
 
 
@@ -134,6 +136,7 @@ def create_session(req: CreateSessionReq) -> dict[str, Any]:
     if not backend.store.projects.get(req.project_id):
         raise HTTPException(404, "项目不存在")
     session_id = backend.store.sessions.create_session(req.project_id, req.title)
+    events.publish("session.created", session_id=session_id, project_id=req.project_id)
     return {"id": session_id, "project_id": req.project_id, "title": req.title}
 
 
@@ -147,6 +150,7 @@ def patch_session(session_id: str, req: PatchSessionReq) -> dict[str, Any]:
         if not title:
             raise HTTPException(400, "会话标题不能为空")
         backend.store.sessions.update_title(session_id, title)
+        events.publish("session.title_changed", session_id=session_id, title=title)
     return {"status": "ok"}
 
 
@@ -189,6 +193,8 @@ def generate_session_title(session_id: str, req: GenerateTitleReq) -> dict[str, 
 
     updated = backend.store.sessions.update_default_title(session_id, title)
     latest = backend.store.sessions.get_session(session_id)
+    if updated:
+        events.publish("session.title_changed", session_id=session_id, title=latest["title"] if latest else title)
     return {"updated": updated, "title": latest["title"] if latest else title}
 
 
@@ -206,6 +212,7 @@ def move_session(session_id: str, req: MoveSessionReq) -> dict[str, Any]:
         raise HTTPException(409, "会话正在运行，完成后才能移动")
     if not backend.store.sessions.move_session(session_id, req.project_id):
         raise HTTPException(404, "会话不存在")
+    events.publish("session.moved", session_id=session_id, project_id=req.project_id)
     return {"status": "ok", "project_id": req.project_id}
 
 
@@ -217,9 +224,11 @@ def fork_session(session_id: str, req: ForkSessionReq) -> dict[str, Any]:
         raise HTTPException(404, "会话不存在")
     # 分支点是已落库的消息，运行中也能安全快照；正在跑的内容不在分支范围内。
     try:
-        return backend.store.sessions.fork_session(session_id, req.message_id)
+        result = backend.store.sessions.fork_session(session_id, req.message_id)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
+    events.publish("session.created", session_id=result.get("id", ""), project_id=result.get("project_id", ""))
+    return result
 
 
 @router.delete("/api/sessions/{session_id}")
@@ -233,4 +242,5 @@ def delete_session(session_id: str) -> dict[str, Any]:
     memory = backend.memory_for_project(session["project_id"])
     if not memory.delete_session(session_id):
         raise HTTPException(404, "会话不存在")
+    events.publish("session.deleted", session_id=session_id)
     return {"status": "ok"}

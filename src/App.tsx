@@ -21,6 +21,7 @@ import BackgroundLayer from '@/components/BackgroundLayer'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { applyTaskBadge } from '@/utils/taskBadge'
 import { useInteractionStore, watchPendingInteractions } from '@/stores/interactionStore'
+import { subscribeGlobalEvents, type GlobalEvent } from '@/services/globalEvents'
 
 export default function App() {
   const [ready, setReady] = useState(false)
@@ -59,6 +60,29 @@ export default function App() {
       offInteraction()
     }
   }, [])
+
+  // 全局状态同步：手机端等操作同一后端时，本端据此刷新，避免两端状态各算各的。
+  useEffect(() => {
+    if (!ready) return
+    const onEvent = (event: GlobalEvent) => {
+      const type = event.type
+      if (type === 'resync' || type === 'config.changed' || type.startsWith('project.')) {
+        void useAppStore.getState().fetchAll()
+      }
+      if (type.startsWith('session.') || type.startsWith('run.') || type.startsWith('message.')) {
+        void useSessionStore.getState().fetchSessions().then(() => {
+          const current = useSessionStore.getState().currentSessionId
+          if (!current) return
+          // 外部在当前会话发起任务：loadMessages 会据最新 running 进入恢复轮询；
+          // 外部产生新消息/结束时：增量刷新当前会话历史。
+          if (event.session_id === current && (type.startsWith('run.') || type.startsWith('message.'))) {
+            void useChatStore.getState().loadMessages(current)
+          }
+        })
+      }
+    }
+    return subscribeGlobalEvents(onEvent)
+  }, [ready])
 
   // 一旦用户真的在看当前会话（窗口回到前台、关掉设置或弹窗），就把它的未查看标记收掉。
   // 这里不查 DOM：订阅回调里 React 还没重新渲染，只看 store 状态；

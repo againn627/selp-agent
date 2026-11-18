@@ -22,6 +22,11 @@ interface ElectronAPI {
   apiPut: (endpoint: string, body: unknown) => Promise<any>
   apiDelete: (endpoint: string) => Promise<any>
   apiPatch: (endpoint: string, body: unknown) => Promise<any>
+  apiStream: (id: string, endpoint: string, callbacks: {
+    onChunk: (text: string) => void
+    onEnd: () => void
+    onError: (message: string) => void
+  }) => () => void
   getBackendUrl: () => Promise<string>
   openExternal: (url: string) => Promise<void>
   openWorkspaceExternal: (url: string) => Promise<void>

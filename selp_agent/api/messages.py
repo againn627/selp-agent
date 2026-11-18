@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Query
 
 from .._backend_ref import get_backend
+from ..global_events import bus as events
 from ..memory.session_store import TOOL_RESULT_PREVIEW_CHARS, TURN_PAGE_MAX_MESSAGES, TURN_PAGE_TURNS
 from ..memory.sub_manager import SubMemory
 
@@ -171,4 +172,5 @@ def rewind_message(session_id: str, message_id: int) -> dict[str, str]:
         )
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
+    events.publish("message.rewound", session_id=session_id)
     return {"status": "ok", "text": text}

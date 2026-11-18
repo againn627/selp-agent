@@ -6,6 +6,25 @@ contextBridge.exposeInMainWorld('electronAPI', {
   apiPut: (endpoint: string, body: unknown) => ipcRenderer.invoke('api:put', endpoint, body),
   apiDelete: (endpoint: string) => ipcRenderer.invoke('api:delete', endpoint),
   apiPatch: (endpoint: string, body: unknown) => ipcRenderer.invoke('api:patch', endpoint, body),
+  apiStream: (id: string, endpoint: string, callbacks: {
+    onChunk: (text: string) => void
+    onEnd: () => void
+    onError: (message: string) => void
+  }) => {
+    const chunk = (_e: unknown, streamId: string, text: string) => { if (streamId === id) callbacks.onChunk(text) }
+    const end = (_e: unknown, streamId: string) => { if (streamId === id) callbacks.onEnd() }
+    const error = (_e: unknown, streamId: string, message: string) => { if (streamId === id) callbacks.onError(message) }
+    ipcRenderer.on('api:stream:chunk', chunk)
+    ipcRenderer.on('api:stream:end', end)
+    ipcRenderer.on('api:stream:error', error)
+    ipcRenderer.send('api:stream:start', id, endpoint)
+    return () => {
+      ipcRenderer.removeListener('api:stream:chunk', chunk)
+      ipcRenderer.removeListener('api:stream:end', end)
+      ipcRenderer.removeListener('api:stream:error', error)
+      ipcRenderer.send('api:stream:abort', id)
+    }
+  },
   getBackendToken: () => ipcRenderer.invoke('get:backendToken'),
   getAppInfo: () => ipcRenderer.invoke('get:appInfo'),
   browserState: () => ipcRenderer.invoke('browser:state'),
