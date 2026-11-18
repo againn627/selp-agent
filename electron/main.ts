@@ -356,7 +356,12 @@ function setupIPC(): void {
     const text = typeof message === 'string' ? message.slice(0, 16 * 1024) : String(message)
     writeElectronLog(`[renderer error] ${text}`)
   })
-  ipcMain.on('notification:task-completed', (event, payload: { sessionId?: unknown; title?: unknown; currentTaskVisible?: unknown }) => {
+  // 完成与失败共用一个通知出口，只有标题/正文不同；两者都遵循“用户正在看就不弹”。
+  const showTaskResultNotification = (
+    event: Electron.IpcMainEvent,
+    payload: { sessionId?: unknown; title?: unknown; currentTaskVisible?: unknown },
+    kind: 'completed' | 'error',
+  ) => {
     const window = mainWindow
     if (!window || window.isDestroyed() || event.sender !== window.webContents || !Notification.isSupported()) return
     if (typeof payload?.sessionId !== 'string' || !payload.sessionId || payload.sessionId.length > 128) return
@@ -364,7 +369,11 @@ function setupIPC(): void {
 
     const sessionId = payload.sessionId
     const title = typeof payload.title === 'string' ? payload.title.slice(0, 160) : ''
-    const notification = new Notification({ title: 'Selp Agent · 任务已完成', body: title || '会话任务已完成' })
+    const failed = kind === 'error'
+    const notification = new Notification({
+      title: failed ? 'Selp Agent · 任务失败' : 'Selp Agent · 任务已完成',
+      body: title || (failed ? '会话任务执行失败' : '会话任务已完成'),
+    })
     activeNotifications.add(notification)
     notification.on('click', () => {
       const target = mainWindow
@@ -385,7 +394,9 @@ function setupIPC(): void {
       activeNotifications.delete(notification)
       writeElectronLog(`[notification failed] ${String(error)}`)
     }
-  })
+  }
+  ipcMain.on('notification:task-completed', (event, payload) => showTaskResultNotification(event, payload, 'completed'))
+  ipcMain.on('notification:task-failed', (event, payload) => showTaskResultNotification(event, payload, 'error'))
   ipcMain.on('notification:input-required', (event, payload: { sessionId?: unknown; title?: unknown; sessionTitle?: unknown }) => {
     const window = mainWindow
     if (!window || window.isDestroyed() || event.sender !== window.webContents || !Notification.isSupported()) return

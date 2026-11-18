@@ -853,7 +853,8 @@ export const useChatStore = create<ChatState>((set, get) => {
           useSessionStore.getState().setSessionRunning(sessionId, false, 'stopped')
           void get().refreshContextTokens(sessionId)
           break
-        case 'error':
+        case 'error': {
+          const wasRunning = chat.loading
           chat.loading = false
           chat.paused = false
           chat.statusText = '错误'
@@ -872,7 +873,14 @@ export const useChatStore = create<ChatState>((set, get) => {
           if (event.error) chat.bubbles.push({ id: nextId(), role: 'assistant', error: true, content: event.error, created_at: Date.now() / 1000 })
           useSessionStore.getState().setSessionRunning(sessionId, false, 'error')
           void get().refreshContextTokens(sessionId)
+          if (wasRunning) {
+            const sessionState = useSessionStore.getState()
+            const currentTaskVisible = isSessionWatched(sessionId)
+            const title = sessionState.sessions.find((session) => session.id === sessionId)?.title || '会话任务执行失败'
+            window.electronAPI?.notifyTaskFailed(sessionId, title, currentTaskVisible)
+          }
           break
+        }
       }
       sync(sessionId)
     },

@@ -37,6 +37,7 @@ interface ElectronAPI {
   onWorkspaceLink: (callback: (url: string) => void) => () => void
   logError: (message: string) => void
   notifyTaskCompleted: (sessionId: string, title: string, currentTaskVisible: boolean) => void
+  notifyTaskFailed: (sessionId: string, title: string, currentTaskVisible: boolean) => void
   notifyInputRequired: (sessionId: string, title: string, sessionTitle: string) => void
   onTaskNotificationClick: (callback: (sessionId: string) => void) => () => void
   minimizeWindow: () => Promise<void>

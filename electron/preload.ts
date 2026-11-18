@@ -56,6 +56,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   notifyTaskCompleted: (sessionId: string, title: string, currentTaskVisible: boolean) => (
     ipcRenderer.send('notification:task-completed', { sessionId, title, currentTaskVisible })
   ),
+  notifyTaskFailed: (sessionId: string, title: string, currentTaskVisible: boolean) => (
+    ipcRenderer.send('notification:task-failed', { sessionId, title, currentTaskVisible })
+  ),
   onTaskNotificationClick: (callback: (sessionId: string) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, sessionId: string) => callback(sessionId)
     ipcRenderer.on('notification:open-session', listener)

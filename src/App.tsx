@@ -19,7 +19,7 @@ import { useBrowserStore } from '@/stores/browserStore'
 import WorkspacePanel from '@/components/WorkspacePanel'
 import BackgroundLayer from '@/components/BackgroundLayer'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
-import { applyTaskBadge } from '@/utils/taskBadge'
+import { applyTaskBadge, type TaskBadgeKind } from '@/utils/taskBadge'
 import { useInteractionStore, watchPendingInteractions } from '@/stores/interactionStore'
 import { subscribeGlobalEvents, type GlobalEvent } from '@/services/globalEvents'
 
@@ -40,13 +40,15 @@ export default function App() {
 
   useEffect(() => window.electronAPI?.onWorkspaceLink((url) => useWorkspaceStore.getState().open(url)), [])
 
-  // 任务栏角标：待填写用橙色，其余“已完成且没看”用红色；两数相加后按“有待填写就用橙”显示。
+  // 任务栏角标：失败红 > 待填写黄 > 已完成绿；数量是三类未读之和，只按最高优先级挑颜色。
   useEffect(() => {
     const sync = () => {
-      const notices = useSessionStore.getState().sessionNotices
-      const completed = Object.values(notices).filter((outcome) => outcome === 'completed').length
+      const outcomes = Object.values(useSessionStore.getState().sessionNotices)
+      const failed = outcomes.filter((outcome) => outcome === 'error').length
+      const done = outcomes.filter((outcome) => outcome === 'completed' || outcome === 'stopped').length
       const waiting = useInteractionStore.getState().total
-      applyTaskBadge(completed + waiting, waiting > 0 ? 'input' : 'completed')
+      const kind: TaskBadgeKind = failed > 0 ? 'error' : waiting > 0 ? 'input' : 'completed'
+      applyTaskBadge(failed + done + waiting, kind)
     }
     sync()
     const offSession = useSessionStore.subscribe((state, previous) => {

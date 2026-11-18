@@ -10,8 +10,14 @@ const cache = new Map<string, string | null>()
 let lastBadgeKey: string | null = null
 let badgeRequestVersion = 0
 
-/** 待填写用橙色，与已完成（红）一眼分开。 */
-export type TaskBadgeKind = 'completed' | 'input'
+/** 角标颜色：失败红 > 待填写黄 > 已完成绿，一眼分清轻重。 */
+export type TaskBadgeKind = 'error' | 'input' | 'completed'
+
+const BADGE_COLORS: Record<TaskBadgeKind, string> = {
+  error: '#d93b46',
+  input: '#e0a30b',
+  completed: '#2e9e5b',
+}
 
 function draw(text: string, kind: TaskBadgeKind): string | null {
   const canvas = document.createElement('canvas')
@@ -22,9 +28,9 @@ function draw(text: string, kind: TaskBadgeKind): string | null {
   const center = SIZE / 2
   ctx.beginPath()
   ctx.arc(center, center, center - 4, 0, Math.PI * 2)
-  ctx.fillStyle = kind === 'input' ? '#d9861b' : '#d93b46'
+  ctx.fillStyle = BADGE_COLORS[kind]
   ctx.fill()
-  // 浅色/深色任务栏上都要看得清，红底外加一圈白描边。
+  // 浅色/深色任务栏上都要看得清，彩色底外加一圈白描边。
   ctx.lineWidth = 4
   ctx.strokeStyle = '#ffffff'
   ctx.stroke()
