@@ -71,11 +71,16 @@ export default function App() {
       }
       if (type.startsWith('session.') || type.startsWith('run.') || type.startsWith('message.')) {
         void useSessionStore.getState().fetchSessions().then(() => {
+          // 全局事件只同步会话列表与按钮状态，不重载当前会话的消息时间线。
+          // 消息内容由本端 run 级 SSE 流逐帧渲染；run.finished 等结束回声若
+          // 触发 loadMessages，会用 DB 快照整体替换正在渲染的气泡（且每条都是
+          // 新 id），导致对话区整屏闪烁。
+          // 仅 run.started 需要接一次历史：外部端在当前会话发起任务时本端没有
+          // SSE 流，loadMessages 据最新 running 状态启动恢复轮询来收敛进度；
+          // 本端刚发起的任务此时 controller 已在，loadMessages 内部会跳过。
+          if (type !== 'run.started') return
           const current = useSessionStore.getState().currentSessionId
-          if (!current) return
-          // 外部在当前会话发起任务：loadMessages 会据最新 running 进入恢复轮询；
-          // 外部产生新消息/结束时：增量刷新当前会话历史。
-          if (event.session_id === current && (type.startsWith('run.') || type.startsWith('message.'))) {
+          if (current && event.session_id === current) {
             void useChatStore.getState().loadMessages(current)
           }
         })

@@ -179,6 +179,44 @@ function messagesToBubbles(messages: Message[]): ChatBubble[] {
   return bubbles
 }
 
+/** 给气泡算一个跨 DB 快照重建仍稳定的身份，用于复用 React key。 */
+function bubbleIdentity(bubble: ChatBubble): string | null {
+  if (bubble.sub_session_id) return `sub:${bubble.sub_session_id}`
+  if (bubble.tool_call_id) return `tool:${bubble.tool_call_id}`
+  if (bubble.message_id != null) return `msg:${bubble.message_id}:${bubble.role}`
+  return null
+}
+
+/**
+ * 恢复轮询每 1.5s 用 DB 快照重建气泡；messagesToBubbles 每条都 nextId()，
+ * 若直接替换，turn.id（取用户气泡 id）跟着全变，已稳定的历史轮次会整屏
+ * 重新挂载、持续闪烁。这里按稳定身份把旧 id 还给新气泡，内容照常更新，
+ * 只有真正新增的消息才拿到新 id，从根上消除外部任务在本端的闪烁。
+ */
+function reuseBubbleIds(fresh: ChatBubble[], current: ChatBubble[]): ChatBubble[] {
+  const buckets = new Map<string, ChatBubble[]>()
+  for (const bubble of current) {
+    const key = bubbleIdentity(bubble)
+    if (!key) continue
+    const list = buckets.get(key)
+    if (list) list.push(bubble)
+    else buckets.set(key, [bubble])
+  }
+  const used = new Map<string, number>()
+  return fresh.map((bubble) => {
+    const key = bubbleIdentity(bubble)
+    if (!key) return bubble
+    const index = used.get(key) ?? 0
+    used.set(key, index + 1)
+    const old = buckets.get(key)?.[index]
+    const reused: ChatBubble = old ? { ...bubble, id: old.id } : bubble
+    if (reused.children && old?.children) {
+      reused.children = reuseBubbleIds(reused.children, old.children)
+    }
+    return reused
+  })
+}
+
 interface ChatState {
   bubbles: ChatBubble[]
   changesVersion: number
@@ -335,6 +373,11 @@ export const useChatStore = create<ChatState>((set, get) => {
     editingMessage: null,
 
     loadMessages: async (sessionId) => {
+      // 本端正在推流：本地 SSE 正逐帧渲染 thinking/assistant，这些气泡尚未落库。
+      // 此时全局事件（message.created/run.started）触发的 loadMessages 若用 DB 快照
+      // 覆盖 bubbles，会把正在生成的气泡冲掉，造成对话区闪烁与内容回退。
+      // 本端推流已是最新数据，无需再用全局事件同步。
+      if (controllers.has(sessionId)) return
       const cached = chatFor(sessionId)
       if (cached.loading) {
         set(view(cached, sessionId))
@@ -344,7 +387,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         api.loadMessages(sessionId),
         api.loadTurns(sessionId),
       ])
-      cached.bubbles = messagesToBubbles(messages)
+      cached.bubbles = reuseBubbleIds(messagesToBubbles(messages), cached.bubbles)
       cached.turnSummaries = turns
       cached.hasMoreMessages = has_more
       cached.oldestMessageId = messages[0]?.id ?? null
@@ -363,7 +406,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           try {
             const [history, sessions]=await Promise.all([api.loadMessages(sessionId),api.listSessions()])
             // 只刷新最新一页，已经翻出来的更早历史必须保留，否则轮询会把用户上滑加载的记录冲掉。
-            cached.bubbles=reconcileHistory(messagesToBubbles(history.messages), cached.bubbles)
+            cached.bubbles=reconcileHistory(reuseBubbleIds(messagesToBubbles(history.messages), cached.bubbles), cached.bubbles)
             const running=sessions.sessions.some(session=>session.id===sessionId&&session.running)
             cached.loading=running
             cached.statusText=running?'任务运行中':'就绪'
