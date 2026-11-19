@@ -230,8 +230,8 @@ export default function RemoteSettings() {
                 <strong>手机扫码即连</strong>
                 <p>用手机相机或浏览器扫码登录，再选「添加到主屏幕」即可像 App 一样使用。</p>
                 <div className="remote-settings__actions">
-                  <button type="button" className="btn btn--secondary remote-settings__icon-btn" disabled={busy} onClick={generate} title="重新生成二维码，旧设备需重新扫码"><RefreshCw size={16} /></button>
-                  <button type="button" className="btn btn--secondary remote-settings__icon-btn" disabled={!code} onClick={copyPairUrl} title="复制配对链接"><Copy size={16} /></button>
+                  <button type="button" className="btn btn--secondary" disabled={busy} onClick={generate}><RefreshCw size={14} />刷新</button>
+                  <button type="button" className="btn btn--secondary" disabled={!code} onClick={copyPairUrl}><Copy size={14} />复制</button>
                 </div>
                 <div className="remote-settings__pair-ttl">
                   <span>二维码有效期</span>
