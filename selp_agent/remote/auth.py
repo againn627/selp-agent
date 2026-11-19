@@ -3,7 +3,7 @@
 访问码存在 module_config(remote, access_secret)，key 以 secret 结尾会自动 DPAPI 加密。
 令牌用 HMAC 签名的无状态格式（base64(payload).base64(sig)），不引入额外依赖：
 - 含版本号 ver，更换访问码即 ver+1，旧令牌全部失效；
-- 含过期时间 exp（默认 24h）；
+- 含过期时间 exp（默认 24h；TTL 设为 0 表示永不过期，exp 记为 0）；
 - 签名密钥由访问码派生，访问码一变密钥也变。
 """
 from __future__ import annotations
@@ -83,6 +83,11 @@ def set_code(code: str) -> None:
     listen_state.set_listen_all(True)
 
 
+def get_code() -> str:
+    """读取当前访问码明文。仅供本机管理接口生成配对二维码使用。"""
+    return str(_config().get_module(MODULE).get(KEY_SECRET) or "")
+
+
 def clear_code() -> None:
     """吊销访问码，关闭远程访问，令牌版本 +1。"""
     current = get_config()
@@ -101,8 +106,9 @@ def set_enabled(enabled: bool) -> None:
 
 
 def set_ttl(hours: int) -> None:
-    if hours < 1 or hours > 720:
-        raise HTTPException(400, "令牌有效期需在 1–720 小时之间")
+    # 0 表示永不过期：令牌不过期，但仍可随时通过更换访问码整体踢下线。
+    if hours < 0 or hours > 720:
+        raise HTTPException(400, "令牌有效期需在 0–720 小时之间（0 表示永不过期）")
     _config().set_module(MODULE, {KEY_TTL: int(hours)})
 
 
@@ -125,11 +131,11 @@ def _b64decode(text: str) -> bytes:
 
 
 def issue_token() -> tuple[str, float]:
-    """签发令牌，返回 (token, expires_at 时间戳秒)。"""
+    """签发令牌，返回 (token, expires_at)。expires_at=0 表示永不过期。"""
     values = _config().get_module(MODULE, {KEY_TTL: DEFAULT_TTL_HOURS})
     version = int(values.get(KEY_VER, 1))
     ttl = int(values.get(KEY_TTL, DEFAULT_TTL_HOURS))
-    expires_at = time.time() + ttl * 3600
+    expires_at = time.time() + ttl * 3600 if ttl > 0 else 0
     payload = {"ver": version, "exp": expires_at}
     body = _b64encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
     sig = _b64encode(hmac.new(_signing_key(), body.encode("ascii"), hashlib.sha256).digest())
@@ -151,7 +157,9 @@ def verify_token(token: str) -> bool:
     values = _config().get_module(MODULE)
     if int(payload.get("ver", -1)) != int(values.get(KEY_VER, 1)):
         return False
-    return float(payload.get("exp", 0)) > time.time()
+    exp = float(payload.get("exp", 0))
+    # exp<=0 表示永不过期；否则必须在有效期内。
+    return exp <= 0 or exp > time.time()
 
 
 def login(access_code: str, client_ip: str) -> tuple[str, float]:

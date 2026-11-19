@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import QRCode from 'qrcode'
 import { AlertTriangle, CheckCircle2, CircleHelp, Copy, ExternalLink, Eye, EyeOff, LoaderCircle, RefreshCw, Trash2 } from 'lucide-react'
 import * as api from '@/services/api'
 import type { RemoteStatus, ServeApplyResult } from '@/services/api'
@@ -14,6 +15,7 @@ export default function RemoteSettings() {
   const [code, setCode] = useState('')
   const [showCode, setShowCode] = useState(false)
   const [ttlDraft, setTtlDraft] = useState('24')
+  const [qrDataUrl, setQrDataUrl] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [applyResult, setApplyResult] = useState<ServeApplyResult | null>(null)
@@ -27,11 +29,33 @@ export default function RemoteSettings() {
       setStatus(next)
       setTtlDraft(String(next.token_ttl_hours))
       setError('')
+      void loadPairing()
     } catch (reason) {
       if (mounted.current) setError(reason instanceof Error ? reason.message : String(reason))
     }
   }
   useEffect(() => { mounted.current = true; void load(); return () => { mounted.current = false } }, [])
+
+  /** 配对二维码：扫码即在本机 HTTPS 地址上用访问码自动登录。访问码或 HTTPS 变化时重算。 */
+  useEffect(() => {
+    let alive = true
+    const pairKey = status?.https_enabled && code ? `${status.access_address}|${code}` : ''
+    if (!pairKey) { setQrDataUrl(''); return }
+    const url = `${status!.access_address}/?access_code=${encodeURIComponent(code)}`
+    void QRCode.toDataURL(url, { width: 220, margin: 2, errorCorrectionLevel: 'M' })
+      .then((data) => { if (alive) setQrDataUrl(data) })
+      .catch(() => { if (alive) setQrDataUrl('') })
+    return () => { alive = false }
+  }, [status?.https_enabled, status?.access_address, code])
+
+  /** 从本机接口读取当前访问码，用于生成二维码（刷新页面后也能显示）。 */
+  const loadPairing = async () => {
+    try {
+      const pairing = await api.getRemotePairing()
+      if (!mounted.current) return
+      if (pairing.code) setCode(pairing.code)
+    } catch { /* 二维码拿不到不影响其它设置 */ }
+  }
 
   const run = async (task: () => Promise<any>, done?: (result: any) => void) => {
     if (busy) return
@@ -84,8 +108,13 @@ export default function RemoteSettings() {
   }
   const saveTtl = () => {
     const hours = Number(ttlDraft)
-    if (!Number.isInteger(hours) || hours < 1 || hours > 720) { setError('令牌有效期需为 1–720 的整数小时'); return }
+    if (!Number.isInteger(hours) || hours < 0 || hours > 720) { setError('令牌有效期需为 0–720 的整数小时（0 表示永不过期）'); return }
     void run(() => api.setRemoteTtl(hours), () => showNotice('令牌有效期已保存'))
+  }
+
+  const copyPairUrl = () => {
+    if (!status) return
+    void copy(`${status.access_address}/?access_code=${code}`, '配对链接')
   }
   const copy = async (value: string, label: string) => {
     try { await navigator.clipboard.writeText(value); showNotice(`${label}已复制`) }
@@ -248,20 +277,34 @@ export default function RemoteSettings() {
                 <Copy size={14} />复制
               </button>
             </div>
+            {status.https_enabled && status.has_access_code && (
+              <div className="remote-settings__pair">
+                <div className="remote-settings__pair-qr">
+                  {qrDataUrl
+                    ? <img src={qrDataUrl} alt="扫码配对二维码" />
+                    : <span className="remote-settings__pair-loading">二维码生成中…</span>}
+                </div>
+                <div className="remote-settings__pair-info">
+                  <strong>手机扫码即连</strong>
+                  <p>用手机相机或浏览器扫此码，会自动打开页面并完成配对，无需手输访问码。配对后请在浏览器菜单选「添加到主屏幕」。更换访问码后需重新扫码。</p>
+                  <button type="button" className="btn btn--ghost" disabled={!code} onClick={copyPairUrl}><Copy size={14} />复制配对链接</button>
+                </div>
+              </div>
+            )}
             {httpsGuide()}
           </div>
 
           <div className="remote-settings__row">
             <div className="remote-settings__info">
               <strong>令牌有效期</strong>
-              <span>手机登录后可保持的天数，到期需重新输入访问码</span>
+              <span>手机登录后可保持的时长；设为 0 则永不过期（更换访问码仍会立即使所有设备下线）</span>
             </div>
             <div className="remote-settings__ttl">
               <input
-                type="number" min={1} max={720} value={ttlDraft}
+                type="number" min={0} max={720} value={ttlDraft}
                 onChange={(e) => setTtlDraft(e.target.value)}
               />
-              <span>小时</span>
+              <span>小时（0 = 永不过期）</span>
               <button type="button" className="btn btn--secondary" disabled={busy} onClick={saveTtl}>保存</button>
             </div>
           </div>

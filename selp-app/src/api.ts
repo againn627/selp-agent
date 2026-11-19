@@ -11,6 +11,7 @@ import type {
  */
 const KEY_BASE = 'selp.baseUrl'
 const KEY_TOKEN = 'selp.token'
+const KEY_ACCESS_CODE = 'selp.accessCode'
 
 export function getBaseUrl(): string {
   return localStorage.getItem(KEY_BASE) || ''
@@ -27,6 +28,17 @@ export function setToken(token: string): void {
 }
 export function clearAuth(): void {
   localStorage.removeItem(KEY_TOKEN)
+  localStorage.removeItem(KEY_ACCESS_CODE)
+}
+
+/** 记住访问码：令牌过期/失效后用它在后台自动续期，实现“配一次长期可用”。 */
+export function setAccessCode(code: string): void {
+  if (code) localStorage.setItem(KEY_ACCESS_CODE, code)
+  else localStorage.removeItem(KEY_ACCESS_CODE)
+}
+
+export function getAccessCode(): string {
+  return localStorage.getItem(KEY_ACCESS_CODE) || ''
 }
 
 export class ApiError extends Error {
@@ -63,6 +75,7 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
 export async function login(accessCode: string): Promise<{ token: string; expires_at: number }> {
   const result = await req<{ token: string; expires_at: number }>('POST', '/remote/auth/login', { access_code: accessCode })
   setToken(result.token)
+  setAccessCode(accessCode)
   return result
 }
 

@@ -400,6 +400,24 @@ def admin_status() -> dict[str, Any]:
     }
 
 
+@admin_router.get("/pairing")
+def admin_pairing() -> dict[str, Any]:
+    """返回生成配对二维码所需的明文访问码与 HTTPS 地址。
+
+    该接口挂在 /api/remote/* 下，由 browser token 中间件守护，只有本机桌面端能调用。
+    没有访问码或 HTTPS 未生效时返回空 code，前端据此隐藏二维码。
+    """
+    runtime = listen_state.get_runtime_listen()
+    port = int(runtime.get("port") or os.environ.get("SELPA_BACKEND_PORT") or 6790)
+    state = _access_state(port)
+    code = auth.get_code() if state["https_enabled"] else ""
+    return {
+        "code": code,
+        "address": state["access_address"] if code else "",
+        "https_enabled": state["https_enabled"],
+    }
+
+
 @admin_router.get("/access-address")
 def admin_access_address() -> dict[str, Any]:
     runtime = listen_state.get_runtime_listen()

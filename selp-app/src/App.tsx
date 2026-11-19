@@ -131,9 +131,40 @@ export default function App() {
       .then((info) => { if (alive) setIsDev(info.app_mode === 'development') })
       .catch(() => undefined)
     const init = async () => {
-      if (!api.getToken()) { setAuthed(false); setReady(true); return }
+      // 扫码配对：URL 带 access_code 时用其自动登录，并记住访问码供日后续期。
+      const urlCode = new URLSearchParams(window.location.search).get('access_code')?.trim().toUpperCase()
+      if (urlCode) {
+        try {
+          await api.login(urlCode)
+          // 清掉地址栏参数，避免刷新时重复登录。
+          const clean = new URL(window.location.href)
+          clean.searchParams.delete('access_code')
+          window.history.replaceState({}, '', clean.pathname + clean.search + clean.hash)
+          if (alive) setAuthed(true)
+        } catch {
+          if (alive) setAuthed(false)
+        } finally {
+          if (alive) setReady(true)
+        }
+        return
+      }
+      // 用记忆的访问码续期：配一次后长期可用（token 过期仍是“未登录”，此处补登）。
+      const renew = async (): Promise<boolean> => {
+        const saved = api.getAccessCode()
+        if (!saved) return false
+        try { await api.login(saved); return true } catch { return false }
+      }
+      if (!api.getToken()) {
+        const ok = await renew()
+        if (!alive) return
+        setAuthed(ok)
+        setReady(true)
+        return
+      }
       try {
-        const { valid } = await api.verify()
+        let { valid } = await api.verify()
+        // 令牌失效但记得访问码：自动续期一次，无需重新输码。
+        if (!valid) valid = await renew()
         if (!alive) return
         setAuthed(valid)
         if (!valid) api.clearAuth()

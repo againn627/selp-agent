@@ -407,6 +407,7 @@ export interface PendingInteraction { id: string; session_id: string; title: str
 export const listPendingInteractions = () => get<{requests: PendingInteraction[]}>('/api/interactions/pending')
 export const respondInteraction = (sessionId: string, id: string, status: string, values: Record<string, unknown>, note = '') => post(`/api/sessions/${sessionId}/interactions/${id}`, {status, values, note})
 // ─── 远程访问 ────────────────────────────────
+/** token_ttl_hours: 1–720 有效小时；0 表示令牌永不过期（更换访问码仍会整体下线）。 */
 export interface RemoteConfig { enabled: boolean; has_access_code: boolean; token_ttl_hours: number; version: number }
 export interface RemoteStatus extends RemoteConfig {
   listen_all: boolean
@@ -435,6 +436,8 @@ export interface ServeApplyResult {
 export interface RemoteActionResult extends RemoteStatus {
   apply_result?: ServeApplyResult
 }
+/** 配对信息：本机专用，用于生成扫码登录二维码；https 未生效或访问码为空时 code 为空。 */
+export interface RemotePairing { code: string; address: string; https_enabled: boolean }
 export function getRemoteConfig(): Promise<RemoteConfig> {
   return get('/api/remote/config')
 }
@@ -459,6 +462,9 @@ export function applyRemoteServe(enabled: boolean): Promise<RemoteActionResult> 
 }
 export function setRemoteTtl(hours: number): Promise<RemoteConfig> {
   return put('/api/remote/ttl', { hours })
+}
+export function getRemotePairing(): Promise<RemotePairing> {
+  return get('/api/remote/pairing')
 }
 
 export const listCredentials = () => get<{credentials: import('@/types').Credential[]}>('/api/credentials')
