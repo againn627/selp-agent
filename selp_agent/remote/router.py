@@ -6,16 +6,16 @@
   或远程令牌任一有效即可），桌面端与手机端共用同一套接口。
 - /api/remote/*   桌面端设置菜单（browser token 中间件鉴权）。
 
-业务能力一律复用现有 api 层函数，不再维护 /remote/* 的业务副本。
+公网地址由用户在设置页配置（或环境变量 SELPA_PUBLIC_URL 设默认），项目不
+绑定任何穿透工具、不内置域名；鉴权、令牌、二维码、SSE 全部复用同一套接口。
 """
 from __future__ import annotations
 
 import asyncio
 import json
 import os
-import re
-import shutil
-import subprocess
+import ssl
+import urllib.request
 from typing import Any
 
 from fastapi import APIRouter, Header, Query, Request
@@ -49,6 +49,10 @@ class EnabledReq(BaseModel):
 
 class TtlReq(BaseModel):
     hours: int
+
+
+class PublicUrlReq(BaseModel):
+    url: str
 
 
 # ── /remote/auth/* 唯一鉴权入口 ───────────────────
@@ -152,228 +156,37 @@ def admin_get_config() -> dict[str, Any]:
     return auth.get_config()
 
 
-def _tailscale_exe() -> str:
-    """定位 tailscale 可执行文件；未安装返回空串。"""
-    exe = shutil.which("tailscale") or r"C:\Program Files\Tailscale\tailscale.exe"
-    return exe if exe and os.path.exists(exe) else ""
-
-
-def _ts_run(exe: str, args: list[str], timeout: float = 3) -> tuple[str, str, int]:
-    """调用 tailscale 子进程，返回 (stdout, stderr, returncode)。失败不抛异常。"""
-    if not exe:
-        return "", "tailscale 未安装", -1
+def _check_public_url(url: str) -> dict[str, Any]:
+    """从本机探测公网地址是否可达且返回 200；超时或异常都视为不通。"""
+    if not url:
+        return {"ok": False, "error": "尚未配置公网地址"}
     try:
-        result = subprocess.run(
-            [exe, *args], capture_output=True, text=True, timeout=timeout,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        return result.stdout or "", result.stderr or "", int(result.returncode)
-    except subprocess.TimeoutExpired:
-        return "", "命令执行超时（可能是首次授权在等待网页确认）", -2
-    except (OSError, subprocess.SubprocessError) as exc:
-        return "", str(exc), -1
-
-
-def _tailscale_status(exe: str) -> dict[str, Any]:
-    """读 tailscale status --json，返回解析后的字典；失败返回空字典。"""
-    raw, _, _ = _ts_run(exe, ["status", "--json"], timeout=3)
-    if not raw:
-        return {}
-    try:
-        data = json.loads(raw)
-        return data if isinstance(data, dict) else {}
-    except ValueError:
-        return {}
-
-
-def _tailscale_info(exe: str) -> tuple[str, str, str]:
-    """一次 status 调用拿到 (IPv4, MagicDNS 域名, 本机 NodeID)。"""
-    data = _tailscale_status(exe)
-    self_info = data.get("Self") or {}
-    dnsname = str(self_info.get("DNSName") or "").rstrip(".")
-    ipv4 = ""
-    for ip in self_info.get("TailscaleIPs") or []:
-        if isinstance(ip, str) and ip.startswith("100."):
-            ipv4 = ip
-            break
-    node_id = str(self_info.get("ID") or "")
-    return ipv4, dnsname, node_id
-
-
-def _authorize_url(node_id: str) -> str:
-    """构造 Tailnet 开启 Serve 功能的一次性授权链接。"""
-    if not node_id:
-        return "https://login.tailscale.com/admin/settings/general"
-    return f"https://login.tailscale.com/f/serve?node={node_id}"
-
-
-def _collect_proxy_ports(node: Any) -> set[int]:
-    """递归收集 serve 配置里所有 Proxy 目标的本地端口。"""
-    ports: set[int] = set()
-    if isinstance(node, dict):
-        for key, value in node.items():
-            if key == "Proxy" and isinstance(value, str):
-                match = re.search(r":(\d{2,5})(?=/|$)", value)
-                if match:
-                    ports.add(int(match.group(1)))
-            else:
-                ports |= _collect_proxy_ports(value)
-    elif isinstance(node, list):
-        for item in node:
-            ports |= _collect_proxy_ports(item)
-    return ports
-
-
-def _serve_https_map(exe: str) -> dict[int, int]:
-    """解析 serve 配置，返回 {本地代理端口: 对外 HTTPS 端口}。
-
-    tailscale serve status --json 结构示例：
-      {"HTTPS": {"443": {"/": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:6790"}}}}}}
-    安装版挂 443→6790、测试版挂 8443→6791 时可同时存在。
-    """
-    raw, _, _ = _ts_run(exe, ["serve", "status", "--json"], timeout=3)
-    raw = raw.strip()
-    if not raw or raw in ("{}", "null"):
-        return {}
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        return {}
-    if not isinstance(data, dict):
-        return {}
-
-    result: dict[int, int] = {}
-
-    # 新版：Web 的 key 是 host:port，port 即对外端口；其下 Handlers 里有 Proxy。
-    web = data.get("Web") or {}
-    if isinstance(web, dict):
-        # TCP 中标了 HTTPS:true 的端口，用于 key 不带端口（默认 443）时兜底。
-        tcp = data.get("TCP") or {}
-        https_tcp_ports: list[int] = []
-        if isinstance(tcp, dict):
-            for port, meta in tcp.items():
-                if isinstance(meta, dict) and meta.get("HTTPS"):
-                    try:
-                        https_tcp_ports.append(int(port))
-                    except (ValueError, TypeError):
-                        pass
-        for hostport, routes in web.items():
-            match = re.search(r":(\d{2,5})$", str(hostport))
-            exposed = int(match.group(1)) if match else (
-                https_tcp_ports[0] if len(https_tcp_ports) == 1 else None
-            )
-            if exposed is None:
-                continue
-            for local_port in _collect_proxy_ports(routes):
-                result[local_port] = exposed
-
-    # 旧版：HTTPS 的 key 直接是对外端口。
-    if not result:
-        for exposed, routes in (data.get("HTTPS") or {}).items():
-            try:
-                exposed_port = int(exposed)
-            except (ValueError, TypeError):
-                continue
-            for local_port in _collect_proxy_ports(routes):
-                result[local_port] = exposed_port
-    return result
-
-
-def _serve_commands(port: int) -> tuple[str, str]:
-    """给出该端口开启/关闭 HTTPS 的推荐命令。
-
-    安装版固定 6790 用默认对外 443；其它端口（开发版 6791）用 8443，
-    这样两个版本可同时对外提供 HTTPS 而不冲突。
-    """
-    if port == 6790:
-        return "tailscale serve --bg 6790", "tailscale serve --bg 6790 off"
-    return (
-        f"tailscale serve --https=8443 --bg {port}",
-        f"tailscale serve --https=8443 --bg {port} off",
-    )
+        ctx = ssl.create_default_context()
+        req = urllib.request.Request(url, method="GET", headers={"User-Agent": "selp-remote-check/1"})
+        with urllib.request.urlopen(req, timeout=8, context=ctx) as resp:
+            code = int(resp.status)
+            if 200 <= code < 400:
+                return {"ok": True, "status": code}
+            return {"ok": False, "error": f"HTTP {code}"}
+    except Exception as exc:  # 网络探测失败不抛给前端
+        return {"ok": False, "error": str(exc) or exc.__class__.__name__}
 
 
 def _access_state(port: int) -> dict[str, Any]:
-    """集中计算访问地址与 HTTPS 状态，供 status / access-address 共用。"""
-    exe = _tailscale_exe()
-    ip, dnsname, node_id = _tailscale_info(exe)
-    https_map = _serve_https_map(exe)
-    exposed = https_map.get(port)
-    https = exposed is not None and bool(dnsname)
-    if https:
-        suffix = "" if exposed == 443 else f":{exposed}"
-        address = f"https://{dnsname}{suffix}"
-    elif ip:
-        address = f"http://{ip}:{port}"
-    else:
-        address = f"http://电脑的Tailscale地址:{port}"
-    command, off_command = _serve_commands(port)
-    return {
-        "access_address": address,
-        "tailscale_detected": bool(ip),
-        "tailscale_running": bool(ip or dnsname),
-        "https_enabled": https,
-        "https_hostname": dnsname,
-        "https_exposed_port": exposed,
-        "serve_ports": sorted(https_map.keys()),
-        "serve_command": command,
-        "serve_off_command": off_command,
-        "authorize_url": _authorize_url(node_id),
-    }
+    """集中计算公网访问地址与状态，供 status / pairing / access-address 共用。
 
-
-def _apply_serve(port: int, enable: bool) -> dict[str, Any]:
-    """开启/关闭本机端口的 Tailscale Serve；幂等。返回结果状态与错误信息。
-
-    首次使用需在 tailnet 网页授权 Serve 功能，命令会卡住等待；用短超时捕获，
-    并给出授权链接，让前端引导用户点一次。
+    公网地址来自用户在设置页配置（或环境变量默认），项目不绑定任何穿透工具、
+    不内置任何域名；地址配置了 https 且访问码可用即视为 https_enabled。
     """
-    exe = _tailscale_exe()
-    if not exe:
-        return {"ok": False, "error": "未找到 Tailscale，请先安装并登录"}
-    ip, dnsname, node_id = _tailscale_info(exe)
-    if not (ip or dnsname):
-        return {"ok": False, "error": "Tailscale 未登录或未连接，请先在系统托盘确认已连接"}
-
-    # 幂等：已配置就不再执行开启命令，已撤销就不再执行关闭命令。
-    current_exposed = _serve_https_map(exe).get(port)
-    if enable and current_exposed is not None:
-        return {"ok": True, "exposed_port": current_exposed, "unchanged": True}
-    if not enable and current_exposed is None:
-        return {"ok": True, "unchanged": True}
-
-    command, off_command = _serve_commands(port)
-    # _serve_commands 生成的命令首词是 "tailscale"，但 _ts_run 已经带 exe 路径，
-    # 所以去掉首词，只把子命令和参数传给 tailscale.exe。
-    tokens = (command if enable else off_command).split()
-    args = tokens[1:] if tokens and tokens[0] == "tailscale" else tokens
-    _, stderr, code = _ts_run(exe, args, timeout=6)
-
-    # 命令成功后再次读实际状态，以 serve 配置为准。
-    exposed = _serve_https_map(exe).get(port) if enable else None
-    if enable and exposed is not None:
-        return {"ok": True, "exposed_port": exposed}
-    if not enable and exposed is None:
-        return {"ok": True}
-
-    # 没生效：判断是不是首次授权问题。
-    # 超时（code==-2）通常就是命令在等网页授权；stderr 也可能直接说 not enabled。
-    combined = f"{stderr}".lower()
-    needs_auth = (
-        code == -2
-        or "not enabled" in combined
-        or ("serve" in combined and "enable" in combined)
-    )
-    error = stderr.strip() if stderr.strip() else f"命令执行未生效（退出码 {code}）"
-    if needs_auth:
-        error = "Tailscale Serve 尚未在网页授权（整个网络只需一次），请在下方打开授权页完成授权后重试。"
-    result: dict[str, Any] = {
-        "ok": False,
-        "error": error,
-        "needs_authorization": needs_auth,
-        "authorize_url": _authorize_url(node_id),
+    url = auth.get_public_url()
+    https = bool(url) and url.startswith("https://")
+    config = auth.get_config()
+    return {
+        "access_address": url,
+        "https_enabled": https,
+        "has_access_code": bool(config.get("has_access_code")),
+        "public_url": url,
     }
-    return result
 
 
 @admin_router.get("/status")
@@ -391,12 +204,9 @@ def admin_status() -> dict[str, Any]:
         **config,
         "listen_all": bool(config.get("enabled")),
         "effectively_listening": listen_state.is_listening_all(),
-        # 新方案立即生效，不再需要重启；保留字段兼容旧前端类型。
         "needs_restart": False,
         "port": port,
         **access,
-        # 开关已开但 HTTPS 没配上 → 前端提示重试或引导授权。
-        "serve_pending": bool(config.get("enabled")) and not access["https_enabled"],
     }
 
 
@@ -446,21 +256,24 @@ def admin_clear_code() -> dict[str, Any]:
 
 @admin_router.put("/enabled")
 def admin_set_enabled(req: EnabledReq) -> dict[str, Any]:
-    """开关远程访问：直接配置/撤销 Tailscale Serve，立即生效，不重启。"""
+    """开关远程访问：立即生效，不依赖任何穿透工具。"""
     auth.set_enabled(req.enabled)
     runtime = listen_state.get_runtime_listen()
     port = int(runtime.get("port") or os.environ.get("SELPA_BACKEND_PORT") or 6790)
-    result = _apply_serve(port, req.enabled)
-    return {**auth.get_config(), "port": port, **_access_state(port), "apply_result": result}
+    return {**auth.get_config(), "port": port, **_access_state(port)}
 
 
-@admin_router.post("/serve/apply")
-def admin_serve_apply(req: EnabledReq) -> dict[str, Any]:
-    """手动重试配置/撤销 Serve（前端「重试」按钮用），不改启用开关本身。"""
-    runtime = listen_state.get_runtime_listen()
-    port = int(runtime.get("port") or os.environ.get("SELPA_BACKEND_PORT") or 6790)
-    result = _apply_serve(port, req.enabled)
-    return {"port": port, **_access_state(port), "apply_result": result}
+@admin_router.put("/public-url")
+def admin_set_public_url(req: PublicUrlReq) -> dict[str, Any]:
+    """设置/清除公网 HTTPS 地址（谁部署谁配置，留空回退环境变量默认）。"""
+    auth.set_public_url(req.url)
+    return auth.get_config()
+
+
+@admin_router.post("/public-url/check")
+def admin_check_public_url() -> dict[str, Any]:
+    """探测当前公网地址是否可达，供设置页「检测」按钮使用。"""
+    return _check_public_url(auth.get_public_url())
 
 
 @admin_router.put("/ttl")

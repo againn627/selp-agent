@@ -408,34 +408,19 @@ export const listPendingInteractions = () => get<{requests: PendingInteraction[]
 export const respondInteraction = (sessionId: string, id: string, status: string, values: Record<string, unknown>, note = '') => post(`/api/sessions/${sessionId}/interactions/${id}`, {status, values, note})
 // ─── 远程访问 ────────────────────────────────
 /** token_ttl_hours: 1–720 有效小时；0 表示令牌永不过期（更换访问码仍会整体下线）。 */
-export interface RemoteConfig { enabled: boolean; has_access_code: boolean; token_ttl_hours: number; version: number }
+export interface RemoteConfig { enabled: boolean; has_access_code: boolean; token_ttl_hours: number; version: number; public_base_url: string }
 export interface RemoteStatus extends RemoteConfig {
   listen_all: boolean
   effectively_listening: boolean
   needs_restart: boolean
   port: number
+  /** 公网 HTTPS 地址（用户配置，项目不绑定任何穿透工具）。 */
   access_address: string
-  tailscale_detected: boolean
-  tailscale_running: boolean
+  public_url: string
   https_enabled: boolean
-  https_hostname: string
-  https_exposed_port: number | null
-  serve_ports: number[]
-  serve_command: string
-  serve_off_command: string
-  authorize_url: string
-  serve_pending: boolean
 }
-export interface ServeApplyResult {
-  ok: boolean
-  exposed_port?: number
-  error?: string
-  needs_authorization?: boolean
-  authorize_url?: string
-}
-export interface RemoteActionResult extends RemoteStatus {
-  apply_result?: ServeApplyResult
-}
+export interface PublicUrlCheck { ok: boolean; status?: number; error?: string }
+export interface RemoteActionResult extends RemoteStatus {}
 /** 配对信息：本机专用，用于生成扫码登录二维码；https 未生效或访问码为空时 code 为空。 */
 export interface RemotePairing { code: string; address: string; https_enabled: boolean }
 export function getRemoteConfig(): Promise<RemoteConfig> {
@@ -456,9 +441,13 @@ export function clearRemoteCode(): Promise<RemoteConfig> {
 export function setRemoteEnabled(enabled: boolean): Promise<RemoteActionResult> {
   return put('/api/remote/enabled', { enabled })
 }
-/** 重试配置/撤销 Serve（不改启用开关本身）。 */
-export function applyRemoteServe(enabled: boolean): Promise<RemoteActionResult> {
-  return post('/api/remote/serve/apply', { enabled })
+/** 设置/清除公网 HTTPS 地址（留空回退环境变量默认）。 */
+export function setRemotePublicUrl(url: string): Promise<RemoteConfig> {
+  return put('/api/remote/public-url', { url })
+}
+/** 从本机探测当前公网地址是否可达。 */
+export function checkRemotePublicUrl(): Promise<PublicUrlCheck> {
+  return post('/api/remote/public-url/check')
 }
 export function setRemoteTtl(hours: number): Promise<RemoteConfig> {
   return put('/api/remote/ttl', { hours })

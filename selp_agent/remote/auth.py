@@ -17,6 +17,7 @@ import secrets
 import string
 import time
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import HTTPException
 
@@ -28,6 +29,8 @@ KEY_SECRET = "access_secret"
 KEY_ENABLED = "enabled"
 KEY_VER = "token_version"
 KEY_TTL = "token_ttl_hours"
+KEY_PUBLIC_URL = "public_base_url"
+ENV_PUBLIC_URL = "SELPA_PUBLIC_URL"
 DEFAULT_TTL_HOURS = 24
 
 _CODE_ALPHABET = string.ascii_uppercase + string.digits  # 去掉易混淆的 I/O/0/1
@@ -53,7 +56,31 @@ def get_config() -> dict[str, Any]:
         "has_access_code": bool(values.get(KEY_SECRET)),
         "token_ttl_hours": int(values.get(KEY_TTL, DEFAULT_TTL_HOURS)),
         "version": int(values.get(KEY_VER, 1)),
+        "public_base_url": get_public_url(),
     }
+
+
+def get_public_url() -> str:
+    """读取公网 HTTPS 基地址：优先设置页配置，其次环境变量默认，都没有则空。
+
+    项目不绑定任何穿透工具，也不写死域名；谁部署谁配置自己的公网地址。
+    """
+    configured = str(_config().get_module(MODULE).get(KEY_PUBLIC_URL) or "").strip()
+    if configured:
+        return configured.rstrip("/")
+    return os.environ.get(ENV_PUBLIC_URL, "").strip().rstrip("/")
+
+
+def set_public_url(url: str) -> None:
+    """设置公网 HTTPS 基地址；留空清除配置（回退到环境变量默认）。"""
+    url = (url or "").strip().rstrip("/")
+    if url:
+        parsed = urlparse(url)
+        if parsed.scheme != "https" or not parsed.netloc:
+            raise HTTPException(400, "公网地址必须是完整的 https:// 地址（如 https://xxx.natfrp.cc）")
+        if parsed.path not in ("", "/"):
+            raise HTTPException(400, "公网地址只需域名部分，不要带路径")
+    _config().set_module(MODULE, {KEY_PUBLIC_URL: url or None})
 
 
 def generate_code() -> str:
