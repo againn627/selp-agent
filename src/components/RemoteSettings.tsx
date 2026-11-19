@@ -1,21 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
 import QRCode from 'qrcode'
-import { AlertTriangle, CheckCircle2, CircleHelp, Copy, ExternalLink, Eye, EyeOff, LoaderCircle, RefreshCw, Trash2 } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, CircleHelp, Copy, ExternalLink, LoaderCircle, RefreshCw, Trash2 } from 'lucide-react'
 import * as api from '@/services/api'
 import type { RemoteStatus, ServeApplyResult } from '@/services/api'
 import { useUIStore } from '@/stores/uiStore'
 import '@/styles/interactions.css'
 import '@/styles/remoteSettings.css'
 
-const HELP_TEXT = '手机需安装 Tailscale 并登录同一网络。开启「远程访问」后应用会自动通过 Tailscale Serve 配置 HTTPS，立即生效、无需重启；首次使用需在网页授权一次 Serve 功能（按页面提示操作）。HTTPS 是手机系统通知和录音的前提。在手机浏览器打开访问地址后选「添加到主屏幕」，即可像 App 一样使用。访问码等同于本机操作权限，请勿外泄。'
+const HELP_TEXT = '① 电脑和手机都安装 Tailscale 并登录同一账号；② 打开下方「启用远程访问」，应用会自动配置 HTTPS，首次需在网页授权一次 Serve 功能（按页面提示操作）；③ 用手机扫描二维码完成登录，再在浏览器菜单选「添加到主屏幕」，即可像 App 一样使用。HTTPS 是手机系统通知和录音的前提。二维码等同于本机操作权限，请勿外泄。'
 
 /** 远程访问设置：管理访问码、启用开关、令牌有效期，并展示 HTTPS（Tailscale Serve）配置状态。 */
 export default function RemoteSettings() {
   const [status, setStatus] = useState<RemoteStatus | null>(null)
   const [code, setCode] = useState('')
-  const [showCode, setShowCode] = useState(false)
   const [ttlDraft, setTtlDraft] = useState('24')
   const [qrDataUrl, setQrDataUrl] = useState('')
+  const [qrNonce, setQrNonce] = useState(0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [applyResult, setApplyResult] = useState<ServeApplyResult | null>(null)
@@ -36,24 +36,23 @@ export default function RemoteSettings() {
   }
   useEffect(() => { mounted.current = true; void load(); return () => { mounted.current = false } }, [])
 
-  /** 配对二维码：扫码即在本机 HTTPS 地址上用访问码自动登录。访问码或 HTTPS 变化时重算。 */
+  /** 配对二维码：扫码即在本机 HTTPS 地址上用访问码自动登录。访问码、HTTPS 或手动刷新时重算。 */
   useEffect(() => {
     let alive = true
-    const pairKey = status?.https_enabled && code ? `${status.access_address}|${code}` : ''
-    if (!pairKey) { setQrDataUrl(''); return }
-    const url = `${status!.access_address}/?access_code=${encodeURIComponent(code)}`
+    if (!status?.https_enabled || !code) { setQrDataUrl(''); return }
+    const url = `${status.access_address}/?access_code=${encodeURIComponent(code)}`
     void QRCode.toDataURL(url, { width: 220, margin: 2, errorCorrectionLevel: 'M' })
       .then((data) => { if (alive) setQrDataUrl(data) })
       .catch(() => { if (alive) setQrDataUrl('') })
     return () => { alive = false }
-  }, [status?.https_enabled, status?.access_address, code])
+  }, [status?.https_enabled, status?.access_address, code, qrNonce])
 
   /** 从本机接口读取当前访问码，用于生成二维码（刷新页面后也能显示）。 */
   const loadPairing = async () => {
     try {
       const pairing = await api.getRemotePairing()
       if (!mounted.current) return
-      if (pairing.code) setCode(pairing.code)
+      setCode(pairing.code)
     } catch { /* 二维码拿不到不影响其它设置 */ }
   }
 
@@ -72,12 +71,12 @@ export default function RemoteSettings() {
 
   const generate = () => run(
     () => api.generateRemoteCode(),
-    (result) => { setCode(result.code || ''); setShowCode(true); showNotice('新访问码已生成，请妥善保存') },
+    (result) => { setCode(result.code || ''); showNotice('新访问码已生成，手机需重新扫码') },
   )
   const revoke = () => useUIStore.getState().showConfirm({
     message: '清空访问码？所有已登录的手机设备会立即下线。',
     danger: true,
-    onConfirm: () => { void run(() => api.clearRemoteCode(), () => { setCode(''); setShowCode(false); showNotice('访问码已清空') }) },
+    onConfirm: () => { void run(() => api.clearRemoteCode(), () => { setCode(''); showNotice('访问码已清空') }) },
   })
   /** 开关远程访问：后端自动配置/撤销 Serve，立即生效。 */
   const toggle = (enabled: boolean) => run(
@@ -116,6 +115,12 @@ export default function RemoteSettings() {
     if (!status) return
     void copy(`${status.access_address}/?access_code=${code}`, '配对链接')
   }
+  /** 刷新二维码：重读当前访问码并强制重绘（换码、重启服务后用）。 */
+  const refreshQr = async () => {
+    await loadPairing()
+    setQrNonce((n) => n + 1)
+    showNotice('二维码已刷新')
+  }
   const copy = async (value: string, label: string) => {
     try { await navigator.clipboard.writeText(value); showNotice(`${label}已复制`) }
     catch { setError('复制失败，请手动选择复制') }
@@ -148,7 +153,10 @@ export default function RemoteSettings() {
   const httpsGuide = () => {
     if (!status) return null
     if (status.https_enabled) {
-      return <p className="remote-settings__hint">HTTPS 已生效。系统通知和手机录音需要 HTTPS，现在可以使用了。服务在后台持续生效，重启电脑后也会自动恢复。</p>
+      if (!status.has_access_code) {
+        return <p className="remote-settings__hint">HTTPS 已就绪。请先在下方生成一个访问码，再用手机扫码配对。</p>
+      }
+      return null
     }
     if (!status.tailscale_running) {
       return (
@@ -226,58 +234,13 @@ export default function RemoteSettings() {
             >{busy ? <LoaderCircle className="form-dialog__spinner" size={14} /> : null}{status.enabled ? '已启用' : '未启用'}</button>
           </div>
 
+          {/* 扫码配对主区：HTTPS 就绪且有访问码时展示二维码；否则展示检测/引导信息。 */}
           <div className="remote-settings__row remote-settings__row--stack">
             <div className="remote-settings__info">
-              <strong>访问码</strong>
-              <span>在手机端输入此码配对；更换后所有设备立即下线</span>
+              <strong className="remote-settings__row-title">手机连接 {httpsBadge()}</strong>
+              <span>手机连接同一 Tailscale 网络，扫码即可登录并自动保持连接</span>
             </div>
-            {status.has_access_code ? (
-              <div className="remote-settings__code">
-                <code>{code ? (showCode ? code : '••••••••••••') : '••••••••••••'}</code>
-                {code && (
-                  <>
-                    <button type="button" className="btn btn--ghost" disabled={busy} onClick={() => setShowCode(v => !v)}>
-                      {showCode ? <EyeOff size={14} /> : <Eye size={14} />}{showCode ? '隐藏' : '显示'}
-                    </button>
-                    <button type="button" className="btn btn--ghost" disabled={busy} onClick={() => void copy(code, '访问码')}>
-                      <Copy size={14} />复制
-                    </button>
-                  </>
-                )}
-              </div>
-            ) : (
-              <p className="remote-settings__hint">尚未设置访问码，点击下方按钮生成一个。</p>
-            )}
-            <div className="remote-settings__actions">
-              <button type="button" className="btn btn--primary" disabled={busy} onClick={generate}>
-                {busy ? <LoaderCircle className="form-dialog__spinner" size={14} /> : <RefreshCw size={14} />}
-                {status.has_access_code ? '更换访问码' : '生成访问码'}
-              </button>
-              {status.has_access_code && (
-                <button type="button" className="btn btn--ghost" disabled={busy} onClick={revoke}>
-                  <Trash2 size={14} />清空
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="remote-settings__row remote-settings__row--stack">
-            <div className="remote-settings__info">
-              <strong>访问地址 {httpsBadge()}</strong>
-              <span>手机连接同一 Tailscale 网络后，用浏览器打开此地址，输入访问码即可</span>
-            </div>
-            <div className="remote-settings__address">
-              <input
-                readOnly
-                value={status.access_address}
-                onFocus={(e) => e.target.select()}
-                aria-label="远程访问地址"
-              />
-              <button type="button" className="btn btn--secondary" onClick={() => void copy(status.access_address, '访问地址')}>
-                <Copy size={14} />复制
-              </button>
-            </div>
-            {status.https_enabled && status.has_access_code && (
+            {status.https_enabled && status.has_access_code ? (
               <div className="remote-settings__pair">
                 <div className="remote-settings__pair-qr">
                   {qrDataUrl
@@ -285,27 +248,45 @@ export default function RemoteSettings() {
                     : <span className="remote-settings__pair-loading">二维码生成中…</span>}
                 </div>
                 <div className="remote-settings__pair-info">
-                  <strong>手机扫码即连</strong>
-                  <p>用手机相机或浏览器扫此码，会自动打开页面并完成配对，无需手输访问码。配对后请在浏览器菜单选「添加到主屏幕」。更换访问码后需重新扫码。</p>
-                  <button type="button" className="btn btn--ghost" disabled={!code} onClick={copyPairUrl}><Copy size={14} />复制配对链接</button>
+                  <p>用手机相机或浏览器扫码完成登录，再在浏览器菜单选「添加到主屏幕」，即可像 App 一样使用。扫码后无需再输入访问码。</p>
+                  <div className="remote-settings__actions">
+                    <button type="button" className="btn btn--secondary" disabled={busy} onClick={() => void refreshQr()}><RefreshCw size={14} />刷新二维码</button>
+                    <button type="button" className="btn btn--ghost" disabled={!code} onClick={copyPairUrl}><Copy size={14} />复制配对链接</button>
+                  </div>
                 </div>
               </div>
-            )}
-            {httpsGuide()}
+            ) : httpsGuide()}
           </div>
 
           <div className="remote-settings__row">
             <div className="remote-settings__info">
               <strong>令牌有效期</strong>
-              <span>手机登录后可保持的时长；设为 0 则永不过期（更换访问码仍会立即使所有设备下线）</span>
+              <span>手机登录后可保持的时长；设为 0 则永不过期，换访问码仍会让所有设备下线</span>
             </div>
             <div className="remote-settings__ttl">
               <input
                 type="number" min={0} max={720} value={ttlDraft}
                 onChange={(e) => setTtlDraft(e.target.value)}
               />
-              <span>小时（0 = 永不过期）</span>
+              <span>小时</span>
               <button type="button" className="btn btn--secondary" disabled={busy} onClick={saveTtl}>保存</button>
+            </div>
+          </div>
+
+          <div className="remote-settings__row remote-settings__row--foot">
+            <div className="remote-settings__info">
+              <strong>访问码</strong>
+              <span>{status.has_access_code ? '已设置。更换或清空后，所有手机需重新扫码。' : '尚未设置，生成后即可扫码配对。'}</span>
+            </div>
+            <div className="remote-settings__actions">
+              <button type="button" className="btn btn--ghost" disabled={busy} onClick={generate}>
+                <RefreshCw size={14} />{status.has_access_code ? '更换' : '生成'}
+              </button>
+              {status.has_access_code && (
+                <button type="button" className="btn btn--ghost" disabled={busy} onClick={revoke}>
+                  <Trash2 size={14} />清空
+                </button>
+              )}
             </div>
           </div>
         </>
