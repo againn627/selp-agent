@@ -73,14 +73,19 @@ export default function App() {
       }
       if (type.startsWith('session.') || type.startsWith('run.') || type.startsWith('message.')) {
         void useSessionStore.getState().fetchSessions().then(() => {
-          // 全局事件只同步会话列表与按钮状态，不重载当前会话的消息时间线。
-          // 消息内容由本端 run 级 SSE 流逐帧渲染；run.finished 等结束回声若
-          // 触发 loadMessages，会用 DB 快照整体替换正在渲染的气泡（且每条都是
-          // 新 id），导致对话区整屏闪烁。
-          // 仅 run.started 需要接一次历史：外部端在当前会话发起任务时本端没有
-          // SSE 流，loadMessages 据最新 running 状态启动恢复轮询来收敛进度；
-          // 本端刚发起的任务此时 controller 已在，loadMessages 内部会跳过。
-          if (type !== 'run.started') return
+          // 外部端（手机）在当前会话发消息/推进任务时，本端没有 run 级 SSE 流，
+          // 必须用 DB 快照收敛一次时间线，否则停在原会话就看不到新消息，要切走
+          // 再回来（或窗口重连补发事件）才刷新。下面这些事件都和"内容变了"有关：
+          //   message.created：手机端刚落一条用户消息；
+          //   run.started：外部端起任务，loadMessages 据 running 状态启动恢复轮询，
+          //                把按钮切成"发送中"并每 1.5s 收敛进度；
+          //   run.finished/cancelled/error：外部端任务收尾，拉一次终态快照。
+          // 本端推流期间 controller 仍在，loadMessages 内部会直接跳过，不会用 DB
+          // 快照冲掉正在逐帧渲染的气泡；流关闭后 controller 已删，此时快照已含
+          // 完整消息、reuseBubbleIds 会复用原 id，替换是幂等的、不闪烁。
+          const relevant = type === 'run.started' || type === 'message.created'
+            || type === 'run.finished' || type === 'run.cancelled' || type === 'run.error'
+          if (!relevant) return
           const current = useSessionStore.getState().currentSessionId
           if (current && event.session_id === current) {
             void useChatStore.getState().loadMessages(current)
