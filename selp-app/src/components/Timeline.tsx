@@ -1,0 +1,452 @@
+import { Fragment, useEffect, useMemo, useState } from 'react'
+import type { TimelineItem } from '../types'
+import { argsPreview, exitCodeOf, isToolFailed, toolDisplay, toolStatus } from '../tools'
+import { Icon, toolIcon } from '../icons'
+import { MarkdownContent } from '../Markdown'
+import { summarize } from '../useTask'
+import { RETRYABLE_TOOLS } from '../tools'
+
+const isProcess = (kind: TimelineItem['kind']) =>
+  kind === 'thinking' || kind === 'tool' || kind === 'agent' || kind === 'error' || kind === 'status'
+
+/**
+ * 一轮 = 一条用户消息（或补充） + 其后直到下一条用户消息之间的过程项与助手回复。
+ * 与桌面端 TurnSection 同口径：状态、用时、步骤数按整轮算，一轮只出一个状态头。
+ * 首条用户消息之前若有过程项（历史截断），单列成一轮。
+ */
+interface Turn {
+  key: string
+  user?: TimelineItem
+  body: TimelineItem[]
+}
+
+function groupTurns(items: TimelineItem[]): Turn[] {
+  const turns: Turn[] = []
+  let current: Turn | null = null
+  for (const item of items) {
+    // 与桌面端 groupIntoTurns 一致：补充消息不算新一轮，归属当前轮次。
+    if (item.kind === 'user' && !item.supplement) {
+      current = { key: item.key, user: item, body: [] }
+      turns.push(current)
+    } else {
+      if (!current) {
+        current = { key: `head-${item.key}`, body: [] }
+        turns.push(current)
+      }
+      current.body.push(item)
+    }
+  }
+  return turns
+}
+
+function formatTime(ts?: number): string {
+  const d = ts ? new Date(ts * 1000) : new Date()
+  return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+}
+
+function formatElapsed(seconds: number): string {
+  const value = Math.max(0, Math.floor(seconds))
+  if (value < 60) return `${value}秒`
+  return `${Math.floor(value / 60)}分${value % 60}秒`
+}
+
+/**
+ * 消息下方的操作栏：时间、复制，分支挂在本轮的答案上（与桌面端 message-meta 一致）。
+ * minimal：过渡回复只留分支按钮，不显示时间/复制（两端都不是给人看的两行字）。
+ */
+function MessageMeta({ item, canEdit, onEdit, canFork, onFork, minimal }: {
+  item: TimelineItem
+  canEdit: boolean
+  onEdit: (id: number, text: string) => void
+  canFork?: boolean
+  onFork?: (id: number) => void
+  minimal?: boolean
+}) {
+  const [copied, setCopied] = useState(false)
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(item.text)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1600)
+    } catch { /* 剪贴板不可用时忽略 */ }
+  }
+  return (
+    <div className="message-meta">
+      {!minimal && <time>{formatTime(item.createdAt)}</time>}
+      {!minimal && (
+        <button className="message-meta__btn" onClick={() => void copy()} title="复制内容" aria-label="复制内容">
+          <Icon name={copied ? 'check' : 'copy'} size={13} />
+          {copied && <span>已复制</span>}
+        </button>
+      )}
+      {canFork && item.messageId != null && (
+        <button className="message-meta__btn" onClick={() => onFork?.(item.messageId!)} title="在新会话中分支" aria-label="在新会话中分支">
+          <Icon name="fork" size={13} />
+        </button>
+      )}
+      {canEdit && item.messageId != null && !item.supplement && (
+        <button className="message-meta__btn" onClick={() => onEdit(item.messageId!, item.text)} title="编辑并重新发送" aria-label="编辑并重新发送">
+          <Icon name="edit" size={13} />
+        </button>
+      )}
+    </div>
+  )
+}
+
+/** 单个工具步骤：折叠时只显示动作名 + 参数摘要，展开后分「参数」「结果」两块。 */
+function ToolStep({ item }: { item: TimelineItem }) {
+  const [open, setOpen] = useState(false)
+  const display = toolDisplay(item.toolName)
+  const failed = isToolFailed(item.code)
+  const exitCode = exitCodeOf(item.result)
+  const commandFailed = item.code === 'COMMAND_FAILED'
+  const truncated = Boolean(item.resultChars && item.result && item.resultChars > item.result.length)
+  const preview = argsPreview(item.toolName || '', item.args) || item.text
+  const hasBody = Boolean(item.args || item.result)
+  const status = toolStatus(item.code)
+
+  return (
+    <li className="step">
+      <button className="step__head" onClick={() => hasBody && setOpen((v) => !v)} aria-expanded={open}>
+        <span className={`step__icon ${failed ? 'step__icon--fail' : ''}`}>
+          <Icon name={toolIcon(display.icon)} size={14} />
+        </span>
+        <span className={`step__name ${failed ? 'step__name--fail' : ''}`}>{display.label}</span>
+        {item.loading && <span className="step__badge">执行中</span>}
+        {status === 'cancelled' && <span className="step__badge step__badge--muted">已取消</span>}
+        {commandFailed && (
+          <span className="step__badge step__badge--warn">
+            {exitCode !== null ? `退出码 ${exitCode}` : '退出码非零'}
+          </span>
+        )}
+        {preview && <span className="step__preview">{preview}</span>}
+        {hasBody && (
+          <Icon name={open ? 'chevron-down' : 'chevron-right'} size={13} className="step__chevron" />
+        )}
+      </button>
+      {open && hasBody && (
+        <div className="step__body">
+          {item.args && (<><span className="step__label">参数</span><pre className="step__pre">{prettyJson(item.args)}</pre></>)}
+          {item.result && (<><span className="step__label">结果</span><pre className={`step__pre ${failed ? 'step__pre--fail' : ''}`}>{item.result}</pre></>)}
+          {truncated && <span className="step__note">已截断，共 {item.resultChars} 字符</span>}
+        </div>
+      )}
+    </li>
+  )
+}
+
+function prettyJson(raw: string): string {
+  try { return JSON.stringify(JSON.parse(raw), null, 2) } catch { return raw }
+}
+
+function ThinkingStep({ item }: { item: TimelineItem }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <li className="step">
+      <button className="step__head" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+        <span className="step__icon"><Icon name="atom" size={14} /></span>
+        <span className="step__name">{item.loading ? '正在思考' : '思考完成'}</span>
+        <Icon name={open ? 'chevron-down' : 'chevron-right'} size={13} className="step__chevron" />
+      </button>
+      {open && item.text && <div className="step__body"><pre className="step__pre step__pre--think">{item.text}</pre></div>}
+    </li>
+  )
+}
+
+/**
+ * 连续过程折叠组（对齐桌面端 ProcessStepGroup）：一连串工具/思考合成一行
+ * 「浏览网页 · 4 次操作」，点开才看每条步骤；遇到助手正文就断开另起一段。
+ */
+function StepGroup({ items }: { items: TimelineItem[] }) {
+  const [open, setOpen] = useState(false)
+  const stats = useMemo(() => summarize(items.filter((it) => it.kind === 'tool')), [items])
+  const inFlight = items.filter((it) => it.loading && it.kind === 'tool').length
+  const activeThinking = items.some((it) => it.loading && it.kind === 'thinking')
+  const label = inFlight > 1
+    ? `正在执行 ${inFlight} 个操作`
+    : activeThinking ? '正在分析' : stats.summary || '已完成分析'
+  const failures = stats.failures
+  // 图标规则照桌面端 ProcessStepGroup：思考中 → Atom；否则看最后一个工具：
+  // 命令 → Terminal，文件名含 file → FileText，其它工具 → Wrench，没有工具 → Atom。
+  const groupIcon = (() => {
+    if (activeThinking) return 'atom'
+    const tool = [...items].reverse().find((it) => it.kind === 'tool')?.toolName
+    if (!tool) return 'atom'
+    if (tool === 'run_shell' || tool === 'manage_background_process') return 'terminal'
+    return tool.includes('file') ? 'file' : 'wrench'
+  })()
+
+  return (
+    <li className="step-group">
+      <button className="step-group__head" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+        <Icon name={groupIcon} size={14} className="step-group__icon" />
+        <span className="step-group__label" title={label}>{label}</span>
+        {failures > 0 && <span className="step-group__fail">{failures} 个失败</span>}
+        <Icon name={open ? 'chevron-down' : 'chevron-right'} size={13} className="step__chevron" />
+      </button>
+      {open && (
+        <ul className="process-group__steps">
+          {items.map((step) => {
+            if (step.kind === 'thinking') return <ThinkingStep key={step.key} item={step} />
+            if (step.kind === 'agent') return <AgentStep key={step.key} item={step} />
+            if (step.kind === 'error') return <li key={step.key} className="step step--error">{step.text}</li>
+            if (step.kind === 'status') return <li key={step.key} className="step step--status">{step.text}</li>
+            return <ToolStep key={step.key} item={step} />
+          })}
+        </ul>
+      )}
+    </li>
+  )
+}
+
+/** 一轮 body 按补充切成段：连续普通项一段、补充单独一段（桌面端 segmentTurn）。 */
+interface BodySegment {
+  key: string
+  supplement?: TimelineItem
+  items?: TimelineItem[]
+}
+function segmentTurnBody(items: TimelineItem[]): BodySegment[] {
+  const segments: BodySegment[] = []
+  let pending: TimelineItem[] = []
+  for (const item of items) {
+    if (item.kind === 'user' && item.supplement) {
+      if (pending.length) { segments.push({ key: pending[0].key, items: pending }); pending = [] }
+      segments.push({ key: item.key, supplement: item })
+    } else {
+      pending.push(item)
+    }
+  }
+  if (pending.length) segments.push({ key: pending[0].key, items: pending })
+  return segments
+}
+
+interface Unit {
+  key: string
+  supplement?: TimelineItem
+  process?: TimelineItem[]
+  answer?: TimelineItem
+  afterSupplement: boolean
+}
+/** 段末条 assistant 抽为答案、其余为过程（桌面端 buildTurnUnits）。 */
+function buildUnits(segments: BodySegment[], running: boolean): Unit[] {
+  const units: Unit[] = []
+  let seen = false
+  segments.forEach((seg, idx) => {
+    if (seg.supplement) {
+      units.push({ key: seg.key, supplement: seg.supplement, afterSupplement: false })
+      seen = true
+      return
+    }
+    const items = (seg.items || []).filter((it) => it.kind !== 'error')
+    const last = items[items.length - 1]
+    const isFinal = idx === segments.length - 1
+    const answer = last?.kind === 'assistant' && !(running && isFinal) ? last : undefined
+    units.push({
+      key: seg.key,
+      process: answer ? items.slice(0, -1) : items,
+      answer,
+      afterSupplement: seen,
+    })
+  })
+  return units
+}
+
+/** 把过程按 assistant 切成段：连续步骤成一段、assistant 过渡消息单独（桌面端 groupTimeline）。 */
+function groupTimeline(items: TimelineItem[]): Array<{ key: string; message?: TimelineItem; steps?: TimelineItem[] }> {
+  const segments: Array<{ key: string; message?: TimelineItem; steps?: TimelineItem[] }> = []
+  let pending: TimelineItem[] = []
+  const flush = () => { if (pending.length) { segments.push({ key: pending[0].key, steps: pending }); pending = [] } }
+  for (const item of items) {
+    if (item.kind === 'assistant') { flush(); segments.push({ key: item.key, message: item }) }
+    else pending.push(item)
+  }
+  flush()
+  return segments
+}
+
+/** 子 agent 状态点与文案，与桌面端 SubAgentCard 一致。 */
+function agentState(status?: string, loading?: boolean): { label: string; cls: string } {
+  if (loading || status === 'active') return { label: '运行中', cls: 'active' }
+  if (status === 'success' || status === 'completed') return { label: '已完成', cls: 'completed' }
+  if (status === 'stopped') return { label: '已停止', cls: 'stopped' }
+  return { label: '执行失败', cls: 'error' }
+}
+
+/** 子 agent 卡片：折叠成一行（图标 + 名字 + 状态点 + 任务两行截取），展开看子步骤与结论。 */
+function AgentStep({ item }: { item: TimelineItem }) {
+  const [open, setOpen] = useState(false)
+  const state = agentState(item.agentStatus, item.loading)
+  const children = item.agentChildren || []
+  const hasDetails = children.length > 0 || Boolean(item.agentFinalText)
+  const failures = children.filter((c) => c.kind === 'tool' && isToolFailed(c.code)).length
+
+  return (
+    <li className={`agent-card agent-card--${state.cls} ${open ? 'agent-card--open' : ''}`}>
+      <button className="agent-card__head" onClick={() => hasDetails && setOpen((v) => !v)} aria-expanded={open}>
+        <span className="agent-card__icon"><Icon name="agent" size={15} /></span>
+        <span className="agent-card__main">
+          <span className="agent-card__heading">
+            <span className="agent-card__name">{item.label}</span>
+            <span className={`agent-card__status agent-card__status--${state.cls}`}>{state.label}</span>
+            {failures > 0 && <span className="agent-card__fail">{failures} 个工具失败</span>}
+          </span>
+          {item.agentTask && <span className="agent-card__task">{item.agentTask}</span>}
+        </span>
+        {hasDetails && <Icon name={open ? 'chevron-down' : 'chevron-right'} size={14} className="agent-card__chevron" />}
+      </button>
+      {open && hasDetails && (
+        <div className="agent-card__body">
+          {children.map((child) => {
+            if (child.kind === 'thinking') return <ThinkingStep key={child.key} item={child} />
+            if (child.kind === 'assistant') {
+              return <div key={child.key} className="agent-card__final"><MarkdownContent content={child.text} /></div>
+            }
+            return <ToolStep key={child.key} item={child} />
+          })}
+          {item.agentFinalText && <div className="agent-card__final"><MarkdownContent content={item.agentFinalText} /></div>}
+        </div>
+      )}
+    </li>
+  )
+}
+
+/** 一轮过程：顶部一个状态头（状态 → 用时 → N 个步骤 → 摘要），下面按时间线列步骤。 */
+function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork }: {
+  turn: Turn; phase: string; canEdit: boolean; onEdit: (id: number, text: string) => void
+  isLast: boolean; onFork: (id: number) => void
+}) {
+  const activeStep = turn.body.some((it) => it.loading)
+  const lastIsUser = turn.user && turn.body.length === 0
+  const running = (phase === 'streaming' || phase === 'reconnecting' || activeStep) && !lastIsUser
+
+  const segments = useMemo(() => segmentTurnBody(turn.body), [turn.body])
+  const units = useMemo(() => buildUnits(segments, running), [segments, running])
+  const processItems = units.flatMap((u) => u.process || []).filter((it) => isProcess(it.kind))
+  const steps = processItems.filter((it) => it.kind !== 'error' && it.kind !== 'status')
+  const totalSteps = steps.length
+  const failures = steps.filter((it) => it.kind === 'tool' && isToolFailed(it.code)).length
+  const supplementCount = units.filter((u) => u.supplement).length
+  const errorText = turn.body.filter((it) => it.kind === 'error').map((it) => it.text).join('\n').trim()
+
+  const state = running ? '处理中' : failures || errorText ? '执行失败' : totalSteps ? '已完成' : ''
+  // 编辑条件与桌面端 ChatPanel 完全一致：最后一轮、非运行中、且整轮工具都在只读白名单内。
+  // 否则“编辑重发”会把写文件/执行命令等已产生的副作用再跑一遍。
+  const turnTools = turn.body.filter((it) => it.kind === 'tool')
+  const editable = canEdit && !running && isLast && !!turn.user?.messageId
+    && turnTools.every((it) => RETRYABLE_TOOLS.has(it.toolName || ''))
+  // 分支只受本轮是否在运行影响：历史轮照常可分支（与桌面端 canFork=!active 一致）。
+  const forkable = !running
+  // 与桌面端 TurnProcess 一致：默认展开，用户可手动收起；补充跟随一起收起。
+  const [expanded, setExpanded] = useState(true)
+
+  // 用时：本轮用户消息时间 → 最后一个有时间的项；运行中算到当前秒。
+  const [now, setNow] = useState(() => Date.now() / 1000)
+  useEffect(() => {
+    if (!running || !turn.user?.createdAt) return
+    const timer = window.setInterval(() => setNow(Date.now() / 1000), 1000)
+    return () => window.clearInterval(timer)
+  }, [running, turn.user?.createdAt])
+  const start = turn.user?.createdAt
+  const withTime = [...turn.body].reverse().find((it) => it.createdAt)
+  const end = running ? now : withTime?.createdAt ?? start
+  const elapsed = start && end ? formatElapsed(end - start) : ''
+
+  return (
+    <div className="chat-turn">
+      {turn.user && (
+        <div className="bubble bubble--user">
+          <div className="bubble__surface">
+            {turn.user.text && <div className="bubble__text">{turn.user.text}</div>}
+            {turn.user.attachments && turn.user.attachments.length > 0 && (
+              <div className="bubble__attachments">
+                {turn.user.attachments.map((att, index) => (
+                  <span className="msg-attach" key={`${att.path}-${index}`} title={att.path}>
+                    <Icon name={att.type === 'image' ? 'eye' : att.type === 'directory' ? 'folder' : 'file'} size={13} />
+                    <span className="msg-attach__name">{att.name || att.path.split(/[\\/]/).pop() || att.path}</span>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+          <MessageMeta item={turn.user} canEdit={editable} onEdit={onEdit} />
+        </div>
+      )}
+
+      {/* 一个轮次一个状态头：状态 → 用时 → 总步骤数（含补充后）→ 补充数。 */}
+      {(totalSteps > 0 || errorText) && (
+        <div className="process-group">
+          <button className="process-group__summary" onClick={() => setExpanded((v) => !v)} aria-expanded={expanded}>
+            {state && <span className="process-group__state">{state}</span>}
+            {elapsed && <span className="process-group__meta">用时 {elapsed}</span>}
+            {totalSteps > 0 && <span className="process-group__meta">{totalSteps} 个步骤</span>}
+            {supplementCount > 0 && <span className="process-group__meta">{supplementCount} 条补充</span>}
+            {failures > 0 && <span className="process-group__fail">{failures} 个失败</span>}
+            <Icon name="chevron-down" size={15}
+              className={`process-group__chevron ${expanded ? 'process-group__chevron--open' : ''}`} />
+          </button>
+        </div>
+      )}
+
+      {/* 展开内容：连续步骤折叠组、补充小气泡、过渡正文、最终答案，按时间顺序。 */}
+      {expanded && units.map((unit, unitIdx) => {
+        if (unit.supplement) {
+          return (
+            <div key={unit.key} className="turn-supplement">
+              <div className="bubble bubble--user bubble--supplement">
+                <span className="bubble__tag">补充</span>
+                <div className="bubble__surface"><div className="bubble__text">{unit.supplement.text}</div></div>
+              </div>
+            </div>
+          )
+        }
+        const timeline = groupTimeline(unit.process || [])
+        return (
+          <Fragment key={unit.key}>
+            {unit.afterSupplement && (unit.process || []).length > 0 && (
+              <div className="process-group__caption">补充后 · {unit.process!.filter((it) => isProcess(it.kind) && it.kind !== 'error' && it.kind !== 'status').length} 个步骤</div>
+            )}
+            {timeline.map((seg) => seg.message
+              ? <div key={seg.message.key} className="timeline-message"><MarkdownContent content={seg.message.text} /></div>
+              : <StepGroup key={seg.key} items={seg.steps!} />)}
+            {unit.answer && (
+              <div className="bubble bubble--assistant">
+                {unit.answer.text ? <MarkdownContent content={unit.answer.text} /> : phase === 'streaming' ? <span className="typing-dot">正在生成…</span> : null}
+                {unit.answer.text && (
+                  <MessageMeta
+                    item={unit.answer}
+                    canEdit={false}
+                    onEdit={onEdit}
+                    // 分支挂在模型回复下面（与桌面端 TurnProcess 把 canFork 传给 answer 一致）。
+                    canFork={forkable}
+                    onFork={onFork}
+                    // 中间过渡回复只留分支，时间/复制只给本轮最终回答。
+                    minimal={unitIdx !== units.length - 1}
+                  />
+                )}
+              </div>
+            )}
+          </Fragment>
+        )
+      })}
+    </div>
+  )
+}
+
+interface TimelineProps {
+  items: TimelineItem[]
+  phase: string
+  busy: boolean
+  onEdit?: (messageId: number, text: string) => void
+  onFork?: (messageId: number) => void
+}
+
+export function Timeline({ items, phase, busy, onEdit, onFork }: TimelineProps) {
+  const turns = useMemo(() => groupTurns(items), [items])
+  // 只有最后一轮的助手答复才带复制/时间，中间过渡正文只在展开区域按正文渲染。
+  const canEdit = !busy && Boolean(onEdit)
+  return <>{turns.map((turn, idx) => (
+    <TurnBlock key={turn.key} turn={turn} phase={phase} canEdit={canEdit} onEdit={onEdit!}
+      isLast={idx === turns.length - 1} onFork={onFork!} />
+  ))}</>
+}
+

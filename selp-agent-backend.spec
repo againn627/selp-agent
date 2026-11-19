@@ -18,7 +18,7 @@ hiddenimports = collect_submodules("uvicorn") + collect_submodules("tiktoken_ext
 datas = collect_data_files("tiktoken") + collect_data_files("jsonschema_specifications")
 # 手机端 PWA 构建产物：由后端同源托管，避免 CORS。
 # 未构建时跳过，后端会优雅降级（见 selp_agent/remote/pwa.py）。
-_pwa_dist = Path("../selp-app/dist").resolve()
+_pwa_dist = Path("selp-app/dist").resolve()
 if (_pwa_dist / "index.html").is_file():
     datas.append((str(_pwa_dist), "pwa"))
 binaries = [("selp_agent/vendor/rg.exe", "selp_agent/vendor")]

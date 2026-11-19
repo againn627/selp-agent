@@ -1,0 +1,451 @@
+import { useEffect, useRef, useState } from 'react'
+import type { ActiveModel, Project, Provider, Session } from '../types'
+import type { useTask } from '../useTask'
+import { Icon } from '../icons'
+import { Timeline } from '../components/Timeline'
+import { ModelChip, ModelSheet } from '../components/ModelPicker'
+import { ActionSheet, ConfirmSheet, Sheet, type ActionItem } from '../components/Sheet'
+import InteractionForm from '../components/InteractionForm'
+import { useAttachmentTools } from '../components/AttachmentBar'
+import type { ChatAttachment } from '../attachments'
+
+export type TaskSessionAction = 'rename' | 'archive' | 'delete'
+
+/** 思考档位文案与顺序完全照桌面端 ReasoningControl / InputBar。 */
+const EFFORT_LABELS: Record<string, string> = {
+  minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高',
+}
+const EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+
+/** 当前模型可选的思考档位：CodeBuddy 用目录里的 supportedEfforts，DeepSeek 三档，其它全档。 */
+function offeredEfforts(
+  providers: Provider[], activeModel: ActiveModel | null, effort: string,
+): string[] {
+  const provider = providers.find((p) => p.id === activeModel?.provider_id)
+  const model = provider?.models?.find((m) => m.id === activeModel?.model_id)
+  const isDeepSeek = provider?.type === 'openai'
+    && /deepseek/i.test(`${provider?.base_url ?? ''} ${activeModel?.model_id ?? ''}`)
+  const offered = provider?.type === 'codebuddy'
+    ? model?.reasoning?.supportedEfforts || ['high']
+    : isDeepSeek ? ['low', 'high', 'max'] : EFFORT_ORDER
+  return [...new Set([...offered, effort])]
+    .filter((level) => !['default', 'none', 'off'].includes(level))
+    .sort((a, b) => (EFFORT_ORDER.indexOf(a) < 0 ? 99 : EFFORT_ORDER.indexOf(a))
+      - (EFFORT_ORDER.indexOf(b) < 0 ? 99 : EFFORT_ORDER.indexOf(b)))
+}
+
+/** 会话统计栏：与桌面端 ComposerStats 同一口径（轮数 / tokens / 缓存命中 / 上下文占用）。 */
+function ComposerStats({ turns, tokens, limit, estimated, cacheHitRate }: {
+  turns: number; tokens: number | null; limit: number; estimated: boolean; cacheHitRate: number | null
+}) {
+  const empty = turns === 0 && tokens === null && cacheHitRate === null
+  if (empty) return null
+  const formatTokens = (n: number) => n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M`
+    : n >= 1_000 ? `${(n / 1_000).toFixed(1)}k` : String(n)
+  const percent = tokens !== null && limit > 0 ? Math.min(100, Math.round(tokens / limit * 100)) : null
+  return (
+    <div className="composer-stats">
+      {turns > 0 && <span><Icon name="gauge" size={13} />{turns} 轮</span>}
+      {tokens !== null && <span><Icon name="database" size={13} />{estimated ? '≈ ' : ''}{formatTokens(tokens)} tok</span>}
+      {cacheHitRate !== null && <span>缓存命中 {Math.round(cacheHitRate * 100)}%</span>}
+      {percent !== null && (
+        <span className={percent >= 90 ? 'composer-stats__warn' : undefined} title="上下文占用">
+          <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true">
+            <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeOpacity=".25" strokeWidth="2" />
+            <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"
+              pathLength="100" strokeDasharray={`${percent} 100`} transform="rotate(-90 8 8)" />
+          </svg>
+          {percent}%
+        </span>
+      )}
+    </div>
+  )
+}
+
+interface Props {
+  /** 连接的是测试版（开发模式）时，标题旁显示「开发版」徽章。 */
+  isDev: boolean
+  session: Session
+  /** 草稿会话：尚未落库，可以换项目、新建项目。 */
+  draft: boolean
+  projects: Project[]
+  providers: Provider[]
+  activeModel: ActiveModel | null
+  draftProjectLabel?: string
+  task: ReturnType<typeof useTask>
+  onBack: () => void
+  onPickProject: (projectId: string) => void
+  onCreateProject: () => void
+  onSessionAction?: (session: Session, action: TaskSessionAction) => void
+  onSwitchModel: (providerId: string, modelId: string) => void
+  onSwitchEffort: (effort: string) => void
+  onFork: (messageId: number) => void
+}
+
+export default function TaskScreen({
+  isDev, session, draft, projects, providers, activeModel, draftProjectLabel, task,
+  onBack, onPickProject, onCreateProject, onSessionAction, onSwitchModel, onSwitchEffort, onFork,
+}: Props) {
+  const [text, setText] = useState('')
+  const [supplement, setSupplement] = useState('')
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([])
+  const [attachNotice, setAttachNotice] = useState('')
+  const [showSupplement, setShowSupplement] = useState(false)
+  const [projectOpen, setProjectOpen] = useState(false)
+  const [modelOpen, setModelOpen] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [effortOpen, setEffortOpen] = useState(false)
+  /** 正在编辑的消息 id：点「编辑」后原文回填输入框，发送时走 rewind。 */
+  const [editingId, setEditingId] = useState<number | null>(null)
+  /** 分支前先确认（与桌面端 requestFork 的确认弹窗一致）。 */
+  const [forkTarget, setForkTarget] = useState<number | null>(null)
+  const bottomRef = useRef<HTMLDivElement>(null)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const supplementRef = useRef<HTMLTextAreaElement>(null)
+
+  const busy = task.phase === 'streaming' || task.phase === 'reconnecting'
+
+  // 思考程度：档位与桌面端同一套，切换走通用 /api/providers/active。
+  const currentEffort = !activeModel?.reasoning_effort || ['default', 'none', 'off'].includes(activeModel.reasoning_effort)
+    ? 'high' : activeModel.reasoning_effort
+  const effortLevels = offeredEfforts(providers, activeModel, currentEffort)
+
+  const projectName = draftProjectLabel
+    || projects.find((p) => p.id === session.project_id)?.name
+    || '默认工作区'
+
+  const menuItems: ActionItem[] = draft
+    ? [
+        { key: 'pick-project', label: '切换项目', icon: 'folder' },
+        { key: 'new-project', label: '新建项目', icon: 'plus' },
+      ]
+    : [
+        { key: 'rename', label: '重命名会话', icon: 'chat' },
+        {
+          key: 'archive', label: '归档会话', icon: 'archive',
+          disabled: Boolean(session.running),
+          hint: session.running ? '运行中' : undefined,
+        },
+        { key: 'delete', label: '删除会话', icon: 'trash', danger: true },
+      ]
+  /** 会话所属项目：不在输入区占一行，放到“…”弹窗的标题下方（与桌面端一致）。 */
+  const projectLine = (
+    <span className="sheet__project"><Icon name="folder" size={13} />{projectName}</span>
+  )
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+  }, [task.items.length, task.phase])
+
+  // 任务结束后收起补充输入区，避免留着一个不会再用的输入框。
+  useEffect(() => { if (!busy) setShowSupplement(false) }, [busy])
+
+  // 编辑态输入框聚焦并自适应高度。
+  useEffect(() => {
+    const el = textareaRef.current
+    if (editingId != null && el) el.focus()
+  }, [editingId])
+
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`
+  }, [text])
+
+  useEffect(() => {
+    const el = supplementRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`
+  }, [supplement, showSupplement])
+
+  const send = () => {
+    const value = text.trim()
+    const files = attachments.filter((a) => !a.uploading && a.path)
+    if ((!value && files.length === 0) || busy) return
+    setText('')
+    setAttachments([])
+    setAttachNotice('')
+    if (editingId != null) {
+      const id = editingId
+      setEditingId(null)
+      void task.editMessage(id, value).then((ok) => { if (!ok) { setText(value); setEditingId(id) } })
+      return
+    }
+    // 发不出去（建会话/建项目失败）时把文字与附件退回输入框，不让用户重来一遍。
+    void task.send(value, files).then((ok) => { if (!ok) { setText(value); setAttachments(files) } })
+  }
+
+  const startEdit = (messageId: number, content: string) => {
+    setEditingId(messageId)
+    setText(content)
+  }
+
+  const cancelEdit = () => { setEditingId(null); setText('') }
+
+  const openSupplement = () => {
+    setShowSupplement(true)
+    // 与桌面端一致：点补充先暂停发起新工具，让任务停住等补充。
+    void task.pause()
+  }
+
+  const closeSupplement = (resume = true) => {
+    setSupplement('')
+    setShowSupplement(false)
+    if (resume) void task.resume()
+  }
+
+  const submitSupplement = () => {
+    const value = supplement.trim()
+    const files = attachments.filter((a) => !a.uploading && a.path)
+    if (!value && files.length === 0) return
+    // 提交补充会自动解除暂停（后端行为），不用再 resume。
+    setSupplement('')
+    setAttachments([])
+    setShowSupplement(false)
+    void task.sendSupplement(value, files)
+  }
+
+  const onTranscribe = (spoken: string) => {
+    // 运行中补充面板打开时转写进补充框，否则进主输入框。
+    if (busy && showSupplement) setSupplement((prev) => (prev ? `${prev}\n${spoken}` : spoken))
+    else setText((prev) => (prev ? `${prev}\n${spoken}` : spoken))
+  }
+
+  const showAttachNotice = (message: string) => {
+    setAttachNotice(message)
+    window.setTimeout(() => setAttachNotice(''), 3000)
+  }
+
+  const { chips: attachmentChips, attachButton, micButton, overlays: attachmentOverlays } = useAttachmentTools({
+    attachments, onChange: setAttachments, onTranscribe, onNotice: showAttachNotice,
+    disabled: busy && !showSupplement,
+  })
+
+  return (
+    <div className="screen task-screen">
+      <header className="topbar">
+        <button className="topbar-icon-btn" onClick={onBack} aria-label="返回会话列表">
+          <Icon name="chevron-left" size={23} />
+        </button>
+        <div className="topbar-title">
+          <h1>{draft ? '新会话' : session.title || '会话'}{isDev && <span className="dev-badge">开发版</span>}</h1>
+        </div>
+        <button className="topbar-icon-btn" onClick={() => setMenuOpen(true)} aria-label="会话操作">
+          <Icon name="more" size={21} />
+        </button>
+      </header>
+
+      <div className="timeline">
+        {draft && task.items.length === 0 && (
+          <div className="draft-hint">
+            <p className="draft-hint__title">描述任务，selp-agent 会在电脑上执行</p>
+            <p className="draft-hint__text">发送第一条消息后才会创建会话，标题会自动生成。</p>
+          </div>
+        )}
+        {!draft && task.items.length === 0 && (
+          <p className="empty-hint">在下面描述任务，selp-agent 会在电脑上执行。</p>
+        )}
+        <Timeline items={task.items} phase={task.phase} busy={busy} onEdit={startEdit} onFork={(messageId) => setForkTarget(messageId)} />
+        <div ref={bottomRef} />
+      </div>
+
+      {task.error && (
+        <p
+          className={`form-error task-error ${/^(重连中|连接中断)/.test(task.error) ? 'task-error--info' : ''}`}
+          role={/^(重连中|连接中断)/.test(task.error) ? 'status' : 'alert'}
+        >
+          {/^(重连中|连接中断)/.test(task.error) && <Icon name="refresh" size={14} className="task-error__spin" />}
+          {task.error}
+        </p>
+      )}
+
+      {task.compacting && (
+        <div className="compact-status" role="status">
+          <Icon name="refresh" size={14} className="task-error__spin" />
+          <span>上下文压缩中…</span>
+        </div>
+      )}
+
+      {/* Agent 请求用户填写时，在输入框上方显示待处理卡片（与桌面端一致）。 */}
+      <InteractionForm sessionId={session.id} enabled={!draft} />
+
+      <div className="composer-wrap">
+        {/* 新会话才需要选项目；会话开始后项目名收进顶部“…”弹窗，输入区不再占一行。 */}
+        {draft && (
+          <div className="composer-project">
+            <button onClick={() => setProjectOpen(true)}>
+              <Icon name="folder" size={14} />
+              {projectName}
+              <Icon name="chevron-down" size={14} />
+            </button>
+          </div>
+        )}
+        <div className="composer">
+          {busy ? (
+            showSupplement ? (
+              // 运行中：输入框原地变成「补充」，与桌面端一致，不再弹独立输入框。
+              <>
+                <div className="composer__supplement-tip">补充说明 · 当前步骤结束后生效</div>
+                <textarea
+                  ref={supplementRef}
+                  className="composer__supplement-input"
+                  value={supplement}
+                  onChange={(e) => setSupplement(e.target.value)}
+                  placeholder="比如：方向偏了、只看某个文件、换种做法…"
+                  rows={1}
+                  autoFocus
+                />
+              </>
+            ) : (
+              <button className="composer__supplement-entry" onClick={openSupplement}>
+                <span className="composer__supplement-entry-label"><Icon name="plus" size={16} />补充说明</span>
+                <span className="composer__supplement-entry-hint">追加要求、调整方向</span>
+              </button>
+            )
+          ) : (
+            <textarea
+              ref={textareaRef}
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => {
+                // 桌面浏览器下 Enter 发送、Shift+Enter 换行；触屏键盘 Enter 保持换行。
+                if (e.key === 'Enter' && !e.shiftKey && window.matchMedia('(pointer: fine)').matches) {
+                  e.preventDefault()
+                  send()
+                }
+              }}
+              placeholder={editingId != null ? '编辑消息，发送后重新执行…' : '给 selp-agent 下达任务…'}
+              rows={1}
+            />
+          )}
+          {attachNotice && <p className="attach-notice">{attachNotice}</p>}
+          {attachmentChips}
+          <div className="composer__bar">
+            {/* 附件：参考桌面端放最左。 */}
+            {attachButton}
+            {/* 思考程度：与桌面端 ReasoningControl 一样是「闪电 + 档位 + 小箭头」的胶囊按钮。
+                档位跟模型的 supportedEfforts 走，与桌面端同一套档位。 */}
+            <button
+              className="effort-chip"
+              onClick={() => setEffortOpen(true)}
+              disabled={busy}
+              title="调整思考程度"
+              aria-label={`思考程度：${EFFORT_LABELS[currentEffort] || currentEffort}`}
+            >
+              <Icon name="zap" size={13} />
+              <span>{EFFORT_LABELS[currentEffort] || currentEffort}</span>
+              <Icon name="chevron-down" size={12} className="effort-chip__chevron" />
+            </button>
+            <ModelChip providers={providers} active={activeModel} onClick={() => setModelOpen(true)} />
+            {editingId != null && !busy && (
+              <button className="composer__ghost" onClick={cancelEdit}>取消编辑</button>
+            )}
+            {busy ? (
+              <>
+                {showSupplement && (
+                  <>
+                    <button className="composer__ghost" onClick={() => closeSupplement(true)}>取消</button>
+                    <button className="composer__ghost composer__ghost--primary" onClick={submitSupplement} disabled={!supplement.trim()}>确认补充</button>
+                  </>
+                )}
+                {micButton}
+                <button className="composer__send composer__send--stop" onClick={() => void task.cancel()} aria-label="停止任务">
+                  <span className="stop-square" />
+                </button>
+              </>
+            ) : (
+              <>
+                {micButton}
+                <button className="composer__send" onClick={send} disabled={!text.trim() && !attachments.some((a) => !a.uploading && a.path)} aria-label="发送">
+                  <Icon name="send" size={19} />
+                </button>
+              </>
+            )}
+          </div>
+          {attachmentOverlays}
+        </div>
+        {!draft && <ComposerStats {...task.context} />}
+      </div>
+
+      <ActionSheet
+        open={menuOpen}
+        title={draft ? '新会话' : session.title || '会话'}
+        description={projectLine}
+        items={menuItems}
+        onClose={() => setMenuOpen(false)}
+        onPick={(key: string) => {
+          setMenuOpen(false)
+          if (draft) {
+            if (key === 'pick-project') setProjectOpen(true)
+            else if (key === 'new-project') onCreateProject()
+            return
+          }
+          onSessionAction?.(session, key as TaskSessionAction)
+        }}
+      />
+
+      <Sheet open={effortOpen} title="思考程度" onClose={() => setEffortOpen(false)}>
+        <ul className="action-list">
+          {effortLevels.map((level) => (
+            <li key={level}>
+              <button
+                className={`action-item ${level === currentEffort ? 'action-item--active' : ''}`}
+                onClick={() => { onSwitchEffort(level); setEffortOpen(false) }}
+              >
+                <span className="action-item__label">{EFFORT_LABELS[level] || level}</span>
+                {level === currentEffort && <Icon name="check" size={17} />}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </Sheet>
+
+      <ModelSheet
+        open={modelOpen}
+        providers={providers}
+        active={activeModel}
+        busy={false}
+        onPick={(providerId, modelId) => { onSwitchModel(providerId, modelId); setModelOpen(false) }}
+        onClose={() => setModelOpen(false)}
+      />
+
+      <ConfirmSheet
+        open={forkTarget != null}
+        title="新建分支"
+        message="请确认是否从这里创建新会话？"
+        confirmText="新建分支"
+        onCancel={() => setForkTarget(null)}
+        onConfirm={() => {
+          const target = forkTarget
+          setForkTarget(null)
+          if (target != null) onFork(target)
+        }}
+      />
+
+      <Sheet open={projectOpen} title="选择项目" onClose={() => setProjectOpen(false)}>
+        <ul className="action-list">
+          {projects.filter((p) => p.enabled !== false).map((project) => (
+            <li key={project.id}>
+              <button
+                className={`action-item ${project.id === session.project_id ? 'action-item--active' : ''}`}
+                onClick={() => { onPickProject(project.id); setProjectOpen(false) }}
+              >
+                <span className="action-item__icon"><Icon name="folder" size={18} /></span>
+                <span className="action-item__label">{project.name}</span>
+                {project.id === session.project_id && <Icon name="check" size={17} />}
+              </button>
+            </li>
+          ))}
+          <li>
+            <button className="action-item" onClick={() => { setProjectOpen(false); onCreateProject() }}>
+              <span className="action-item__icon"><Icon name="plus" size={18} /></span>
+              <span className="action-item__label">新建项目</span>
+            </button>
+          </li>
+        </ul>
+      </Sheet>
+    </div>
+  )
+}

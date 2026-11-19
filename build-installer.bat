@@ -190,7 +190,7 @@ try {
         $env:PATH = "$pythonDir;$env:PATH"
     }
 
-    $appProject = [System.IO.Path]::GetFullPath((Join-Path $repoRoot "..\selp-app"))
+    $appProject = [System.IO.Path]::GetFullPath((Join-Path $repoRoot "selp-app"))
 
     Write-Host "Selp Agent Windows installer build"
     Write-Host "Repository: $repoRoot"

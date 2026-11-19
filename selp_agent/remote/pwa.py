@@ -1,13 +1,13 @@
 """手机端 PWA 静态托管。
 
-selp-app 是独立前端项目，这里只托管它的构建产物（dist），使手机端页面与
-/remote/* 接口同源，从而不需要 CORS。源码不放进本仓库；打包时由
+selp-app 是手机端前端项目（已合并进本仓库），这里只托管它的构建产物（dist），
+使手机端页面与 /remote/* 接口同源，从而不需要 CORS。打包时由
 build-installer 把 selp-app/dist 复制到后端资源目录。
 
 路径查找顺序：
 1. 环境变量 SELPA_PWA_DIR（显式指定，便于开发调试）
 2. 打包后 exe 同级的 pwa/ 目录（sys.frozen）
-3. 开发态仓库相邻的 ../selp-app/dist
+3. 开发态仓库内的 selp-app/dist
 找不到时不注册任何路由，后端 API 行为完全不变。
 """
 from __future__ import annotations
@@ -31,7 +31,7 @@ _FALLBACK_HTML = """<!doctype html>
 <body style="font-family:system-ui;max-width:560px;margin:60px auto;padding:0 20px;line-height:1.7;color:#333">
 <h2>远程访问页面未打包</h2>
 <p>后端未找到 selp-app 的构建产物，API 仍可正常使用。</p>
-<p>开发调试请设置环境变量 <code>SELPA_PWA_DIR</code> 指向 selp-app/dist 后重启。</p>
+<p>请先在 selp-app 目录执行 npm run build，或设置环境变量 <code>SELPA_PWA_DIR</code> 指向 dist 目录后重启。</p>
 </body></html>"""
 
 
@@ -47,7 +47,7 @@ def _candidate_dirs() -> list[Path]:
         dirs.append(Path(sys.executable).parent / "pwa")
     else:
         repo = Path(__file__).resolve().parents[2]  # selp-agent/
-        dirs.append(repo.parent / "selp-app" / "dist")
+        dirs.append(repo / "selp-app" / "dist")
         dirs.append(repo / "pwa")
     return dirs
 
