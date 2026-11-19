@@ -57,9 +57,6 @@
 .remote-settings__pair-info p { margin: 0; color: var(--text-dim); font-size: var(--font-sm); line-height: 1.7; }
 .remote-settings__pair-info .remote-settings__actions { margin-top: 4px; }
 
-/* 底部访问码管理：弱化，作为次要操作 */
-.remote-settings__row--foot .remote-settings__info strong { color: var(--text-sub); font-weight: 500; }
-.remote-settings__row--foot .btn { min-height: 28px; }
 
 @media (max-width: 640px) {
   .remote-settings__row { flex-wrap: wrap; }

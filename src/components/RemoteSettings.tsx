@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import QRCode from 'qrcode'
-import { AlertTriangle, CheckCircle2, CircleHelp, Copy, ExternalLink, LoaderCircle, RefreshCw, Trash2 } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, CircleHelp, Copy, ExternalLink, LoaderCircle, RefreshCw } from 'lucide-react'
 import * as api from '@/services/api'
 import type { RemoteStatus, ServeApplyResult } from '@/services/api'
 import { useUIStore } from '@/stores/uiStore'
@@ -73,11 +73,6 @@ export default function RemoteSettings() {
     () => api.generateRemoteCode(),
     (result) => { setCode(result.code || ''); showNotice('新访问码已生成，手机需重新扫码') },
   )
-  const revoke = () => useUIStore.getState().showConfirm({
-    message: '清空访问码？所有已登录的手机设备会立即下线。',
-    danger: true,
-    onConfirm: () => { void run(() => api.clearRemoteCode(), () => { setCode(''); showNotice('访问码已清空') }) },
-  })
   /** 开关远程访问：后端自动配置/撤销 Serve，立即生效。 */
   const toggle = (enabled: boolean) => run(
     () => api.setRemoteEnabled(enabled),
@@ -126,27 +121,18 @@ export default function RemoteSettings() {
     catch { setError('复制失败，请手动选择复制') }
   }
 
-  /** 开关旁紧凑状态：看 HTTPS 是否已配好，而不是监听地址。 */
+  /** 统一状态徽章：合并“启用”与“HTTPS”两个状态，只在这里显示一次。 */
   const statusBadge = () => {
-    if (!status?.enabled) return null
-    if (status.https_enabled) return <span className="remote-settings__badge remote-settings__badge--ok"><CheckCircle2 size={13} />当前已生效</span>
-    if (status.serve_pending || applyResult?.needs_authorization || (applyResult && !applyResult.ok)) {
-      return <span className="remote-settings__badge remote-settings__badge--warn"><AlertTriangle size={13} />HTTPS 待配置</span>
-    }
-    return <span className="remote-settings__badge remote-settings__badge--ok"><CheckCircle2 size={13} />当前已生效</span>
-  }
-
-  /** HTTPS 状态徽章：检测 Tailscale Serve 是否已把当前端口代理成 HTTPS。 */
-  const httpsBadge = () => {
     if (!status) return null
     if (status.https_enabled) {
       const exposed = status.https_exposed_port ?? 443
-      return <span className="remote-settings__badge remote-settings__badge--ok" title={`对外 HTTPS 端口 ${exposed}`}><CheckCircle2 size={13} />HTTPS {exposed} 已生效</span>
+      return <span className="remote-settings__badge remote-settings__badge--ok" title={`对外 HTTPS 端口 ${exposed}`}><CheckCircle2 size={13} />已生效 · HTTPS {exposed}</span>
     }
+    if (!status.enabled) return <span className="remote-settings__badge remote-settings__badge--warn"><AlertTriangle size={13} />未启用</span>
     if (!status.tailscale_running) {
       return <span className="remote-settings__badge remote-settings__badge--warn"><AlertTriangle size={13} />Tailscale 未运行</span>
     }
-    return <span className="remote-settings__badge remote-settings__badge--warn"><AlertTriangle size={13} />待开启 HTTPS</span>
+    return <span className="remote-settings__badge remote-settings__badge--warn"><AlertTriangle size={13} />HTTPS 待配置</span>
   }
 
   /** 访问地址下方的 HTTPS 引导区：授权 / 失败重试 / 正常提示。 */
@@ -229,15 +215,15 @@ export default function RemoteSettings() {
             <button
               type="button"
               className={`btn ${status.enabled ? 'btn--primary' : 'btn--secondary'}`}
-              disabled={busy || !status.has_access_code}
-              onClick={() => toggle(!status.enabled)}
-            >{busy ? <LoaderCircle className="form-dialog__spinner" size={14} /> : null}{status.enabled ? '已启用' : '未启用'}</button>
+              disabled={busy}
+              onClick={async () => { if (status.enabled) { await toggle(false); return } if (!status.has_access_code) await generate(); await toggle(true) }}
+            >{busy ? <LoaderCircle className="form-dialog__spinner" size={14} /> : null}{status.enabled ? '关闭' : '一键开启'}</button>
           </div>
 
           {/* 扫码配对主区：HTTPS 就绪且有访问码时展示二维码；否则展示检测/引导信息。 */}
           <div className="remote-settings__row remote-settings__row--stack">
             <div className="remote-settings__info">
-              <strong className="remote-settings__row-title">手机连接 {httpsBadge()}</strong>
+              <strong className="remote-settings__row-title">手机连接</strong>
               <span>手机连接同一 Tailscale 网络，扫码即可登录并自动保持连接</span>
             </div>
             {status.https_enabled && status.has_access_code ? (
@@ -252,6 +238,7 @@ export default function RemoteSettings() {
                   <div className="remote-settings__actions">
                     <button type="button" className="btn btn--secondary" disabled={busy} onClick={() => void refreshQr()}><RefreshCw size={14} />刷新二维码</button>
                     <button type="button" className="btn btn--ghost" disabled={!code} onClick={copyPairUrl}><Copy size={14} />复制配对链接</button>
+                    <button type="button" className="btn btn--ghost" disabled={busy} onClick={generate}><RefreshCw size={14} />更换访问码</button>
                   </div>
                 </div>
               </div>
@@ -273,22 +260,6 @@ export default function RemoteSettings() {
             </div>
           </div>
 
-          <div className="remote-settings__row remote-settings__row--foot">
-            <div className="remote-settings__info">
-              <strong>访问码</strong>
-              <span>{status.has_access_code ? '已设置。更换或清空后，所有手机需重新扫码。' : '尚未设置，生成后即可扫码配对。'}</span>
-            </div>
-            <div className="remote-settings__actions">
-              <button type="button" className="btn btn--ghost" disabled={busy} onClick={generate}>
-                <RefreshCw size={14} />{status.has_access_code ? '更换' : '生成'}
-              </button>
-              {status.has_access_code && (
-                <button type="button" className="btn btn--ghost" disabled={busy} onClick={revoke}>
-                  <Trash2 size={14} />清空
-                </button>
-              )}
-            </div>
-          </div>
         </>
       )}
     </section>
