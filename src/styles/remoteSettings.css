@@ -58,13 +58,14 @@
 .remote-settings__pair-info .remote-settings__actions { margin-top: 2px; gap: 6px; }
 
 /* 图标按钮：仅图标，悬停显示说明 */
-.remote-settings__icon-btn { width: 32px; padding: 0; }
+.remote-settings .remote-settings__icon-btn { width: 34px; min-width: 34px; height: 32px; padding: 0; box-sizing: border-box; }
+.remote-settings .remote-settings__icon-btn svg { display: block; margin: auto; color: var(--text); }
 
 /* 二维码有效期：内联在卡片内 */
 .remote-settings__pair-ttl { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; padding-top: 10px; border-top: 1px dashed var(--border); color: var(--text-dim); font-size: var(--font-sm); }
 .remote-settings__pair-ttl input { width: 68px; padding: 4px 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-base); color: var(--text); font-size: var(--font-sm); }
 .remote-settings__pair-ttl input:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 9%, transparent); }
-.remote-settings__pair-ttl .btn { min-height: 26px; }
+.remote-settings__pair-ttl .remote-settings__save-btn { min-height: 28px; padding: 3px 14px; }
 
 /* HTTPS 检测/授权引导区 */
 .remote-settings__guide { padding: 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-base); }
