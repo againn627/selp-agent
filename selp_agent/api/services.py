@@ -7,7 +7,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+import json
+import urllib.error
+import urllib.request
+import uuid
+
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
 from .._backend_ref import get_backend
@@ -93,3 +98,72 @@ def warmup_service(kind: str) -> dict[str, Any]:
 def release_service(kind: str) -> dict[str, Any]:
     """让服务释放资源（卸模型），进程保留。"""
     return _provider(kind).release()
+
+
+@router.post("/api/services/{kind}/transcribe")
+async def transcribe_service(
+    kind: str,
+    file: UploadFile = File(...),
+    language: str | None = Form(default=None),
+) -> dict[str, Any]:
+    """把手机录的 WAV 转发给本机语音服务转写。
+
+    令牌只保存在后端配置里，不返回给手机端；手机端只拿到转写后的文字。
+    只放行配置了转写契约的服务（当前即 asr），避免被当成任意 URL 代理。
+    """
+    provider = _provider(kind)
+    if not provider.capability.contract or "/v1/audio/transcriptions" not in provider.capability.contract:
+        raise HTTPException(400, f"{kind} 不支持语音转写")
+    config = provider.load_config()
+    base_url = str(config.get("base_url") or "").strip().rstrip("/")
+    if not base_url.startswith(("http://", "https://")):
+        raise HTTPException(400, "语音服务地址未配置")
+    token = str(config.get("token") or "")
+    timeout = int(config.get("timeout") or 60)
+
+    data = await file.read()
+    boundary = f"----selpa-{uuid.uuid4().hex}"
+    parts: list[bytes] = []
+    parts.append(f"--{boundary}\r\n".encode())
+    parts.append(
+        (
+            'Content-Disposition: form-data; name="file"; filename="speech.wav"\r\n'
+            'Content-Type: audio/wav\r\n\r\n'
+        ).encode()
+    )
+    parts.append(data)
+    parts.append(b"\r\n")
+    if language:
+        parts.append(f"--{boundary}\r\n".encode())
+        parts.append(b'Content-Disposition: form-data; name="language"\r\n\r\n')
+        parts.append(language.encode("utf-8"))
+        parts.append(b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
+    payload = b"".join(parts)
+
+    request = urllib.request.Request(
+        f"{base_url}/v1/audio/transcriptions",
+        data=payload,
+        method="POST",
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+    if token:
+        request.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            body = response.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")
+        try:
+            detail = json.loads(detail).get("detail", detail)
+        except (ValueError, AttributeError):
+            pass
+        raise HTTPException(exc.code if exc.code in (400, 401, 413) else 502, f"语音服务返回错误：{detail}") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise HTTPException(502, f"无法连接语音服务：{exc}") from exc
+
+    try:
+        text = str(json.loads(body).get("text", "")).strip()
+    except ValueError as exc:
+        raise HTTPException(502, "语音服务返回了无法解析的结果") from exc
+    return {"text": text}

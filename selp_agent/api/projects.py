@@ -61,10 +61,11 @@ def _windows_drives() -> list[str]:
 
 
 @router.get("/api/fs/list")
-def fs_list(path: str = Query(default="")) -> dict[str, Any]:
-    """只读列出电脑上的目录，供手机端浏览选择项目目录。
+def fs_list(path: str = Query(default=""), include_files: bool = Query(default=False)) -> dict[str, Any]:
+    """只读列出电脑上的目录，供手机端浏览选择项目目录或电脑文件。
 
-    path 为空时返回盘符与常用位置；否则列出该目录下的子目录。
+    path 为空时返回盘符与常用位置；否则列出该目录下的子目录，
+    include_files=True 时额外列出文件（供选电脑文件作为附件）。
     只做 scandir / is_dir / stat，不返回文件内容，不做任何写操作。
     权限边界与其余 /api/* 一致（统一鉴权中间件守护），不引入新的越权面。
     """
@@ -97,14 +98,21 @@ def fs_list(path: str = Query(default="")) -> dict[str, Any]:
         with os.scandir(resolved_path) as it:
             for item in it:
                 try:
-                    if not item.is_dir(follow_symlinks=False):
+                    is_dir = item.is_dir(follow_symlinks=False)
+                    if not is_dir and not include_files:
                         continue
-                    entries.append({"name": item.name, "path": str(Path(item.path).resolve())})
+                    if not is_dir and not item.is_file(follow_symlinks=False):
+                        continue
+                    entries.append({
+                        "name": item.name,
+                        "path": str(Path(item.path).resolve()),
+                        "type": "directory" if is_dir else "file",
+                    })
                 except OSError:
                     continue
     except OSError as exc:
         raise HTTPException(400, f"无法读取目录: {exc}") from exc
-    entries.sort(key=lambda e: e["name"].lower())
+    entries.sort(key=lambda e: (e["type"] != "directory", e["name"].lower()))
 
     parent_path = resolved_path.parent
     # 盘符根目录（C:\）的 parent 是自身，此时没有上级。
