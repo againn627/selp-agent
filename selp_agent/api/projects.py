@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from .._backend_ref import get_backend
@@ -45,6 +46,76 @@ def _normalized_paths(paths: list[str]) -> list[str]:
         if resolved not in result:
             result.append(resolved)
     return result
+
+
+def _windows_drives() -> list[str]:
+    """列出本机存在的盘符（如 C:\\、D:\\）；非 Windows 返回空。"""
+    if os.name != "nt":
+        return []
+    drives: list[str] = []
+    for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+        drive = f"{letter}:\\"
+        if Path(drive).exists():
+            drives.append(drive)
+    return drives
+
+
+@router.get("/api/fs/list")
+def fs_list(path: str = Query(default="")) -> dict[str, Any]:
+    """只读列出电脑上的目录，供手机端浏览选择项目目录。
+
+    path 为空时返回盘符与常用位置；否则列出该目录下的子目录。
+    只做 scandir / is_dir / stat，不返回文件内容，不做任何写操作。
+    权限边界与其余 /api/* 一致（统一鉴权中间件守护），不引入新的越权面。
+    """
+    raw = (path or "").strip()
+
+    # 根视图：盘符 + 常用位置。
+    if not raw:
+        home = str(Path.home().resolve())
+        quick: list[dict[str, str]] = [{"name": "用户主目录", "path": home}]
+        data_dir = str(USER_DATA_DIR.resolve())
+        if data_dir not in [item["path"] for item in quick]:
+            quick.append({"name": "Selp 数据目录", "path": data_dir})
+        return {
+            "path": "",
+            "parent": None,
+            "entries": [],
+            "drives": _windows_drives(),
+            "quick": quick,
+        }
+
+    try:
+        resolved_path = Path(raw).expanduser().resolve()
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(400, f"无效路径: {exc}") from exc
+    if not resolved_path.is_dir():
+        raise HTTPException(400, f"目录不存在: {resolved_path}")
+
+    entries: list[dict[str, Any]] = []
+    try:
+        with os.scandir(resolved_path) as it:
+            for item in it:
+                try:
+                    if not item.is_dir(follow_symlinks=False):
+                        continue
+                    entries.append({"name": item.name, "path": str(Path(item.path).resolve())})
+                except OSError:
+                    continue
+    except OSError as exc:
+        raise HTTPException(400, f"无法读取目录: {exc}") from exc
+    entries.sort(key=lambda e: e["name"].lower())
+
+    parent_path = resolved_path.parent
+    # 盘符根目录（C:\）的 parent 是自身，此时没有上级。
+    parent = None if parent_path == resolved_path else str(parent_path)
+    return {
+        "path": str(resolved_path),
+        "parent": parent,
+        "entries": entries,
+        "drives": [],
+        "quick": [],
+    }
 
 
 @router.get("/api/projects")
