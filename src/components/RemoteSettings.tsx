@@ -7,7 +7,12 @@ import { useUIStore } from '@/stores/uiStore'
 import '@/styles/interactions.css'
 import '@/styles/remoteSettings.css'
 
-const HELP_TEXT = '① 电脑和手机都安装 Tailscale 并登录同一账号；② 打开下方「启用远程访问」，应用会自动配置 HTTPS，首次需在网页授权一次 Serve 功能（按页面提示操作）；③ 用手机扫描二维码完成登录，再在浏览器菜单选「添加到主屏幕」，即可像 App 一样使用。HTTPS 是手机系统通知和录音的前提。二维码等同于本机操作权限，请勿外泄。'
+const HELP_TEXT = [
+  '① 电脑和手机都安装 Tailscale 并登录同一账号；',
+  '② 打开「启用远程访问」，应用会自动配置 HTTPS，首次需在网页授权一次 Serve 功能；',
+  '③ 用手机扫描二维码完成登录，再选「添加到主屏幕」即可像 App 一样使用。',
+  'HTTPS 是手机系统通知和录音的前提；二维码等同于本机权限，请勿外泄。',
+].join('\n')
 
 /** 远程访问设置：管理访问码、启用开关、令牌有效期，并展示 HTTPS（Tailscale Serve）配置状态。 */
 export default function RemoteSettings() {
@@ -15,7 +20,6 @@ export default function RemoteSettings() {
   const [code, setCode] = useState('')
   const [ttlDraft, setTtlDraft] = useState('24')
   const [qrDataUrl, setQrDataUrl] = useState('')
-  const [qrNonce, setQrNonce] = useState(0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [applyResult, setApplyResult] = useState<ServeApplyResult | null>(null)
@@ -36,7 +40,7 @@ export default function RemoteSettings() {
   }
   useEffect(() => { mounted.current = true; void load(); return () => { mounted.current = false } }, [])
 
-  /** 配对二维码：扫码即在本机 HTTPS 地址上用访问码自动登录。访问码、HTTPS 或手动刷新时重算。 */
+  /** 配对二维码：扫码即在本机 HTTPS 地址上用访问码自动登录。访问码或 HTTPS 变化时重算。 */
   useEffect(() => {
     let alive = true
     if (!status?.https_enabled || !code) { setQrDataUrl(''); return }
@@ -45,7 +49,7 @@ export default function RemoteSettings() {
       .then((data) => { if (alive) setQrDataUrl(data) })
       .catch(() => { if (alive) setQrDataUrl('') })
     return () => { alive = false }
-  }, [status?.https_enabled, status?.access_address, code, qrNonce])
+  }, [status?.https_enabled, status?.access_address, code])
 
   /** 从本机接口读取当前访问码，用于生成二维码（刷新页面后也能显示）。 */
   const loadPairing = async () => {
@@ -102,19 +106,13 @@ export default function RemoteSettings() {
   }
   const saveTtl = () => {
     const hours = Number(ttlDraft)
-    if (!Number.isInteger(hours) || hours < 0 || hours > 720) { setError('令牌有效期需为 0–720 的整数小时（0 表示永不过期）'); return }
-    void run(() => api.setRemoteTtl(hours), () => showNotice('令牌有效期已保存'))
+    if (!Number.isInteger(hours) || hours < 0 || hours > 720) { setError('二维码有效期需为 0–720 的整数小时（0 表示永久）'); return }
+    void run(() => api.setRemoteTtl(hours), () => showNotice('二维码有效期已保存'))
   }
 
   const copyPairUrl = () => {
     if (!status) return
     void copy(`${status.access_address}/?access_code=${code}`, '配对链接')
-  }
-  /** 刷新二维码：重读当前访问码并强制重绘（换码、重启服务后用）。 */
-  const refreshQr = async () => {
-    await loadPairing()
-    setQrNonce((n) => n + 1)
-    showNotice('二维码已刷新')
   }
   const copy = async (value: string, label: string) => {
     try { await navigator.clipboard.writeText(value); showNotice(`${label}已复制`) }
@@ -220,45 +218,36 @@ export default function RemoteSettings() {
             >{busy ? <LoaderCircle className="form-dialog__spinner" size={14} /> : null}{status.enabled ? '关闭' : '一键开启'}</button>
           </div>
 
-          {/* 扫码配对主区：HTTPS 就绪且有访问码时展示二维码；否则展示检测/引导信息。 */}
-          <div className="remote-settings__row remote-settings__row--stack">
-            <div className="remote-settings__info">
-              <strong className="remote-settings__row-title">手机连接</strong>
-              <span>手机连接同一 Tailscale 网络，扫码即可登录并自动保持连接</span>
-            </div>
-            {status.https_enabled && status.has_access_code ? (
-              <div className="remote-settings__pair">
-                <div className="remote-settings__pair-qr">
-                  {qrDataUrl
-                    ? <img src={qrDataUrl} alt="扫码配对二维码" />
-                    : <span className="remote-settings__pair-loading">二维码生成中…</span>}
+          {/* 扫码卡片：HTTPS 就绪且有访问码时展示二维码（含有效期）；否则展示检测/引导信息。 */}
+          {status.https_enabled && status.has_access_code ? (
+            <div className="remote-settings__pair">
+              <div className="remote-settings__pair-qr">
+                {qrDataUrl
+                  ? <img src={qrDataUrl} alt="扫码配对二维码" />
+                  : <span className="remote-settings__pair-loading">二维码生成中…</span>}
+              </div>
+              <div className="remote-settings__pair-info">
+                <strong>手机扫码即连</strong>
+                <p>用手机相机或浏览器扫码登录，再选「添加到主屏幕」即可像 App 一样使用。</p>
+                <div className="remote-settings__actions">
+                  <button type="button" className="btn btn--ghost remote-settings__icon-btn" disabled={busy} onClick={generate} title="重新生成二维码，旧设备需重新扫码"><RefreshCw size={16} /></button>
+                  <button type="button" className="btn btn--ghost remote-settings__icon-btn" disabled={!code} onClick={copyPairUrl} title="复制配对链接"><Copy size={16} /></button>
                 </div>
-                <div className="remote-settings__pair-info">
-                  <p>用手机相机或浏览器扫码完成登录，再在浏览器菜单选「添加到主屏幕」，即可像 App 一样使用。扫码后无需再输入访问码。</p>
-                  <div className="remote-settings__actions">
-                    <button type="button" className="btn btn--secondary" disabled={busy} onClick={() => void refreshQr()}><RefreshCw size={14} />刷新二维码</button>
-                    <button type="button" className="btn btn--ghost" disabled={!code} onClick={copyPairUrl}><Copy size={14} />复制配对链接</button>
-                    <button type="button" className="btn btn--ghost" disabled={busy} onClick={generate}><RefreshCw size={14} />更换访问码</button>
-                  </div>
+                <div className="remote-settings__pair-ttl">
+                  <span>二维码有效期</span>
+                  <input
+                    type="number" min={0} max={720} value={ttlDraft}
+                    onChange={(e) => setTtlDraft(e.target.value)}
+                    aria-label="二维码有效期（小时）"
+                  />
+                  <span>小时 · 0 为永久</span>
+                  <button type="button" className="btn btn--ghost" disabled={busy} onClick={saveTtl}>保存</button>
                 </div>
               </div>
-            ) : httpsGuide()}
-          </div>
-
-          <div className="remote-settings__row">
-            <div className="remote-settings__info">
-              <strong>令牌有效期</strong>
-              <span>手机登录后可保持的时长；设为 0 则永不过期，换访问码仍会让所有设备下线</span>
             </div>
-            <div className="remote-settings__ttl">
-              <input
-                type="number" min={0} max={720} value={ttlDraft}
-                onChange={(e) => setTtlDraft(e.target.value)}
-              />
-              <span>小时</span>
-              <button type="button" className="btn btn--secondary" disabled={busy} onClick={saveTtl}>保存</button>
-            </div>
-          </div>
+          ) : (
+            <div className="remote-settings__guide">{httpsGuide()}</div>
+          )}
 
         </>
       )}
