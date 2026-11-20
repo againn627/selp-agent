@@ -20,13 +20,13 @@ type MemoryTab = MemoryScope | 'events'
 
 const TABS: { key: SettingsTab; label: string }[] = [
   { key: 'projects', label: '项目' },
+  { key: 'general', label: '通用' },
   { key: 'memory', label: '记忆' },
   { key: 'skills', label: '技能' },
   { key: 'providers', label: '提供商' },
   { key: 'credentials', label: '密码' },
-  { key: 'remote', label: '远程访问' },
-  { key: 'general', label: '通用' },
   { key: 'speech', label: '语音输入' },
+  { key: 'remote', label: '远程访问' },
   { key: 'runtime', label: '运行环境' },
   { key: 'archived', label: '已归档会话' },
 ]
