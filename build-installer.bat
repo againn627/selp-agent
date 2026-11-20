@@ -207,7 +207,8 @@ try {
     if (Test-Path -LiteralPath $appProject) {
         Push-Location $appProject
         try {
-            Invoke-BuildStep "npm.cmd" @("install") "4/5 Installing mobile app dependencies"
+            # NODE_ENV=production 会让裸 npm install 修剪 devDependencies（vite-plugin-pwa 等），显式保留。
+            Invoke-BuildStep "npm.cmd" @("install", "--include=dev") "4/5 Installing mobile app dependencies"
             Invoke-BuildStep "npm.cmd" @("run", "build") "4/5 Building mobile PWA"
         } finally {
             Pop-Location
