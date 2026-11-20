@@ -752,6 +752,9 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   font-weight: 600;
 }
 .composer__ghost:active { background: var(--bg-hover); }
+/* 补充模式：这一排只留「取消 / 确认补充 / 语音 / 停止」，禁止按钮压缩换行，整体靠右。 */
+.composer__bar--supplement { gap: 8px; }
+.composer__bar--supplement .composer__ghost { flex: none; white-space: nowrap; padding: 0 14px; }
 /* 工具栏图标按钮（附件 + / 语音），与桌面端 Composer 一致：无底、纯图标。 */
 .composer__tool {
   display: grid;

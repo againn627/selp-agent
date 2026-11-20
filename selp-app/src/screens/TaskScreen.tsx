@@ -369,23 +369,26 @@ export default function TaskScreen({
           )}
           {attachNotice && <p className="attach-notice">{attachNotice}</p>}
           {attachmentChips}
-          <div className="composer__bar">
-            {/* 附件：参考桌面端放最左。 */}
+          <div className={`composer__bar ${showSupplement ? 'composer__bar--supplement' : ''}`}>
+            {/* 附件：参考桌面端放最左；补充时也能带图片，所以补充模式保留。 */}
             {attachButton}
             {/* 思考程度：与桌面端 ReasoningControl 一样是「闪电 + 档位 + 小箭头」的胶囊按钮。
-                档位跟模型的 supportedEfforts 走，与桌面端同一套档位。 */}
-            <button
-              className="effort-chip"
-              onClick={() => setEffortOpen(true)}
-              disabled={busy}
-              title="调整思考程度"
-              aria-label={`思考程度：${EFFORT_LABELS[currentEffort] || currentEffort}`}
-            >
-              <Icon name="zap" size={13} />
-              <span>{EFFORT_LABELS[currentEffort] || currentEffort}</span>
-              <Icon name="chevron-down" size={12} className="effort-chip__chevron" />
-            </button>
-            <ModelChip providers={providers} active={activeModel} onClick={() => setModelOpen(true)} />
+                档位跟模型的 supportedEfforts 走，与桌面端同一套档位。
+                补充模式下隐藏模型和思考，把空间让给「取消 / 确认补充」，避免挤成竖排。 */}
+            {!showSupplement && (
+              <button
+                className="effort-chip"
+                onClick={() => setEffortOpen(true)}
+                disabled={busy}
+                title="调整思考程度"
+                aria-label={`思考程度：${EFFORT_LABELS[currentEffort] || currentEffort}`}
+              >
+                <Icon name="zap" size={13} />
+                <span>{EFFORT_LABELS[currentEffort] || currentEffort}</span>
+                <Icon name="chevron-down" size={12} className="effort-chip__chevron" />
+              </button>
+            )}
+            {!showSupplement && <ModelChip providers={providers} active={activeModel} onClick={() => setModelOpen(true)} />}
             {editingId != null && !busy && (
               <button className="composer__ghost" onClick={cancelEdit}>取消编辑</button>
             )}
@@ -394,7 +397,7 @@ export default function TaskScreen({
                 {showSupplement && (
                   <>
                     <button className="composer__ghost" onClick={() => closeSupplement(true)}>取消</button>
-                    <button className="composer__ghost composer__ghost--primary" onClick={submitSupplement} disabled={!supplement.trim()}>确认补充</button>
+                    <button className="composer__ghost composer__ghost--primary" onClick={submitSupplement} disabled={!supplement.trim() && !attachments.some((a) => !a.uploading && a.path)}>确认</button>
                   </>
                 )}
                 {micButton}
