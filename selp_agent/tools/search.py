@@ -21,20 +21,13 @@ _MAX_PAGE_SIZE = 500
 # 默认排除的高噪音目录：依赖、构建产物、版本控制、虚拟环境等。
 # 这些目录体积大、命中多、几乎不会是用户要找的源码，扫它们是大范围搜索超时的主因。
 # 用 --glob 排除而非依赖 .gitignore：即使 respect_ignore=false 也照样生效。
-DEFAULT_EXCLUDE_GLOBS = (
-    "!**/node_modules/**",
-    "!**/.git/**",
-    "!**/dist/**",
-    "!**/build/**",
-    "!**/out/**",
-    "!**/target/**",
-    "!**/__pycache__/**",
-    "!**/.venv/**",
-    "!**/venv/**",
-    "!**/.pytest_cache/**",
-    "!**/.idea/**",
-    "!**/.vscode/**",
+DEFAULT_EXCLUDE_DIRS = (
+    "node_modules", ".git", "dist", "build", "out", "target",
+    "__pycache__", "venv", ".venv", ".pytest_cache", ".idea", ".vscode",
 )
+DEFAULT_EXCLUDE_GLOBS = tuple(f"!**/{d}/**" for d in DEFAULT_EXCLUDE_DIRS)
+# 给工具描述/提示词用的可读清单，和实际排除规则同源，避免两处不同步。
+DEFAULT_EXCLUDE_DESC = "、".join(DEFAULT_EXCLUDE_DIRS)
 
 
 def _rg_bin() -> str:
@@ -304,14 +297,14 @@ def register_search_tools(registry: ToolRegistry) -> None:
                        "description": "本页的全局条目上限（不是每个文件的上限）；还受 20000 字符预算限制，以 has_more/next_offset 判断是否需要续查。"},
         "include_hidden": {"type": "boolean", "default": False, "description": "是否搜索隐藏文件和目录；.git 默认由 use_default_exclude 排除。"},
         "respect_ignore": {"type": "boolean", "default": True, "description": "是否遵循 .gitignore 等忽略规则；调查被忽略的配置或文件时可设为 false。"},
-        "use_default_exclude": {"type": "boolean", "default": True, "description": "是否排除依赖/构建/版本目录（node_modules、dist、build、target、.git、__pycache__、venv 等）。默认开启，避免大项目全量搜索超时；只有确实要搜这些目录时才关掉。"},
+        "use_default_exclude": {"type": "boolean", "default": True, "description": f"是否排除依赖/构建/版本目录（{DEFAULT_EXCLUDE_DESC}）。默认开启，避免大项目全量搜索超时；只有确实要搜这些目录时才关掉。"},
         "exclude": {"type": "string", "description": "额外排除的目录名或 glob，多个用逗号分隔，如 vendor,.cache,*.min.js。默认排除列表之外再叠加。"},
     }
     registry.register(ToolDef(
         name="glob_files",
         description="按文件名模式快速查找文件，支持 glob 通配符（**/*.py, src/**/*.ts, *.json 等）。"
                     "pattern 相对于 path，不受安装目录影响。返回绝对路径、has_more 和 next_offset；默认每页 200 条。"
-                    "默认排除 node_modules/.git/dist/build/target/__pycache__/venv 等高噪音目录，可用 use_default_exclude 关闭。",
+                    f"默认排除高噪音目录（{DEFAULT_EXCLUDE_DESC}），可用 use_default_exclude 关闭。",
         parameters={
             "type": "object",
             "properties": {
@@ -338,7 +331,7 @@ def register_search_tools(registry: ToolRegistry) -> None:
                     "content 按文件分组返回 files: [{path, matches: [{line, text}]}]，path 是绝对路径，可直接传给 read_file；"
                     "带 context_lines 时上下文行才有 kind=context，行被截断时才有 text_truncated。默认每页 50 条。"
                     "结果按路径排序，head_limit 是全局条目上限（包含上下文行）；has_more=true 时不能视为完整结果。"
-                    "默认排除 node_modules/.git/dist/build/target/__pycache__/venv 等高噪音目录，可用 use_default_exclude 关闭，exclude 可追加排除。",
+                    f"默认排除高噪音目录（{DEFAULT_EXCLUDE_DESC}），可用 use_default_exclude 关闭，exclude 可追加排除。",
         parameters={
             "type": "object",
             "properties": {
