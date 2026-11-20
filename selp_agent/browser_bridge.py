@@ -38,6 +38,8 @@ class BrowserBridge:
         self.loop = None
         self.lock = threading.RLock()
         self.pending: dict[str, concurrent.futures.Future] = {}
+        # 每条请求配一个 Event：回包到达时立即唤醒等待线程，替代 0.1s 轮询。
+        self.pending_events: dict[str, threading.Event] = {}
         # 正在用浏览器的会话。浏览器不再全局互斥：每个会话用自己标签，
         # 这里只记录“哪些会话在用”，便于排查和 release。
         self.owners: set[str] = set()
@@ -70,6 +72,8 @@ class BrowserBridge:
             for future in self.pending.values():
                 if not future.done():
                     future.set_exception(ConnectionError("内置浏览器连接已重建"))
+            for wake in self.pending_events.values():
+                wake.set()
         if old is not None and old is not socket:
             try:
                 await old.close(code=1000)
@@ -86,10 +90,14 @@ class BrowserBridge:
                             for session_id in self.owners if self.paused_session == "*" else [self.paused_session]:
                                 self.needs_observation[session_id] = uuid.uuid4().hex
                     continue
+                request_id = message.get("request_id")
                 with self.lock:
-                    future = self.pending.get(message.get("request_id"))
+                    future = self.pending.get(request_id)
+                    wake = self.pending_events.get(request_id)
                 if future and not future.done():
                     future.set_result(message)
+                if wake:
+                    wake.set()
         except WebSocketDisconnect:
             pass
         finally:
@@ -102,6 +110,8 @@ class BrowserBridge:
                     for future in self.pending.values():
                         if not future.done():
                             future.set_exception(ConnectionError("内置浏览器连接已断开"))
+                    for wake in self.pending_events.values():
+                        wake.set()
 
     def send(self, message):
         if not self.socket or not self.loop:
@@ -145,7 +155,9 @@ class BrowserBridge:
             self.owners.add(session_id)
             request_id = uuid.uuid4().hex
             future = concurrent.futures.Future()
+            wake = threading.Event()
             self.pending[request_id] = future
+            self.pending_events[request_id] = wake
         try:
             project = context["project"]
             try:
@@ -156,7 +168,9 @@ class BrowserBridge:
                 self.release(session_id)
                 return ToolResult("浏览器连接响应超时，结果未知。请重新读取页面确认状态后再操作。", code=CODE_RESULT_UNKNOWN)
             deadline = time.monotonic() + arguments.get("timeout_seconds", 20) + 10
-            while True:
+            # 回包到达即 set()，这里最长等 0.1s 是为了周期性检查取消/接管/超时；
+            # 正常回包会立刻唤醒，不再像轮询那样平均白等 50ms。
+            while not wake.wait(timeout=0.1):
                 if context.get("cancelled", {}).get("value"):
                     self.release(session_id)
                     return ToolResult("浏览器操作已取消", code=CODE_CANCELLED)
@@ -168,11 +182,7 @@ class BrowserBridge:
                 if time.monotonic() >= deadline:
                     self.release(session_id)
                     return ToolResult("浏览器操作超时，结果未知。请重新读取页面确认状态后再操作。", code=CODE_RESULT_UNKNOWN)
-                try:
-                    response = future.result(timeout=0.1)
-                    break
-                except concurrent.futures.TimeoutError:
-                    pass
+            response = future.result()
             if response.get("error"):
                 if _error_code(response) == CODE_USER_HANDOFF:
                     if not self.wait_until_resumed(session_id, context.get("cancelled", {})):
@@ -198,6 +208,7 @@ class BrowserBridge:
         finally:
             with self.lock:
                 self.pending.pop(request_id, None)
+                self.pending_events.pop(request_id, None)
 
     def tools(self):
         string = {"type": "string"}
@@ -209,7 +220,7 @@ class BrowserBridge:
             ("read", "读取指定标签页的可见正文和交互元素，返回 snapshot_id 和元素的 element_id，供 click、input 等后续操作定位。导航或页面变化后重新读取，使用最新的快照和元素编号。", object_schema(tab, ["tab_id"])),
             ("screenshot", "通过 CDP 截取固定 1440×900 页面视口，返回图片及页面版本；截图坐标不受右侧预览区尺寸影响。", object_schema(tab, ["tab_id"])),
             ("click", "使用snapshot_id和element_id点击元素；坐标点击提供screenshot_id,x,y。", object_schema({**element, "screenshot_id": string, "x": {"type": "number", "minimum": 0}, "y": {"type": "number", "minimum": 0}}, ["tab_id"])),
-            ("input", "填写输入框。提供snapshot_id、element_id、text；replace默认为true。", object_schema({**element, "text": string, "replace": {"type": "boolean"}}, ["tab_id", "snapshot_id", "element_id", "text"])),
+            ("input", "批量填写输入框。提供snapshot_id和items数组，每项含element_id、text、可选replace(默认true)。一次调用可填多个字段，比逐个填写快得多。", object_schema({**tab, "snapshot_id": string, "items": {"type": "array", "items": object_schema({"element_id": string, "text": string, "replace": {"type": "boolean"}}, ["element_id", "text"]), "minItems": 1}}, ["tab_id", "snapshot_id", "items"])),
             ("key", "按键。key如Enter、Tab、Escape、ArrowDown、a；modifiers可含control/shift/alt/meta。", object_schema({**tab, "key": string, "modifiers": {"type": "array", "items": {"enum": ["control", "shift", "alt", "meta"]}}}, ["tab_id", "key"])),
             ("scroll", "按CSS像素滚动页面或指定元素。", object_schema({**element, "x": {"type": "number"}, "y": {"type": "number"}}, ["tab_id", "y"])),
             ("wait", "等待条件满足。text表示可见文字，url表示地址包含，element表示可见元素的CSS选择器。", object_schema({**tab, "condition": object_schema({"type": {"enum": ["text", "url", "element"]}, "value": string}, ["type", "value"]), "timeout_seconds": {"type": "number", "minimum": 0, "maximum": 60}}, ["tab_id", "condition"])),

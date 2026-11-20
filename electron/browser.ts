@@ -59,7 +59,9 @@ export class BrowserService {
   private bounds: Rectangle | null = null
   private socket?: WebSocket
   private reconnect?: ReturnType<typeof setTimeout>
-  private queue: Promise<unknown> = Promise.resolve()
+  // 按会话分队列：同一会话的命令保持串行（顺序执行），不同会话并行，
+  // 各自操作自己的标签集合，互不等待。取代原来的全局单队列。
+  private queues = new Map<string, Promise<unknown>>()
   private generation = 0
   private controlRevisions = new Map<string, number>()
   // 暂停只对发起接管的那个会话生效：* 表示没有归属会话（面板里没有标签时点的接管）。
@@ -418,7 +420,15 @@ export class BrowserService {
       this.check(generation, manual, sessionId, revision)
       return { tab_id: tab.id, url: wc.getURL() }
     }
-    await this.withViewport(tab)
+    // 只有生成快照（read）和抓图（screenshot）需要等页面帧稳定：
+    // 前者靠 getBoundingClientRect 判断元素可见性，后者要拿到完整渲染帧。
+    // click/input/key/scroll/wait 按元素或实时坐标操作，applyViewport 设好固定视口即可，
+    // 省掉 waitLayout 每调用 60~120ms 的等帧开销。
+    if (tool === 'read' || tool === 'screenshot') {
+      await this.withViewport(tab)
+    } else {
+      await this.applyViewport(tab)
+    }
     this.check(generation, manual, sessionId, revision)
     if (tool === 'read') {
       return this.observe(tab)
@@ -432,7 +442,46 @@ export class BrowserService {
       }
       throw new Error('截图期间页面持续滚动或导航，请稳定后重试')
     }
-    if (tool === 'click' || tool === 'input' || tool === 'scroll' && args.element_id) {
+    if (tool === 'input') {
+      const items = Array.isArray(args.items) ? args.items : []
+      if (args.snapshot_id !== tab.snapshotId) {
+        // 快照过期：先记住旧快照里各元素指向什么，刷新后逐个比对，仍指向同一元素才继续。
+        const previous = new Map<string, string>()
+        for (const item of items) previous.set(item.element_id, tab.elements?.get(item.element_id) || '')
+        await this.observe(tab)
+        for (const item of items) {
+          if (!previous.get(item.element_id) || tab.elements?.get(item.element_id) !== previous.get(item.element_id)) {
+            throw new Error('页面已变化，元素编号已过期；已刷新页面快照，请重新读取后再操作')
+          }
+        }
+        args.snapshot_id = tab.snapshotId
+      }
+      for (const item of items) {
+        this.check(generation, manual, sessionId, revision)
+        // 每个字段重新按 element_id 定位并聚焦，字段之间页面可能已变化。
+        const located = await this.evaluate(tab, `(() => {
+          try {
+            const s=window.__selp;
+            if(!s) return {ok:false, error:'页面快照已失效，请重新 read 后再操作'};
+            const e=s.elements[Number(${JSON.stringify(item.element_id)}.slice(1))];
+            if(!e?.isConnected) return {ok:false, error:'元素已从页面移除，请重新 read 后再操作'};
+            e.scrollIntoView({block:'center',inline:'center'});
+            e.focus();
+            const r=e.getBoundingClientRect();
+            if(!r.width||!r.height) return {ok:false, error:'元素当前不可见（可能被折叠或隐藏）'};
+            return {ok:true};
+          } catch (err) { return {ok:false, error:'定位元素失败：'+((err && err.message) || err)} }
+        })()`)
+        if (!located?.ok) throw new Error(located?.error || '定位元素失败')
+        if (item.replace !== false) {
+          await this.evaluate(tab, `(() => { const e=document.activeElement; if(e?.select)e.select(); else {const r=document.createRange();r.selectNodeContents(e); const s=getSelection();s.removeAllRanges();s.addRange(r)} })()`)
+        }
+        this.check(generation, manual, sessionId, revision)
+        await this.withFocus(tab, 'Input.insertText', { text: item.text })
+      }
+      return { tab_id: tab.id, action: tool, filled: items.length }
+    }
+    if (tool === 'click' || tool === 'scroll' && args.element_id) {
       let point: { x: number; y: number }
       if (args.element_id) {
         if (args.snapshot_id !== tab.snapshotId) {
@@ -454,7 +503,6 @@ export class BrowserService {
             e.scrollIntoView({block:'center',inline:'center'});
             const r=e.getBoundingClientRect();
             if(!r.width||!r.height) return {ok:false, error:'元素当前不可见（可能被折叠或隐藏）'};
-            if(${JSON.stringify(tool)}==='input') e.focus();
             if(${JSON.stringify(tool)}==='scroll') e.scrollBy(${Number(args.x || 0)},${Number(args.y || 0)});
             return {ok:true, point:{x:r.x+r.width/2,y:r.y+r.height/2}};
           } catch (err) { return {ok:false, error:'定位元素失败：'+((err && err.message) || err)} }
@@ -483,12 +531,6 @@ export class BrowserService {
           this.check(generation, manual, sessionId, revision)
           await this.withFocus(tab, 'Input.dispatchMouseEvent', { type, ...inputPoint, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 })
         }
-      } else if (tool === 'input') {
-        if (args.replace !== false) {
-          await this.evaluate(tab, `(() => { const e=document.activeElement; if(e?.select)e.select(); else {const r=document.createRange();r.selectNodeContents(e); const s=getSelection();s.removeAllRanges();s.addRange(r)} })()`)
-        }
-        this.check(generation, manual, sessionId, revision)
-        await this.withFocus(tab, 'Input.insertText', { text: args.text })
       }
       return { tab_id: tab.id, action: tool }
     }
@@ -585,7 +627,10 @@ export class BrowserService {
       const generation = this.generation
       const revision = this.controlRevisions.get(command.session_id) || 0
       const budget = (Number(command.arguments?.timeout_seconds) || 20) * 1000 + 30000
-      this.queue = this.queue.catch(() => undefined).then(async () => {
+      const key = String(command.session_id || '')
+      // 同一会话串行、不同会话并行；队列条目跑完后清掉，避免 Map 无限增长。
+      const previous = this.queues.get(key) ?? Promise.resolve()
+      const next = previous.catch(() => undefined).then(async () => {
         let sent = false
         const reply = (response: any) => {
           if (sent) return
@@ -593,7 +638,7 @@ export class BrowserService {
           if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(response))
         }
         // 页面卡在导航、executeJavaScript 或截图时，单个命令会一直不返回；
-        // 没有超时兜底的话整条串行队列会永久堵死，后续请求全部排队到天荒地老。
+        // 没有超时兜底的话该会话的队列会永久堵死，后续请求全部排队到天荒地老。
         let timer: ReturnType<typeof setTimeout> | undefined
         const expired = new Promise<void>(resolve => { timer = setTimeout(resolve, budget) })
         const job = (async () => {
@@ -611,12 +656,17 @@ export class BrowserService {
         this.status = this.pausedSession ? '用户已接管' : ''
         this.publish()
       })
+      this.queues.set(key, next)
+      void next.finally(() => {
+        if (this.queues.get(key) === next) this.queues.delete(key)
+      })
     })
     socket.on('open', () => this.notifyControl())
     socket.on('close', () => {
       this.generation++
       this.activeSessions.clear()
       this.tabOwner.clear()
+      this.queues.clear()
       if (!this.disposed) this.reconnect = setTimeout(() => this.connect(), 1500)
     })
   }
@@ -631,6 +681,7 @@ export class BrowserService {
       tab.renderHost?.destroy()
     }
     this.tabs.clear()
+    this.queues.clear()
     if (!this.window.isDestroyed()) this.window.contentView.removeChildView(this.preview)
   }
 }
