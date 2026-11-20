@@ -228,6 +228,9 @@
   justify-content: center;
   border-radius: var(--radius-sm);
   color: var(--text-sub);
-  transition: background var(--transition);
+  transition: background var(--transition), color var(--transition);
 }
 .titlebar__preview-btn:hover { background: var(--bg-hover); color: var(--text); }
+/* 预览区展开时用主色标识「已开启」，收起时回归中性灰。 */
+.titlebar__preview-btn--active { color: var(--blue); background: color-mix(in srgb, var(--blue) 10%, transparent); }
+.titlebar__preview-btn--active:hover { color: var(--blue); background: color-mix(in srgb, var(--blue) 16%, transparent); }

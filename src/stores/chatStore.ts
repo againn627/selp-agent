@@ -285,6 +285,49 @@ export const useChatStore = create<ChatState>((set, get) => {
   }
 
   /**
+   * 后端是任务状态的唯一权威：SSE 流可能因网络半开/客户端重连而中断，但后端 daemon
+   * 线程会一直跑到底并把消息落库。此时前端不能自作主张宣布结束，而应轮询后端
+   * running 状态，用 DB 快照持续收敛气泡，直到后端报不 running 才真正收尾。
+   * 这样既不会误判“长任务静默=断流”，也不会卡在永久转圈。
+   */
+  const startRecoveryPoll = (sessionId: string, chat: SessionChat, statusText = '任务运行中（同步中）…') => {
+    if (recoveryTimers.has(sessionId)) return
+    chat.loading = true
+    chat.statusText = statusText
+    sync(sessionId)
+    let fetching = false
+    const timer = setInterval(async () => {
+      if (fetching) return
+      fetching = true
+      try {
+        const [history, sessions] = await Promise.all([api.loadMessages(sessionId), api.listSessions()])
+        // 只刷新最新一页，已经翻出来的更早历史必须保留，否则轮询会把用户上滑加载的记录冲掉。
+        chat.bubbles = reconcileHistory(reuseBubbleIds(messagesToBubbles(history.messages), chat.bubbles), chat.bubbles)
+        const running = sessions.sessions.some(s => s.id === sessionId && s.running)
+        if (running) {
+          chat.loading = true
+          chat.statusText = statusText
+          sync(sessionId)
+        } else {
+          // 后端已收尾：用最终快照收敛，结束轮询。
+          clearInterval(timer)
+          recoveryTimers.delete(sessionId)
+          chat.loading = false
+          chat.statusText = '就绪'
+          useSessionStore.getState().setSessionRunning(sessionId, false, 'completed')
+          sync(sessionId)
+          void get().refreshContextTokens(sessionId)
+        }
+      } catch {
+        // 网络抖动：下次 tick 重试，不结束轮询、不误判任务状态。
+      } finally {
+        fetching = false
+      }
+    }, 1500)
+    recoveryTimers.set(sessionId, timer)
+  }
+
+  /**
    * 发起一次 Agent 请求并消费它的 SSE 流。发新消息和重试失败轮次走同一条链路，
    * 区别只在请求地址与请求体。
    */
@@ -311,6 +354,7 @@ export const useChatStore = create<ChatState>((set, get) => {
 
     const controller = new AbortController()
     controllers.set(sessionId, controller)
+    let terminal = false
     try {
       const response = await fetch(`${api.getBackendUrl()}${path}`, {
         method: 'POST', headers: { ...api.backendHeaders(), 'Content-Type': 'application/json' },
@@ -323,10 +367,9 @@ export const useChatStore = create<ChatState>((set, get) => {
       }
       onStarted?.()
       const reader = response.body?.getReader()
-      if (!reader) throw new Error('无法读取响应流')
+      if (!reader) { startRecoveryPoll(sessionId, chat); return }
       const decoder = new TextDecoder()
       let buffer = ''
-      let terminal = false
       while (true) {
         const { done, value } = await reader.read()
         if (done) break
@@ -346,18 +389,28 @@ export const useChatStore = create<ChatState>((set, get) => {
         }
       }
       if (!terminal && !controller.signal.aborted) {
-        get().handleSSEEvent(sessionId, { type: 'error', error: '服务器连接已断开，未收到完整响应' })
+        // 流关闭却没收到终态：可能后端仍在跑（daemon），不能宣布结束。
+        // 转入按后端 running 状态的恢复轮询，由后端决定何时结束。
+        startRecoveryPoll(sessionId, chat)
       }
     } catch (error: any) {
-      if (error?.name !== 'AbortError') get().handleSSEEvent(sessionId, { type: 'error', error: error?.message || String(error) })
+      if (error?.name === 'AbortError') {
+        // 用户主动停止：stopMessage 已设置终态，这里不再干预。
+      } else if (!terminal) {
+        // 网络错误/流中断且未收到终态：后端任务可能仍在跑，
+        // 转入恢复轮询而不是报错收场。已收到终态则交给既有处理。
+        startRecoveryPoll(sessionId, chat)
+      }
     } finally {
-      controllers.delete(sessionId)
-      // The backend closes the SSE stream only after it clears the run's
-      // running state. Refreshing on the earlier "finished" event races it.
-      try {
-        await useSessionStore.getState().fetchSessions()
-      } catch {
-        // The local terminal event has already updated this session's status.
+      const wasCurrent = controllers.get(sessionId) === controller
+      if (wasCurrent) controllers.delete(sessionId)
+      // 若已进入恢复轮询，loading 与状态由轮询接管；否则刷新一次会话状态。
+      if (!recoveryTimers.has(sessionId)) {
+        try {
+          await useSessionStore.getState().fetchSessions()
+        } catch {
+          // 本地终态事件已更新该会话状态。
+        }
       }
     }
   }
@@ -376,8 +429,11 @@ export const useChatStore = create<ChatState>((set, get) => {
       // 本端正在推流：本地 SSE 正逐帧渲染 thinking/assistant，这些气泡尚未落库。
       // 此时全局事件（message.created/run.started）触发的 loadMessages 若用 DB 快照
       // 覆盖 bubbles，会把正在生成的气泡冲掉，造成对话区闪烁与内容回退。
-      // 本端推流已是最新数据，无需再用全局事件同步。
-      if (controllers.has(sessionId)) return
+      // 但切到这个会话时必须先把它的缓存投影到全局 store，否则对话区停在上一个会话。
+      if (controllers.has(sessionId)) {
+        set(view(chatFor(sessionId), sessionId))
+        return
+      }
       const cached = chatFor(sessionId)
       if (cached.loading) {
         set(view(cached, sessionId))
@@ -395,27 +451,11 @@ export const useChatStore = create<ChatState>((set, get) => {
       cached.olderMessagesError = null
       set(view(cached, sessionId))
       void get().refreshContextTokens(sessionId)
-      if (useSessionStore.getState().sessions.some(session=>session.id===sessionId&&session.running) && !controllers.has(sessionId) && !recoveryTimers.has(sessionId)) {
-        cached.loading=true
-        cached.statusText='恢复运行中的任务…'
-        sync(sessionId)
-        let fetching=false
-        const timer=setInterval(async()=>{
-          if(fetching)return
-          fetching=true
-          try {
-            const [history, sessions]=await Promise.all([api.loadMessages(sessionId),api.listSessions()])
-            // 只刷新最新一页，已经翻出来的更早历史必须保留，否则轮询会把用户上滑加载的记录冲掉。
-            cached.bubbles=reconcileHistory(reuseBubbleIds(messagesToBubbles(history.messages), cached.bubbles), cached.bubbles)
-            const running=sessions.sessions.some(session=>session.id===sessionId&&session.running)
-            cached.loading=running
-            cached.statusText=running?'任务运行中':'就绪'
-            sync(sessionId)
-            if(!running){clearInterval(timer);recoveryTimers.delete(sessionId);useSessionStore.getState().setSessionRunning(sessionId,false,'completed');void get().refreshContextTokens(sessionId)}
-          } catch { /* Reconnect without replaying a task. */ }
-          finally {fetching=false}
-        },1500)
-        recoveryTimers.set(sessionId,timer)
+      // 后端仍在运行但本端没有 SSE 流（外部端发起、或本端流中断后重进会话）：
+      // 用恢复轮询按后端 running 状态收敛，绝不自作主张宣布结束。
+      if (useSessionStore.getState().sessions.some(s => s.id === sessionId && s.running)
+          && !controllers.has(sessionId)) {
+        startRecoveryPoll(sessionId, cached, '恢复运行中的任务…')
       }
     },
 

@@ -4,6 +4,7 @@ import { useChatStore, type PendingSupplement } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useAppStore } from '@/stores/appStore'
 import { useUIStore } from '@/stores/uiStore'
+import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useNewSessionDraftStore } from '@/stores/newSessionDraftStore'
 import {
   displayAttachmentName,
@@ -26,6 +27,8 @@ import type { ServiceConfig } from '@/types'
 /** 截图或图片文件能直接读预览的扩展名。 */
 const PASTED_IMAGE_EXTENSION = /\.(png|jpe?g|webp|gif)$/i
 const PASTED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+/** 纯文本粘贴超过这个字符数就转附件，避免长文本常驻上下文。 */
+const LONG_PASTE_CHAR_THRESHOLD = 500
 /** 离开应用多久后释放语音模型；避开切窗口、弹文件框这类短暂失焦。 */
 const BACKGROUND_RELEASE_DELAY = 60_000
 /**
@@ -410,7 +413,30 @@ export default function InputBar() {
       path: api.getPathForFile(file),
       image: PASTED_IMAGE_MIME.has(file.type),
     })).filter(({ file, path, image }) => path || image || (file.name && /\.[a-z0-9]{1,8}$/i.test(file.name)))
-    if (!candidates.length) return
+    if (!candidates.length) {
+      // 纯文本粘贴：超过阈值就落盘成附件，避免长文本常驻上下文。
+      // 手动逐字输入走 onInput，不经过这里，因此不会被转成文件。
+      const text = event.clipboardData.getData('text/plain')
+      if (!text || text.length <= LONG_PASTE_CHAR_THRESHOLD) return
+      event.preventDefault()
+      setPendingAttachments(count => count + 1)
+      try {
+        const encoded = new TextEncoder().encode(text)
+        const buffer = encoded.buffer.slice(encoded.byteOffset, encoded.byteOffset + encoded.byteLength) as ArrayBuffer
+        const path = await api.saveClipboardFile(buffer, '粘贴文本.txt')
+        if (!composerIsCurrent()) return
+        updateAttachments(current => {
+          const known = new Set(current.map(item => normalizePath(item.path)))
+          if (known.has(normalizePath(path))) return current
+          return [...current, { path, kind: 'file', name: '粘贴文本.txt' }]
+        })
+        textareaRef.current?.focus()
+        showNotice('长文本已保存为附件，避免占用上下文', 'info')
+      } catch (error) {
+        showNotice(error instanceof Error ? error.message : '长文本转附件失败', 'error')
+      } finally { setPendingAttachments(count => count - 1) }
+      return
+    }
     event.preventDefault()
     setPendingAttachments(count => count + 1)
     const added: PathAttachment[] = []
@@ -711,10 +737,15 @@ export default function InputBar() {
                 >
                   {attachment.preview ? <img className="input-attachment__preview" src={attachment.preview} alt="" /> : <ImageIcon size={13} />}
                   <span>{name}</span>
-                </button> : <>
+                </button> : <button
+                  type="button"
+                  className="input-attachment__open"
+                  title={`打开 ${name}`}
+                  onClick={() => useWorkspaceStore.getState().open(attachment.path)}
+                >
                   {attachment.kind === 'file' ? <FileText size={13} /> : <FolderOpen size={13} />}
                   <span>{name}</span>
-                </>}
+                </button>}
                 <button
                   onClick={() => updateAttachments((current) => current.filter((item) => item !== attachment))}
                   title="移除"

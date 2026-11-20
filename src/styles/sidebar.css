@@ -90,13 +90,13 @@
   height: 26px;
   padding: 0 12px;
   border-radius: var(--radius-sm);
-  color: var(--text-dim);
+  color: #4a5768;
   font-size: var(--font-xs);
   font-weight: 650;
   text-align: left;
   cursor: pointer;
 }
-.sidebar-section-header:hover { color: var(--text-sub); }
+.sidebar-section-header:hover { color: var(--text); }
 .sidebar-section-header:focus-visible { outline: 2px solid var(--blue); }
 
 /* 分区头本身占 26px；项目区头在滚动容器外，固定不动，只保留 2px 视觉留白。
@@ -139,7 +139,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  color: var(--text-sub);
+  color: var(--text);
   border-radius: var(--radius-sm);
   text-align: left;
   user-select: none;

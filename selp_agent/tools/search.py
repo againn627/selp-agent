@@ -25,7 +25,14 @@ DEFAULT_EXCLUDE_DIRS = (
     "node_modules", ".git", "dist", "build", "out", "target",
     "__pycache__", "venv", ".venv", ".pytest_cache", ".idea", ".vscode",
 )
-DEFAULT_EXCLUDE_GLOBS = tuple(f"!**/{d}/**" for d in DEFAULT_EXCLUDE_DIRS)
+# 每个目录要排除两条：目录内容和目录本身。
+# 只写 !**/<dir>/** 时 rg 仍会尝试进入该目录，遇到无权限目录（如锁住的 .pytest_cache）
+# 就会抛 IO error 并以退出码 2 让整次搜索失败；补上 !**/<dir> 才是彻底绕开。
+DEFAULT_EXCLUDE_GLOBS = tuple(
+    pattern
+    for d in DEFAULT_EXCLUDE_DIRS
+    for pattern in (f"!**/{d}/**", f"!**/{d}")
+)
 # 给工具描述/提示词用的可读清单，和实际排除规则同源，避免两处不同步。
 DEFAULT_EXCLUDE_DESC = "、".join(DEFAULT_EXCLUDE_DIRS)
 
@@ -176,7 +183,10 @@ def _run_search(args: list[str], root: Path, *, pattern: str, mode: str,
     if exclude and exclude.strip():
         for extra in (item.strip() for item in exclude.split(",")):
             if extra:
-                exclude_flags.extend(["--glob", f"!**/{extra}/**" if "*" not in extra and "/" not in extra else f"!{extra}"])
+                if "*" not in extra and "/" not in extra:
+                    exclude_flags.extend(["--glob", f"!**/{extra}/**", "--glob", f"!**/{extra}"])
+                else:
+                    exclude_flags.extend(["--glob", f"!{extra}"])
     # rg 的 --glob 后者覆盖前者，排除规则必须放在用户 glob（如 glob_files 的 pattern）之后，
     # 否则后面的 --glob **/* 会把排除掉的文件重新包含进来。插到 '--' 前可保证最高优先级。
     if exclude_flags:
@@ -196,8 +206,15 @@ def _run_search(args: list[str], root: Path, *, pattern: str, mode: str,
             if result.returncode not in (0, 1):
                 errors.seek(0)
                 detail = errors.read(8000).decode("utf-8", errors="replace").strip()
-                return ToolResult.error(f"搜索失败（退出码 {result.returncode}）: {detail or '无错误输出'}",
-                                        "SEARCH_ERROR")
+                # rg 遇到个别无权限目录（如锁住的 .pytest_cache）会往 stderr 写
+                # "IO error for operation on ..." 并以退出码 2 结束，但它已跳过该目录、
+                # 继续搜完了其余路径，stdout 结果是完整可用的。这种情况不该判为失败，
+                # 否则一次搜索会因一个无关目录的权限问题全盘崩掉。
+                error_lines = [ln for ln in detail.splitlines() if ln.strip()]
+                if not (result.returncode == 2 and error_lines
+                        and all("IO error for operation on" in ln for ln in error_lines)):
+                    return ToolResult.error(f"搜索失败（退出码 {result.returncode}）: {detail or '无错误输出'}",
+                                            "SEARCH_ERROR")
             output.seek(0)
             return _result_page(_entries(output, root, mode), root=root, pattern=pattern, mode=mode,
                                 offset=offset, head_limit=head_limit,

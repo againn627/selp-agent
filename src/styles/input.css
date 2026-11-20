@@ -139,7 +139,7 @@
   font-size: var(--font-xs);
 }
 .input-attachment > svg { color: var(--blue); flex-shrink: 0; }
-.input-attachment__open { display: inline-flex; align-items: center; min-width: 0; height: 100%; gap: 5px; color: inherit; cursor: zoom-in; }
+.input-attachment__open { display: inline-flex; align-items: center; min-width: 0; height: 100%; gap: 5px; color: inherit; cursor: pointer; }
 .input-attachment__open:hover { color: var(--blue); }
 .input-attachment__open:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 .input-attachment__open > svg { color: var(--blue); flex-shrink: 0; }

@@ -81,7 +81,9 @@ class SubMemory:
         )
 
     def format_large_tool_result(self, session_id: str, tool_call_id: str | None, result: str) -> str:
-        max_chars = 12_000
+        # 阈值对齐搜索工具单页预算（search.py 的 _MAX_PAGE_CHARS = 20000）：
+        # 搜索工具正常返回的一页不应在这里被二次截断。
+        max_chars = 20_000
         if len(result) <= max_chars:
             return result
         self.logger.info(
@@ -89,9 +91,9 @@ class SubMemory:
             session_id, tool_call_id, len(result),
         )
         return (
-            f"工具结果过长（共 {len(result)} 字符），仅显示前 10000 字符。"
+            f"工具结果过长（共 {len(result)} 字符），仅显示前 {max_chars} 字符。"
             "请缩小路径或搜索模式后重试，不要根据截断结果推断完整文件列表。\n\n"
-            + result[:10_000]
+            + result[:max_chars]
         )
 
     def get_session_info(self, session_id: str) -> dict[str, str]:

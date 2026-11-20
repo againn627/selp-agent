@@ -1,22 +1,74 @@
-.workspace-panel { position: relative; display: flex; flex: none; flex-direction: column; min-width: 0; height: 100%; border-left: 1px solid var(--border); background: var(--bg-base); }
+/* 预览区：外层宽度做过渡（收起才有动画），内层 __body 固定成面板宽度、
+   不随外层收缩，于是收起时内容是「被平滑裁掉」而不是「被挤窄重排」。 */
+.workspace-panel {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-width: 0;
+  width: var(--panel-width, 400px);
+  height: 100%;
+  overflow: hidden;
+  border-left: 1px solid var(--border);
+  background: var(--bg-base);
+  transition: width 0.26s cubic-bezier(0.4, 0, 0.2, 1),
+              border-left-color 0.26s ease;
+}
+.workspace-panel--hidden {
+  width: 0;
+  min-width: 0;
+  border-left-color: transparent;
+  pointer-events: none;
+}
+/* 内层定宽：拖拽时也跟随（宽度改变量即时反映），但它自身不参与过渡。 */
+.workspace-panel__body {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: var(--panel-width, 400px);
+  height: 100%;
+  overflow: hidden;
+  opacity: 1;
+  transition: opacity 0.2s ease, transform 0.26s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.workspace-panel--hidden .workspace-panel__body {
+  opacity: 0;
+  transform: translateX(20px);
+}
+/* 拖拽调宽时宽度要跟手，关掉外层宽度过渡。 */
+.workspace-panel--dragging { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .workspace-panel, .workspace-panel__body { transition: none; }
+}
 .workspace-panel__resize { position: absolute; z-index: 2; top: 0; bottom: 0; left: -4px; width: 8px; cursor: col-resize; }
-.workspace-panel__tabs { display: flex; align-items: center; gap: 8px; height: 42px; min-height: 42px; padding: 0 8px; border-bottom: 1px solid var(--border); background: var(--bg-mantle); }
+/* tab 条与下方工具栏同底色、同左右 padding，避免左上角出现错位断层。 */
+/* 高度与左侧 .chat-header（40px）保持一致，两条顶部分割线才能连成一条直线。 */
+.workspace-panel__tabs { display: flex; align-items: center; gap: 8px; height: 40px; min-height: 40px; padding: 0 10px; border-bottom: 1px solid var(--border); background: var(--bg-base); }
 .workspace-panel__tab-list { display: flex; flex: 1; align-items: center; gap: 4px; min-width: 0; height: 100%; overflow-x: auto; scrollbar-width: none; }
 .workspace-panel__tab-list::-webkit-scrollbar { display: none; }
-.workspace-panel__tab { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; min-width: 100px; max-width: 190px; height: 30px; padding: 0 3px 0 9px; border: 1px solid transparent; border-radius: 7px; color: var(--text-sub); transition: background var(--transition), border-color var(--transition); }
+.workspace-panel__tab { position: relative; display: flex; flex: 0 0 auto; align-items: center; gap: 4px; min-width: 90px; max-width: 180px; height: 28px; padding: 0 6px 0 10px; border: 1px solid transparent; border-radius: var(--radius-sm); color: var(--text-sub); transition: background var(--transition), color var(--transition); }
 .workspace-panel__tab:hover { background: var(--bg-hover); }
-.workspace-panel__tab--active, .workspace-panel__tab--active:hover { border-color: var(--border-light); background: var(--bg-base); color: var(--text); box-shadow: 0 1px 2px rgba(29, 48, 76, 0.04); }
+/* 选中态用柔和灰底而非白底+描边，更贴近工作台的整体质感。 */
+.workspace-panel__tab--active, .workspace-panel__tab--active:hover { background: var(--bg-active); color: var(--text); }
 .workspace-panel__tab-label { display: flex; flex: 1; align-items: center; gap: 7px; min-width: 0; height: 100%; text-align: left; font-size: var(--font-xs); }
 .workspace-panel__tab-label svg { flex: none; color: var(--text-dim); }
+.workspace-panel__tab--active .workspace-panel__tab-label svg { color: var(--blue); }
 .workspace-panel__tab-label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.workspace-panel__tab-close, .workspace-panel__add { display: grid; flex: none; place-items: center; width: 28px; height: 28px; border-radius: 6px; color: var(--text-sub); transition: background var(--transition), color var(--transition); }
-.workspace-panel__tab-close { width: 22px; height: 22px; color: var(--text-dim); }
-.workspace-panel__tab-close:hover, .workspace-panel__add:hover { background: var(--bg-hover); color: var(--text); }
+/* 选中或悬停时给右侧关闭按钮让位，标题渐隐而不是硬省略。 */
+.workspace-panel__tab:hover .workspace-panel__tab-label span,
+.workspace-panel__tab--active .workspace-panel__tab-label span { mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent); }
+.workspace-panel__tab-close, .workspace-panel__add { display: grid; flex: none; place-items: center; width: 28px; height: 28px; border-radius: var(--radius-sm); color: var(--text-sub); transition: background var(--transition), color var(--transition), opacity var(--transition); }
+/* 关闭按钮绝对定位、默认隐藏，避免它占位导致标题宽度跳动（WorkBuddy 做法）。 */
+.workspace-panel__tab-close { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 20px; height: 20px; color: var(--text-dim); opacity: 0; background: var(--bg-active); }
+.workspace-panel__tab:hover .workspace-panel__tab-close,
+.workspace-panel__tab:focus-within .workspace-panel__tab-close { opacity: 1; }
+.workspace-panel__tab-close:hover { background: var(--bg-surface2); color: var(--text); }
+.workspace-panel__add:hover { background: var(--bg-hover); color: var(--text); }
 .workspace-panel__actions { display: flex; flex: none; align-items: center; gap: 2px; padding-left: 7px; border-left: 1px solid var(--border-light); }
 .workspace-panel__add[aria-pressed="true"] { background: var(--bg-active); color: var(--blue); }
 .workspace-panel__contents, .workspace-panel__content, .workspace-preview { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; }
 .workspace-panel__empty { display: grid; flex: 1; place-items: center; padding: 24px; color: var(--text-dim); font-size: var(--font-sm); text-align: center; }
-.workspace-preview__toolbar { display: flex; flex: none; align-items: center; gap: 6px; min-height: 42px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.workspace-preview__toolbar { display: flex; flex: none; align-items: center; gap: 6px; height: 42px; min-height: 42px; padding: 0 10px; border-bottom: 1px solid var(--border); }
 .workspace-preview__navigation { display: flex; flex: none; align-items: center; gap: 1px; }
 .workspace-preview__toolbar button { display: grid; flex: none; place-items: center; width: 28px; height: 28px; border-radius: 6px; color: var(--text-sub); transition: background var(--transition), color var(--transition); }
 .workspace-preview__toolbar button:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
@@ -38,7 +90,9 @@
 .workspace-preview__control--resume:hover { border-color: var(--blue); background: color-mix(in srgb, var(--blue) 8%, var(--bg-base)); color: var(--blue); }
 .workspace-preview__control--stop { border-color: transparent; background: transparent; color: var(--red); }
 .workspace-preview__control--stop:hover { border-color: color-mix(in srgb, var(--red) 18%, transparent); background: color-mix(in srgb, var(--red) 8%, var(--bg-base)); color: var(--red); }
-.workspace-preview__address { flex: 1; min-width: 0; overflow: hidden; padding: 5px 7px; border-radius: 5px; background: var(--bg-mantle); color: var(--text-sub); font-size: var(--font-xs); text-overflow: ellipsis; white-space: nowrap; }
+.workspace-preview__address { flex: 1; min-width: 0; overflow: hidden; padding: 5px 9px; border-radius: 6px; background: var(--bg-mantle); font-size: var(--font-xs); white-space: nowrap; }
+.workspace-preview__address-dir { color: var(--text-dim); }
+.workspace-preview__address-name { color: var(--text); }
 .workspace-preview__line-label { flex: none; color: var(--text-sub); font-size: var(--font-xs); white-space: nowrap; }
 .workspace-preview__web-host, .workspace-preview__file { flex: 1; min-height: 0; min-width: 0; }
 .workspace-preview__web-host { overflow: auto; position: relative; }
@@ -52,14 +106,18 @@
 .workspace-preview__web-host webview, .workspace-preview__web-host iframe, .workspace-preview__file iframe { display: block; width: 100%; height: 100%; border: 0; }
 .workspace-preview__file { overflow: auto; }
 .workspace-preview__file img { display: block; max-width: 100%; max-height: 100%; margin: auto; object-fit: contain; }
-.workspace-preview__file > pre { padding: 15px; color: var(--text); font-family: var(--font-mono); font-size: var(--font-xs); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.workspace-preview__file > pre { padding: 14px 14px 18px 10px; color: var(--text); font-family: var(--font-mono); font-size: var(--font-xs); line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+/* 代码行号：CSS counter 伪元素，不进 DOM 文本，复制代码不会带上行号。 */
+.workspace-preview__code { counter-reset: code-line; }
+.workspace-preview__code .code-line { position: relative; display: block; min-height: 1.7em; padding-left: 2.4em; white-space: pre-wrap; overflow-wrap: anywhere; }
+.workspace-preview__code .code-line::before { content: counter(code-line); counter-increment: code-line; position: absolute; left: 0; width: 1.9em; text-align: right; color: var(--text-placeholder); user-select: none; }
 .workspace-preview__target-line { border-radius: 3px; background: var(--bg-active); box-shadow: 0 0 0 3px var(--bg-active); }
 .workspace-preview__error, .workspace-preview__empty { padding: 16px; color: var(--text-sub); font-size: var(--font-sm); }
 .workspace-preview__error button, .workspace-preview__empty button { color: var(--blue); }
 /* 侧栏仅由 sidebar--collapsed 控制，预览区不能覆盖用户的展开状态。 */
 @media (max-width: 959px) {
   .workspace--preview-open > .chat-area { display: none; }
-  .workspace--preview-open > .workspace-panel { flex: 1; width: 0 !important; }
+  .workspace--preview-open > .workspace-panel { flex: 1; width: 100% !important; }
   .workspace--preview-open .workspace-panel__resize { display: none; }
 }
 

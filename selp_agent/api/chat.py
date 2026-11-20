@@ -225,7 +225,13 @@ def _stream_run(
                     run.memory.record_error_message(session_id, error)
                 except Exception:
                     backend.logger.exception("保存失败原因失败: run_id=%s", run.run_id)
-            backend.browser.release(session_id)
+            # 清理浏览器占用不能挡住事件流收口：它抛异常时若不兜住，
+            # 后面的 finish / publish / put(None) 全会被跳过，前端 SSE 流
+            # 永远等不到结束信号，表现为永久转圈且消息不刷新。
+            try:
+                backend.browser.release(session_id)
+            except Exception:
+                backend.logger.exception("浏览器占用清理失败: session_id=%s", session_id)
             # run 结束后未交付的补充一律丢弃并通知前端；reason 让前端区分
             # “已完成，补充未生效”和“已停止/出错，补充被丢弃”。必须先于 finish，
             # 否则 run 已从会话索引中移除，拿不到队列。

@@ -128,12 +128,12 @@ function WebPreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
   return <div className="workspace-preview">
     <div className="workspace-preview__toolbar" role="group" aria-label="网页导航">
       <div className="workspace-preview__navigation">
-        <button title="后退" aria-label="后退" disabled={!current?.back} onClick={()=>command('back')}><ArrowLeft size={15}/></button>
-        <button title="前进" aria-label="前进" disabled={!current?.forward} onClick={()=>command('forward')}><ArrowRight size={15}/></button>
-        <button title="刷新" aria-label="刷新" onClick={()=>command('reload')}><RotateCw size={15}/></button>
+        <button title="后退" aria-label="后退" disabled={!current?.back} onClick={()=>command('back')}><ArrowLeft size={15} strokeWidth={1.6}/></button>
+        <button title="前进" aria-label="前进" disabled={!current?.forward} onClick={()=>command('forward')}><ArrowRight size={15} strokeWidth={1.6}/></button>
+        <button title="刷新" aria-label="刷新" onClick={()=>command('reload')}><RotateCw size={15} strokeWidth={1.6}/></button>
       </div>
       <form className="workspace-preview__address-form" onSubmit={event=>{event.preventDefault();setError('');command('open',/^https?:\/\//i.test(address)?address:`https://${address}`)}}><input aria-label="网页地址" className="workspace-preview__address-input" value={address} onChange={event=>setAddress(event.target.value)}/></form>
-      <button title="在外部浏览器打开" aria-label="在外部浏览器打开" onClick={()=>void window.electronAPI?.openWorkspaceExternal(tab.target)}><ExternalLink size={15}/></button>
+      <button title="在外部浏览器打开" aria-label="在外部浏览器打开" onClick={()=>void window.electronAPI?.openWorkspaceExternal(tab.target)}><ExternalLink size={15} strokeWidth={1.6}/></button>
     </div>
     <div className="workspace-preview__controls">
       <div className={`workspace-preview__status workspace-preview__status--${statusKind}`} role="status" title={statusText}>
@@ -152,11 +152,11 @@ function WebPreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
           {[0.25,0.5,0.75,1,1.25,1.5,2].map(scale=><option key={scale} value={scale}>{Math.round(scale*100)}%</option>)}
         </select>
         <button className={`workspace-preview__control${heldHere ? ' workspace-preview__control--resume' : ''}`} title={heldHere ? '恢复 Agent 的浏览器操作' : '暂停 Agent，由你操作浏览器'} onClick={()=>void window.electronAPI?.browserControl(heldHere?'resume':'takeover',currentSession||'')}>
-          {heldHere ? <Play size={13} aria-hidden="true" /> : <Hand size={13} aria-hidden="true" />}
+          {heldHere ? <Play size={13} strokeWidth={1.6} aria-hidden="true" /> : <Hand size={13} strokeWidth={1.6} aria-hidden="true" />}
           <span>{heldHere?'交还 Agent':'接管'}</span>
         </button>
         <button className="workspace-preview__control workspace-preview__control--stop" title="停止浏览器操作和关联任务" onClick={()=>{void window.electronAPI?.browserControl('stop',currentSession||'');if(currentSession)void useChatStore.getState().stopMessage(currentSession)}}>
-          <Square size={11} aria-hidden="true" /><span>停止</span>
+          <Square size={11} strokeWidth={1.6} aria-hidden="true" /><span>停止</span>
         </button>
       </div>
     </div>
@@ -190,10 +190,16 @@ function FilePreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
   const scrollArea = useRef<HTMLDivElement>(null)
   const targetLine = useRef<HTMLSpanElement>(null)
   const isMarkdown = /\.(md|markdown)$/i.test(tab.target)
+  const isHtml = /\.html?$/i.test(tab.target)
   const [sourceMode, setSourceMode] = useState(!!tab.line)
   const renderMarkdown = isMarkdown && !sourceMode
+  const renderHtml = isHtml && !sourceMode
   useEffect(() => { setSourceMode(!!tab.line) }, [tab.target, tab.line, tab.jumpVersion])
   const lineParts = file?.kind === 'text' && tab.line ? textAtLine(file.content, tab.line) : null
+  // 路径分段：目录淡、文件名深，长路径优先保住文件名（WorkBuddy 的做法）。
+  const slash = Math.max(tab.target.lastIndexOf('/'), tab.target.lastIndexOf('\\'))
+  const pathDir = slash >= 0 ? tab.target.slice(0, slash + 1) : ''
+  const pathName = slash >= 0 ? tab.target.slice(slash + 1) : tab.target
   useEffect(() => {
     if (!active) return
     let disposed = false
@@ -212,7 +218,7 @@ function FilePreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
       .catch(() => useUIStore.getState().showNotice('文件可能已被移动或清理，无法在资源管理器中显示。'))
   }
   useEffect(() => {
-    if (!active || !lineParts || renderMarkdown) return
+    if (!active || !lineParts || renderMarkdown || renderHtml) return
     const frame = requestAnimationFrame(() => {
       const area = scrollArea.current
       const target = targetLine.current
@@ -220,19 +226,19 @@ function FilePreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
       area.scrollTop += target.getBoundingClientRect().top - area.getBoundingClientRect().top - area.clientHeight / 2 + target.clientHeight / 2
     })
     return () => cancelAnimationFrame(frame)
-  }, [active, file, tab.line, tab.jumpVersion, renderMarkdown])
+  }, [active, file, tab.line, tab.jumpVersion, renderMarkdown, renderHtml])
   return <div className="workspace-preview">
     <div className="workspace-preview__toolbar">
-      <span className="workspace-preview__address" title={tab.target}>{tab.target}</span>
+      <span className="workspace-preview__address" title={tab.target}><span className="workspace-preview__address-dir">{pathDir}</span><span className="workspace-preview__address-name">{pathName}</span></span>
       {tab.line && <span className="workspace-preview__line-label">第 {tab.line} 行{file?.kind === 'text' && !lineParts ? '（超出范围）' : ''}</span>}
-      {isMarkdown && file?.kind === 'text' && <button
-        title={sourceMode ? '切换到 Markdown 预览' : '查看 Markdown 源码'}
-        aria-label={sourceMode ? '切换到 Markdown 预览' : '查看 Markdown 源码'}
+      {(isMarkdown || isHtml) && file?.kind === 'text' && <button
+        title={sourceMode ? (isHtml ? '切换到网页预览' : '切换到 Markdown 预览') : '查看源码'}
+        aria-label={sourceMode ? (isHtml ? '切换到网页预览' : '切换到 Markdown 预览') : '查看源码'}
         aria-pressed={sourceMode}
         onClick={() => setSourceMode(value => !value)}
-      >{sourceMode ? <Eye size={16} /> : <Code2 size={16} />}</button>}
-      <button title="复制路径" onClick={() => void navigator.clipboard.writeText(tab.target)}><Copy size={16} /></button>
-      <button title="在资源管理器中显示" disabled={file?.kind === 'missing'} onClick={revealFile}><FolderOpen size={16} /></button>
+      >{sourceMode ? <Eye size={16} strokeWidth={1.6} /> : <Code2 size={16} strokeWidth={1.6} />}</button>}
+      <button title="复制路径" onClick={() => void navigator.clipboard.writeText(tab.target)}><Copy size={16} strokeWidth={1.6} /></button>
+      <button title="在资源管理器中显示" disabled={file?.kind === 'missing'} onClick={revealFile}><FolderOpen size={16} strokeWidth={1.6} /></button>
     </div>
     <div className="workspace-preview__file" ref={scrollArea}>
       {!file ? <div className="workspace-preview__empty">正在读取文件...</div>
@@ -245,9 +251,17 @@ function FilePreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
             : file.kind === 'pdf' ? <iframe src={file.url || file.content} title={tab.title} />
               : file.kind === 'text' ? renderMarkdown
                 ? <MarkdownContent content={file.content} basePath={tab.target} className="workspace-preview__markdown" />
-                : <pre>{lineParts
-                ? <>{lineParts.before}<span className="workspace-preview__target-line" ref={targetLine}>{lineParts.current || '\u200b'}</span>{lineParts.after}</>
-                : file.content}</pre>
+                : renderHtml
+                  ? <iframe srcDoc={file.content} title={tab.title} sandbox="allow-scripts allow-forms allow-modals" />
+                  : <pre className="workspace-preview__code">{file.content.split('\n').map((text, i) => {
+                    const lineNo = i + 1
+                    const isTarget = tab.line === lineNo
+                    return <span
+                      key={lineNo}
+                      className={`code-line${isTarget ? ' workspace-preview__target-line' : ''}`}
+                      ref={isTarget ? targetLine : undefined}
+                    >{text}</span>
+                  })}</pre>
                 : <div className="workspace-preview__empty">{file.content || '暂不支持预览此文件。'}<button onClick={revealFile}>在资源管理器中显示</button></div>}
     </div>
   </div>
@@ -262,10 +276,13 @@ export default function WorkspacePanel() {
   const [wide,setWide] = useState(false)
   const [width, setWidth] = useState(400)
   const [wideWidth, setWideWidth] = useState<number | null>(null)
+  // 拖拽时关掉宽度过渡，否则面板会追着鼠标慢慢缩、手感发黏。
+  const [dragging, setDragging] = useState(false)
   const panelRef = useRef<HTMLElement>(null)
   const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return
     event.preventDefault()
+    setDragging(true)
     const handle = event.currentTarget
     const pointerId = event.pointerId
     handle.setPointerCapture(pointerId)
@@ -282,6 +299,7 @@ export default function WorkspacePanel() {
     }
     const onUp = (up: PointerEvent) => {
       if (up.pointerId !== pointerId) return
+      setDragging(false)
       handle.removeEventListener('pointermove', onMove)
       handle.removeEventListener('pointerup', onUp)
       handle.removeEventListener('pointercancel', onUp)
@@ -294,24 +312,33 @@ export default function WorkspacePanel() {
     handle.addEventListener('lostpointercapture', onUp)
   }
 
-  return <aside ref={panelRef} className="workspace-panel" style={{ width: wide ? wideWidth ?? '55vw' : width, display: visible ? 'flex' : 'none' }} aria-label="预览区">
+  const panelWidth = wide ? (wideWidth != null ? `${wideWidth}px` : '55vw') : `${width}px`
+  return <aside
+    ref={panelRef}
+    className={`workspace-panel${visible ? '' : ' workspace-panel--hidden'}${dragging ? ' workspace-panel--dragging' : ''}`}
+    style={{ '--panel-width': panelWidth } as React.CSSProperties}
+    aria-label="预览区"
+    aria-hidden={!visible}
+  >
+    {/* 内层固定成面板宽度：外层宽度收起时只裁切+平移这层，内容不会被挤压重排。 */}
+    <div className="workspace-panel__body">
     <div className="workspace-panel__resize" onPointerDown={startResize} title="拖动调整预览区宽度" />
     <div className="workspace-panel__tabs">
       <div className="workspace-panel__tab-list">
       {tabs.map((tab) => <div key={tab.id} className={`workspace-panel__tab ${tab.id === activeId ? 'workspace-panel__tab--active' : ''}`}>
         <button className="workspace-panel__tab-label" onClick={() => select(tab.id)} title={tab.target}>
-          {tab.kind === 'web' ? <Globe size={13} aria-hidden="true" /> : <FileText size={13} aria-hidden="true" />}
+          {tab.kind === 'web' ? <Globe size={13} strokeWidth={1.6} aria-hidden="true" /> : <FileText size={13} strokeWidth={1.6} aria-hidden="true" />}
           <span>{tab.title}</span>
         </button>
-        <button className="workspace-panel__tab-close" onClick={() => close(tab.id)} aria-label={`关闭 ${tab.title}`}><X size={14} /></button>
+        <button className="workspace-panel__tab-close" onClick={() => close(tab.id)} aria-label={`关闭 ${tab.title}`}><X size={14} strokeWidth={1.6} /></button>
       </div>)}
       </div>
       <div className="workspace-panel__actions" role="group" aria-label="预览区操作">
-      <button className="workspace-panel__add" title="新建网页" aria-label="新建网页" onClick={()=>{void window.electronAPI?.browserCommand('tabs',{action:'create',url:'about:blank'},projectId,sessionId)}}><Globe size={15}/></button>
-      <button className="workspace-panel__add" title={wide ? '还原预览区' : '放大预览区'} aria-label={wide ? '还原预览区' : '放大预览区'} aria-pressed={wide} onClick={()=>{setWide(value=>!value);setWideWidth(null)}}>{wide ? <Minimize size={15}/> : <Maximize size={15}/>}</button>
+      <button className="workspace-panel__add" title="新建网页" aria-label="新建网页" onClick={()=>{void window.electronAPI?.browserCommand('tabs',{action:'create',url:'about:blank'},projectId,sessionId)}}><Globe size={15} strokeWidth={1.6}/></button>
+      <button className="workspace-panel__add" title={wide ? '还原预览区' : '放大预览区'} aria-label={wide ? '还原预览区' : '放大预览区'} aria-pressed={wide} onClick={()=>{setWide(value=>!value);setWideWidth(null)}}>{wide ? <Minimize size={15} strokeWidth={1.6}/> : <Maximize size={15} strokeWidth={1.6}/>}</button>
       <button className="workspace-panel__add" title="打开文件" aria-label="打开文件" onClick={() => {
         void window.electronAPI?.selectAttachments('file').then((paths) => paths.forEach(open))
-      }}><Plus size={16} /></button>
+      }}><Plus size={16} strokeWidth={1.6} /></button>
       </div>
     </div>
     <div className="workspace-panel__contents">
@@ -319,6 +346,7 @@ export default function WorkspacePanel() {
       {tabs.map((tab) => <div key={tab.id} className="workspace-panel__content" style={{ display: tab.id === activeId ? 'flex' : 'none' }}>
         {tab.kind === 'web' ? <WebPreview tab={tab} active={visible && tab.id === activeId} /> : <FilePreview tab={tab} active={visible && tab.id === activeId} />}
       </div>)}
+    </div>
     </div>
   </aside>
 }
