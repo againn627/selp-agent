@@ -50,6 +50,21 @@ function formatElapsed(seconds: number): string {
   return `${Math.floor(value / 60)}分${value % 60}秒`
 }
 
+/** 消息气泡内的附件缩略条：普通消息与补充消息共用。 */
+function MessageAttachments({ items }: { items?: import('../types').ChatAttachmentRef[] }) {
+  if (!items || items.length === 0) return null
+  return (
+    <div className="bubble__attachments">
+      {items.map((att, index) => (
+        <span className="msg-attach" key={`${att.path}-${index}`} title={att.path}>
+          <Icon name={att.type === 'image' ? 'eye' : att.type === 'directory' ? 'folder' : 'file'} size={13} />
+          <span className="msg-attach__name">{att.name || att.path.split(/[\\/]/).pop() || att.path}</span>
+        </span>
+      ))}
+    </div>
+  )
+}
+
 /**
  * 消息下方的操作栏：时间、复制，分支挂在本轮的答案上（与桌面端 message-meta 一致）。
  * minimal：过渡回复只留分支按钮，不显示时间/复制（两端都不是给人看的两行字）。
@@ -357,16 +372,7 @@ function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork }: {
         <div className="bubble bubble--user">
           <div className="bubble__surface">
             {turn.user.text && <div className="bubble__text">{turn.user.text}</div>}
-            {turn.user.attachments && turn.user.attachments.length > 0 && (
-              <div className="bubble__attachments">
-                {turn.user.attachments.map((att, index) => (
-                  <span className="msg-attach" key={`${att.path}-${index}`} title={att.path}>
-                    <Icon name={att.type === 'image' ? 'eye' : att.type === 'directory' ? 'folder' : 'file'} size={13} />
-                    <span className="msg-attach__name">{att.name || att.path.split(/[\\/]/).pop() || att.path}</span>
-                  </span>
-                ))}
-              </div>
-            )}
+            <MessageAttachments items={turn.user.attachments} />
           </div>
           <MessageMeta item={turn.user} canEdit={editable} onEdit={onEdit} />
         </div>
@@ -394,7 +400,10 @@ function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork }: {
             <div key={unit.key} className="turn-supplement">
               <div className="bubble bubble--user bubble--supplement">
                 <span className="bubble__tag">补充</span>
-                <div className="bubble__surface"><div className="bubble__text">{unit.supplement.text}</div></div>
+                <div className="bubble__surface">
+                  {unit.supplement.text && <div className="bubble__text">{unit.supplement.text}</div>}
+                  <MessageAttachments items={unit.supplement.attachments} />
+                </div>
               </div>
             </div>
           )

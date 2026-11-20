@@ -307,7 +307,7 @@ export function useTask({
           return [...prev, {
             key, kind: 'user', label: '补充', text: String(event.text ?? ''),
             messageId: typeof event.message_id === 'number' ? event.message_id : undefined,
-            supplement: true,
+            supplement: true, attachments: event.attachments as TimelineItem['attachments'],
           }]
         }
         case 'supplement_withdrawn': {
