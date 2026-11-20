@@ -21,16 +21,16 @@ IDLE_SECONDS = 12 * 60 * 60
 STALE_SECONDS = 24 * 60 * 60
 # 单轮扫描最多入队多少个会话，剩下的下一轮接着排。
 ENQUEUE_BATCH = 20
-# 一次只提 20 轮，剩下的接着排下一批。
-ROUND_BATCH_TURNS = 20
+# 一次只提 40 轮，剩下的接着排下一批。
+ROUND_BATCH_TURNS = 40
 # 只看最近 7 天有消息的会话，更早的旧会话不再补提。
 SCHEDULE_WINDOW_SECONDS = 7 * 86400
 # 全局整理每天查一次，每次只做一部分（超容量的记忆文件除外）。
 MAINTENANCE_SECONDS = 24 * 60 * 60
 # 一次整理最多体检几条事件链；剩下的进队列，下次接着做。
 EVENT_CHAINS_PER_SCAN = 10
-# 记忆文件超过 80% 就安排整理，目标是压回 50%，一次整理留出足够余量。
-CAPACITY_TRIGGER_RATIO = 0.8
+# 记忆文件超过 70% 就安排整理，目标是压回 50%，一次整理留出足够余量。
+CAPACITY_TRIGGER_RATIO = 0.7
 CAPACITY_TARGET_RATIO = 0.5
 
 # 提取拆成两类 job，各自一个游标，互不阻塞。
