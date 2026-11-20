@@ -15,6 +15,7 @@ import asyncio
 import json
 import os
 import ssl
+import time
 import urllib.request
 from typing import Any
 
@@ -157,19 +158,29 @@ def admin_get_config() -> dict[str, Any]:
 
 
 def _check_public_url(url: str) -> dict[str, Any]:
-    """从本机探测公网地址是否可达且返回 200；超时或异常都视为不通。"""
+    """从本机探测公网地址是否可达且返回 2xx/3xx。
+
+    跨境穿透链路（如樱花境外节点）偶发 TLS 握手中断或 502，单次探测容易误报，
+    因此最多尝试 3 次、每次间隔短暂退避，任一次成功即视为可达；全部失败才返回
+    最后一次错误。网络探测异常一律不抛给前端。
+    """
     if not url:
         return {"ok": False, "error": "尚未配置公网地址"}
-    try:
-        ctx = ssl.create_default_context()
-        req = urllib.request.Request(url, method="GET", headers={"User-Agent": "selp-remote-check/1"})
-        with urllib.request.urlopen(req, timeout=8, context=ctx) as resp:
-            code = int(resp.status)
-            if 200 <= code < 400:
-                return {"ok": True, "status": code}
-            return {"ok": False, "error": f"HTTP {code}"}
-    except Exception as exc:  # 网络探测失败不抛给前端
-        return {"ok": False, "error": str(exc) or exc.__class__.__name__}
+    ctx = ssl.create_default_context()
+    req = urllib.request.Request(url, method="GET", headers={"User-Agent": "selp-remote-check/1"})
+    last_error = "未知原因"
+    for attempt in range(3):
+        if attempt:
+            time.sleep(0.6 * attempt)  # 0.6s / 1.2s 退避，避开瞬时抖动
+        try:
+            with urllib.request.urlopen(req, timeout=4, context=ctx) as resp:
+                code = int(resp.status)
+                if 200 <= code < 400:
+                    return {"ok": True, "status": code}
+                last_error = f"HTTP {code}"
+        except Exception as exc:  # 单次失败重试，不抛给前端
+            last_error = str(exc) or exc.__class__.__name__
+    return {"ok": False, "error": last_error}
 
 
 def _access_state(port: int) -> dict[str, Any]:
