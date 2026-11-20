@@ -18,6 +18,24 @@ _MAX_PAGE_CHARS = 20_000
 _MAX_LINE_CHARS = 4_000
 _MAX_PAGE_SIZE = 500
 
+# 默认排除的高噪音目录：依赖、构建产物、版本控制、虚拟环境等。
+# 这些目录体积大、命中多、几乎不会是用户要找的源码，扫它们是大范围搜索超时的主因。
+# 用 --glob 排除而非依赖 .gitignore：即使 respect_ignore=false 也照样生效。
+DEFAULT_EXCLUDE_GLOBS = (
+    "!**/node_modules/**",
+    "!**/.git/**",
+    "!**/dist/**",
+    "!**/build/**",
+    "!**/out/**",
+    "!**/target/**",
+    "!**/__pycache__/**",
+    "!**/.venv/**",
+    "!**/venv/**",
+    "!**/.pytest_cache/**",
+    "!**/.idea/**",
+    "!**/.vscode/**",
+)
+
 
 def _rg_bin() -> str:
     """返回 rg 可执行文件路径，优先使用项目 vendor 目录下的，找不到则回退到系统 PATH 中的 rg。"""
@@ -145,7 +163,8 @@ def _result_page(entries: Iterable[dict], *, root: Path, pattern: str, mode: str
 
 def _run_search(args: list[str], root: Path, *, pattern: str, mode: str,
                 offset: int, head_limit: int, include_hidden: bool, respect_ignore: bool,
-                search_path: Path | None = None) -> ToolResult:
+                search_path: Path | None = None, use_default_exclude: bool = True,
+                exclude: str | None = None) -> ToolResult:
     if offset < 0 or not 1 <= head_limit <= _MAX_PAGE_SIZE:
         return ToolResult.error("offset 必须 >= 0，head_limit 必须在 1 到 500 之间。", "INVALID_ARGUMENT")
     flags = ["--color", "never", "--sort", "path"]
@@ -153,8 +172,26 @@ def _run_search(args: list[str], root: Path, *, pattern: str, mode: str,
         flags.append("--hidden")
     if not respect_ignore:
         flags.append("--no-ignore")
-    # Even explicit hidden-file searches should not traverse Git's object store.
-    flags.extend(["--glob", "!**/.git/**", "--glob", "!**/.git"])
+
+    # 默认排除依赖/构建/版本目录，避免大项目根目录全量搜索超时。
+    # 用 --glob 硬性排除，不受 respect_ignore / include_hidden 影响。
+    exclude_flags: list[str] = []
+    if use_default_exclude:
+        for exclusion in DEFAULT_EXCLUDE_GLOBS:
+            exclude_flags.extend(["--glob", exclusion])
+    # 用户额外指定的排除模式，多个用逗号分隔。
+    if exclude and exclude.strip():
+        for extra in (item.strip() for item in exclude.split(",")):
+            if extra:
+                exclude_flags.extend(["--glob", f"!**/{extra}/**" if "*" not in extra and "/" not in extra else f"!{extra}"])
+    # rg 的 --glob 后者覆盖前者，排除规则必须放在用户 glob（如 glob_files 的 pattern）之后，
+    # 否则后面的 --glob **/* 会把排除掉的文件重新包含进来。插到 '--' 前可保证最高优先级。
+    if exclude_flags:
+        if "--" in args:
+            separator = args.index("--")
+            args = [*args[:separator], *exclude_flags, *args[separator:]]
+        else:
+            args = [*args, *exclude_flags]
     try:
         # Spool rg output instead of accumulating an entire repository search in
         # memory. Only the requested, bounded page is returned to the model.
@@ -179,7 +216,8 @@ def _run_search(args: list[str], root: Path, *, pattern: str, mode: str,
 
 
 def _glob_files(pattern: str, path: str = ".", offset: int = 0, head_limit: int = 200,
-                include_hidden: bool = False, respect_ignore: bool = True, context=None) -> ToolResult:
+                include_hidden: bool = False, respect_ignore: bool = True,
+                use_default_exclude: bool = True, exclude: str | None = None, context=None) -> ToolResult:
     """所有相对 glob 均相对于指定的搜索根目录；path 省略时用当前项目主目录。"""
     path = (path or "").strip() or "."
     try:
@@ -191,7 +229,8 @@ def _glob_files(pattern: str, path: str = ".", offset: int = 0, head_limit: int 
 
     return _run_search(["--files", "--glob", pattern, "--", "."], p,
                        pattern=pattern, mode="files_with_matches", offset=offset, head_limit=head_limit,
-                       include_hidden=include_hidden, respect_ignore=respect_ignore)
+                       include_hidden=include_hidden, respect_ignore=respect_ignore,
+                       use_default_exclude=use_default_exclude, exclude=exclude)
 
 
 def _grep_files(
@@ -206,6 +245,8 @@ def _grep_files(
     offset: int = 0,
     include_hidden: bool = False,
     respect_ignore: bool = True,
+    use_default_exclude: bool = True,
+    exclude: str | None = None,
     context=None,
 ) -> ToolResult:
     """通过 ripgrep 按文件内容搜索。"""
@@ -251,7 +292,8 @@ def _grep_files(
     args.extend(["--", pattern, target])
     return _run_search(args, root, pattern=pattern, mode=output_mode,
                        offset=offset, head_limit=head_limit,
-                       include_hidden=include_hidden, respect_ignore=respect_ignore, search_path=p)
+                       include_hidden=include_hidden, respect_ignore=respect_ignore, search_path=p,
+                       use_default_exclude=use_default_exclude, exclude=exclude)
 
 
 def register_search_tools(registry: ToolRegistry) -> None:
@@ -260,13 +302,16 @@ def register_search_tools(registry: ToolRegistry) -> None:
                    "description": "从第几条结果开始（从 0 开始）；续查传上次的 next_offset，其他搜索参数保持一致。"},
         "head_limit": {"type": "integer", "minimum": 1, "maximum": _MAX_PAGE_SIZE,
                        "description": "本页的全局条目上限（不是每个文件的上限）；还受 20000 字符预算限制，以 has_more/next_offset 判断是否需要续查。"},
-        "include_hidden": {"type": "boolean", "default": False, "description": "是否搜索隐藏文件和目录；始终排除 .git。"},
+        "include_hidden": {"type": "boolean", "default": False, "description": "是否搜索隐藏文件和目录；.git 默认由 use_default_exclude 排除。"},
         "respect_ignore": {"type": "boolean", "default": True, "description": "是否遵循 .gitignore 等忽略规则；调查被忽略的配置或文件时可设为 false。"},
+        "use_default_exclude": {"type": "boolean", "default": True, "description": "是否排除依赖/构建/版本目录（node_modules、dist、build、target、.git、__pycache__、venv 等）。默认开启，避免大项目全量搜索超时；只有确实要搜这些目录时才关掉。"},
+        "exclude": {"type": "string", "description": "额外排除的目录名或 glob，多个用逗号分隔，如 vendor,.cache,*.min.js。默认排除列表之外再叠加。"},
     }
     registry.register(ToolDef(
         name="glob_files",
         description="按文件名模式快速查找文件，支持 glob 通配符（**/*.py, src/**/*.ts, *.json 等）。"
-                    "pattern 相对于 path，不受安装目录影响。返回绝对路径、has_more 和 next_offset；默认每页 200 条。",
+                    "pattern 相对于 path，不受安装目录影响。返回绝对路径、has_more 和 next_offset；默认每页 200 条。"
+                    "默认排除 node_modules/.git/dist/build/target/__pycache__/venv 等高噪音目录，可用 use_default_exclude 关闭。",
         parameters={
             "type": "object",
             "properties": {
@@ -292,7 +337,8 @@ def register_search_tools(registry: ToolRegistry) -> None:
         description="按文件内容搜索，支持正则表达式。"
                     "content 按文件分组返回 files: [{path, matches: [{line, text}]}]，path 是绝对路径，可直接传给 read_file；"
                     "带 context_lines 时上下文行才有 kind=context，行被截断时才有 text_truncated。默认每页 50 条。"
-                    "结果按路径排序，head_limit 是全局条目上限（包含上下文行）；has_more=true 时不能视为完整结果。",
+                    "结果按路径排序，head_limit 是全局条目上限（包含上下文行）；has_more=true 时不能视为完整结果。"
+                    "默认排除 node_modules/.git/dist/build/target/__pycache__/venv 等高噪音目录，可用 use_default_exclude 关闭，exclude 可追加排除。",
         parameters={
             "type": "object",
             "properties": {
