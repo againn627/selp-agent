@@ -28,6 +28,13 @@ export default function App() {
   const [error, setError] = useState<string | null>(null)
   const currentSessionId = useSessionStore(state=>state.currentSessionId)
   const previewVisible = useWorkspaceStore((state) => state.visible)
+  const fontScale = useAppStore((state) => state.config?.ui?.fontScale)
+
+  // 全局字体缩放：写到根元素的 zoom，所有 px/变量/图标一起等比放大，
+  // 不会出现字大了但图标、间距没跟上的割裂。配置变化（含手机端改的）即时生效。
+  useEffect(() => {
+    document.documentElement.style.zoom = String(fontScale ?? 1.15)
+  }, [fontScale])
 
   // 等填写的请求一出现就要能被看到：侧栏标记、任务栏角标和系统通知都靠它。
   useEffect(() => (ready ? watchPendingInteractions() : undefined), [ready])

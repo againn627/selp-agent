@@ -89,6 +89,7 @@ export default function SettingsPanel() {
   const [runtimeError, setRuntimeError] = useState('')
   const [runtimeAction, setRuntimeAction] = useState<RuntimeComponentId | null>(null)
   const [compactThreshold, setCompactThreshold] = useState(150_000)
+  const [fontScale, setFontScale] = useState(1.15)
   const [keepTokens, setKeepTokens] = useState(70_000)
   const [generalLoading, setGeneralLoading] = useState(false)
   const [generalSaving, setGeneralSaving] = useState(false)
@@ -139,8 +140,10 @@ export default function SettingsPanel() {
     if (!config || settingsTab !== 'general') return
     const threshold = Number(config.memory?.compact_threshold)
     const keep = Number(config.memory?.keep_tokens)
+    const scale = Number(config.ui?.fontScale)
     if (Number.isFinite(threshold)) setCompactThreshold(threshold)
     if (Number.isFinite(keep)) setKeepTokens(keep)
+    if (Number.isFinite(scale)) setFontScale(scale)
   }, [config, settingsTab])
 
   useEffect(() => {
@@ -348,6 +351,16 @@ export default function SettingsPanel() {
     } finally {
       setBackgroundBusy(false)
     }
+  }
+
+  /** 字体大小档位：点一下即时生效并写盘（zoom 由 App 监听 config 应用）。 */
+  const handleFontScaleChange = (scale: number) => {
+    setFontScale(scale)
+    // 立即应用，不等后端往返；App 的 config 监听随后会以同一值再设一次，幂等。
+    document.documentElement.style.zoom = String(scale)
+    void saveAppConfig({ ui: { fontScale: scale } }).catch((error) => {
+      setGeneralError(error instanceof Error ? error.message : '无法保存字体大小')
+    })
   }
 
   /** 遮罩浓度、面板模糊都是档位选择，点一下立即生效并写盘。 */
@@ -571,6 +584,8 @@ export default function SettingsPanel() {
               error={generalError}
               background={background}
               backgroundBusy={backgroundBusy}
+              fontScale={fontScale}
+              onFontScaleChange={handleFontScaleChange}
               onSaveCompaction={(threshold, keep) => { void handleSaveCompaction(threshold, keep) }}
               onSelectBackground={() => { void handleSelectBackground() }}
               onRemoveBackground={() => { void handleRemoveBackground() }}

@@ -31,6 +31,15 @@ const BLUR_OPTIONS = [
   { label: '重', value: 24 },
 ] as const
 
+const FONT_SCALE_OPTIONS = [
+  { label: '小', value: 1.0 },
+  { label: '标准', value: 1.15 },
+  { label: '大', value: 1.3 },
+  { label: '特大', value: 1.45 },
+] as const
+
+export const DEFAULT_FONT_SCALE = 1.15
+
 export interface GeneralSettingsProps {
   compactThreshold: number
   keepTokens: number
@@ -38,15 +47,17 @@ export interface GeneralSettingsProps {
   error: string
   background: BackgroundConfig
   backgroundBusy: boolean
+  fontScale: number
   onSaveCompaction: (threshold: number, keep: number) => void
   onSelectBackground: () => void
   onRemoveBackground: () => void
   onBackgroundChange: (patch: Partial<BackgroundConfig>) => void
+  onFontScaleChange: (scale: number) => void
 }
 
 export default function GeneralSettings({
-  compactThreshold, keepTokens, generalLoading, error, background, backgroundBusy,
-  onSaveCompaction, onSelectBackground, onRemoveBackground, onBackgroundChange,
+  compactThreshold, keepTokens, generalLoading, error, background, backgroundBusy, fontScale,
+  onSaveCompaction, onSelectBackground, onRemoveBackground, onBackgroundChange, onFontScaleChange,
 }: GeneralSettingsProps) {
   return (
     <div className="settings-section general-settings">
@@ -54,9 +65,11 @@ export default function GeneralSettings({
       <AppearanceSection
         background={background}
         busy={backgroundBusy}
+        fontScale={fontScale}
         onSelect={onSelectBackground}
         onRemove={onRemoveBackground}
         onChange={onBackgroundChange}
+        onFontScaleChange={onFontScaleChange}
       />
       <CompactionSection
         threshold={compactThreshold}
@@ -68,12 +81,14 @@ export default function GeneralSettings({
   )
 }
 
-function AppearanceSection({ background, busy, onSelect, onRemove, onChange }: {
+function AppearanceSection({ background, busy, fontScale, onSelect, onRemove, onChange, onFontScaleChange }: {
   background: BackgroundConfig
   busy: boolean
+  fontScale: number
   onSelect: () => void
   onRemove: () => void
   onChange: (patch: Partial<BackgroundConfig>) => void
+  onFontScaleChange: (scale: number) => void
 }) {
   const hasImage = Boolean(background.name)
   const url = useBackgroundStore((state) => state.url)
@@ -85,6 +100,14 @@ function AppearanceSection({ background, busy, onSelect, onRemove, onChange }: {
       <div className="settings-group__header">
         <span className="settings-group__title">外观</span>
       </div>
+
+      <ChoiceRow
+        label="字体大小"
+        hint="整个界面等比缩放，含文字、图标和间距"
+        options={FONT_SCALE_OPTIONS}
+        value={fontScale}
+        onChange={onFontScaleChange}
+      />
 
       <div className="appearance-row">
         <div className="appearance-row__info">

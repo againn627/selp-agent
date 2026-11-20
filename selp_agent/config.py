@@ -76,6 +76,11 @@ SCRIM_MAX = 90
 BLUR_MIN = 0
 BLUR_MAX = 30
 
+# 全局字体缩放的取值区间，和前端档位保持一致（小 1.0 ~ 特大 1.45）。
+FONT_SCALE_MIN = 1.0
+FONT_SCALE_MAX = 1.45
+FONT_SCALE_DEFAULT = 1.15
+
 
 def get_ui_settings(ui_config: dict[str, Any] | None = None) -> dict[str, Any]:
     """读取并约束界面配置，返回可直接下发给渲染进程的对象。"""
@@ -97,12 +102,19 @@ def get_ui_settings(ui_config: dict[str, Any] | None = None) -> dict[str, Any]:
             return fallback
         return max(low, min(high, value))
 
+    try:
+        font_scale = float(ui.get("fontScale", FONT_SCALE_DEFAULT))
+    except (TypeError, ValueError):
+        font_scale = FONT_SCALE_DEFAULT
+    font_scale = max(FONT_SCALE_MIN, min(FONT_SCALE_MAX, font_scale))
+
     return {
         "background": {
             "name": name,
             "scrim": bounded("scrim", SCRIM_MIN, SCRIM_MAX, 45),
             "blur": bounded("blur", BLUR_MIN, BLUR_MAX, 16),
         },
+        "fontScale": font_scale,
     }
 
 
