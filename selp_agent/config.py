@@ -76,10 +76,10 @@ SCRIM_MAX = 90
 BLUR_MIN = 0
 BLUR_MAX = 30
 
-# 全局字体缩放的取值区间，和前端档位保持一致（小 1.0 ~ 特大 1.45）。
+# 全局字体缩放的取值区间，和前端滑块保持一致（小 1.0 ~ 最大 1.45）。
 FONT_SCALE_MIN = 1.0
 FONT_SCALE_MAX = 1.45
-FONT_SCALE_DEFAULT = 1.15
+FONT_SCALE_DEFAULT = 1.08
 
 
 def get_ui_settings(ui_config: dict[str, Any] | None = None) -> dict[str, Any]:

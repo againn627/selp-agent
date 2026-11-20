@@ -31,14 +31,10 @@ const BLUR_OPTIONS = [
   { label: '重', value: 24 },
 ] as const
 
-const FONT_SCALE_OPTIONS = [
-  { label: '小', value: 1.0 },
-  { label: '标准', value: 1.15 },
-  { label: '大', value: 1.3 },
-  { label: '特大', value: 1.45 },
-] as const
-
-export const DEFAULT_FONT_SCALE = 1.15
+// 字体大小滑块的 5 个档位。滑块按 index 0-4 移动，默认落在第 2 档（index 1 = 1.08）。
+export const FONT_SCALE_STEPS = [1.0, 1.08, 1.15, 1.3, 1.45] as const
+export const DEFAULT_FONT_SCALE = FONT_SCALE_STEPS[1]
+export const FONT_SCALE_STEP_COUNT = FONT_SCALE_STEPS.length
 
 export interface GeneralSettingsProps {
   compactThreshold: number
@@ -101,14 +97,6 @@ function AppearanceSection({ background, busy, fontScale, onSelect, onRemove, on
         <span className="settings-group__title">外观</span>
       </div>
 
-      <ChoiceRow
-        label="字体大小"
-        hint="整个界面等比缩放，含文字、图标和间距"
-        options={FONT_SCALE_OPTIONS}
-        value={fontScale}
-        onChange={onFontScaleChange}
-      />
-
       <div className="appearance-row">
         <div className="appearance-row__info">
           <div className="appearance-row__label">背景图</div>
@@ -153,6 +141,8 @@ function AppearanceSection({ background, busy, fontScale, onSelect, onRemove, on
           />
         </>
       )}
+
+      <ScaleSlider value={fontScale} onChange={onFontScaleChange} />
     </section>
   )
 }
@@ -179,6 +169,58 @@ function ChoiceRow({ label, hint, options, value, onChange }: {
             aria-pressed={value === option.value}
           >{option.label}</button>
         ))}
+      </div>
+    </div>
+  )
+}
+
+/** 字体大小滑块：5 个档位，默认在第 2 档（index 1 = 1.08）。拖动即时生效。 */
+function ScaleSlider({ value, onChange }: { value: number; onChange: (value: number) => void }) {
+  const lastIndex = FONT_SCALE_STEP_COUNT - 1
+  // 配置里存的是缩放值，找回最接近的档位 index，容忍历史配置里的任意数值。
+  let nearestIndex = 1
+  let bestDistance = Infinity
+  FONT_SCALE_STEPS.forEach((step, index) => {
+    const distance = Math.abs(step - value)
+    if (distance < bestDistance) {
+      bestDistance = distance
+      nearestIndex = index
+    }
+  })
+  return (
+    <div className="choice-row scale-row">
+      <div className="choice-row__info">
+        <div className="choice-row__label">字体大小</div>
+        <div className="choice-row__hint">仅缩放文字大小，不影响布局</div>
+      </div>
+      <div className="scale-slider">
+        <div className="scale-slider__track">
+          <span className="scale-slider__fill" style={{ width: `calc((100% - 14px) * ${nearestIndex / lastIndex})` }} />
+          <div className="scale-slider__ticks">
+            {FONT_SCALE_STEPS.map((_, index) => (
+              <span
+                key={index}
+                className="scale-slider__tick"
+                style={{ left: `calc(7px + (100% - 14px) * ${index / lastIndex})` }}
+              />
+            ))}
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={lastIndex}
+            step={1}
+            value={nearestIndex}
+            onChange={(event) => onChange(FONT_SCALE_STEPS[Number(event.target.value)])}
+            aria-label="字体大小"
+            className="scale-slider__input"
+          />
+        </div>
+        <div className="scale-slider__labels">
+          <span className="scale-slider__label scale-slider__label--small">小</span>
+          <span className="scale-slider__label scale-slider__label--default">默认</span>
+          <span className="scale-slider__label scale-slider__label--large">大</span>
+        </div>
       </div>
     </div>
   )

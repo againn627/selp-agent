@@ -57,10 +57,13 @@
   /* ─── 字体 ─── */
   --font-sans: 'Source Han Sans CN', 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
   --font-mono: 'Cascadia Code', 'Fira Code', 'Consolas', 'Source Han Sans CN', monospace;
-  --font-xs: 11px;
-  --font-sm: 12px;
-  --font-base: 13px;
-  --font-lg: 15px;
+  /* 全局字号倍率：只缩放字号，不缩放布局容器（zoom 会把 100% 高度的布局挤出视口）。
+     JS 只改这一个变量，基准字号仍在这里定义一处。 */
+  --font-scale: 1.08;
+  --font-xs: calc(11px * var(--font-scale));
+  --font-sm: calc(12px * var(--font-scale));
+  --font-base: calc(13px * var(--font-scale));
+  --font-lg: calc(15px * var(--font-scale));
 
   /* ─── 过渡 ─── */
   --transition: 0.15s ease;

@@ -89,7 +89,7 @@ export default function SettingsPanel() {
   const [runtimeError, setRuntimeError] = useState('')
   const [runtimeAction, setRuntimeAction] = useState<RuntimeComponentId | null>(null)
   const [compactThreshold, setCompactThreshold] = useState(150_000)
-  const [fontScale, setFontScale] = useState(1.15)
+  const [fontScale, setFontScale] = useState(1.08)
   const [keepTokens, setKeepTokens] = useState(70_000)
   const [generalLoading, setGeneralLoading] = useState(false)
   const [generalSaving, setGeneralSaving] = useState(false)
@@ -353,11 +353,11 @@ export default function SettingsPanel() {
     }
   }
 
-  /** 字体大小档位：点一下即时生效并写盘（zoom 由 App 监听 config 应用）。 */
+  /** 字体大小档位：点一下即时生效并写盘（--font-scale 由 App 监听 config 应用）。 */
   const handleFontScaleChange = (scale: number) => {
     setFontScale(scale)
     // 立即应用，不等后端往返；App 的 config 监听随后会以同一值再设一次，幂等。
-    document.documentElement.style.zoom = String(scale)
+    document.documentElement.style.setProperty('--font-scale', String(scale))
     void saveAppConfig({ ui: { fontScale: scale } }).catch((error) => {
       setGeneralError(error instanceof Error ? error.message : '无法保存字体大小')
     })
