@@ -103,6 +103,46 @@ export default function TaskScreen({
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const supplementRef = useRef<HTMLTextAreaElement>(null)
 
+  // 左边缘右滑返回：记录起点，跟手平移整个页面，松手超过阈值就返回。
+  const swipeRef = useRef<{ x: number; y: number; active: boolean } | null>(null)
+  const screenRef = useRef<HTMLDivElement>(null)
+  const onTouchStart = (e: React.TouchEvent) => {
+    const t = e.touches[0]
+    // 只从屏幕左边缘起手，避免在输入框/消息区横向滑动误触。
+    swipeRef.current = t.clientX <= 40 ? { x: t.clientX, y: t.clientY, active: true } : null
+  }
+  const onTouchMove = (e: React.TouchEvent) => {
+    const start = swipeRef.current
+    const screen = screenRef.current
+    if (!start?.active || !screen) return
+    const t = e.touches[0]
+    const dx = t.clientX - start.x
+    const dy = t.clientY - start.y
+    // 一旦判定为纵向滑动（如下拉滚动消息），放弃本次手势。
+    if (dy > Math.abs(dx) && dy > 10) {
+      swipeRef.current = null
+      screen.classList.remove('is-swiping')
+      screen.style.transform = ''
+      return
+    }
+    if (dx > 0) {
+      screen.classList.add('is-swiping')
+      screen.style.transform = `translateX(${dx}px)`
+    }
+  }
+  const onTouchEnd = (e: React.TouchEvent) => {
+    const start = swipeRef.current
+    const screen = screenRef.current
+    swipeRef.current = null
+    if (screen) {
+      screen.classList.remove('is-swiping')
+      screen.style.transform = ''
+    }
+    if (!start?.active) return
+    const t = e.changedTouches[0]
+    if (t.clientX - start.x > 80) onBack()
+  }
+
   const busy = task.phase === 'streaming' || task.phase === 'reconnecting'
 
   // 思考程度：档位与桌面端同一套，切换走通用 /api/providers/active。
@@ -224,7 +264,14 @@ export default function TaskScreen({
   })
 
   return (
-    <div className="screen task-screen">
+    <div
+      className="screen task-screen"
+      ref={screenRef}
+      onTouchStart={onTouchStart}
+      onTouchMove={onTouchMove}
+      onTouchEnd={onTouchEnd}
+      onTouchCancel={onTouchEnd}
+    >
       <header className="topbar">
         <button className="topbar-icon-btn" onClick={onBack} aria-label="返回会话列表">
           <Icon name="chevron-left" size={23} />

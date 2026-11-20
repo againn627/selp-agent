@@ -73,6 +73,9 @@ ul { margin: 0; padding: 0; list-style: none; }
   border-bottom: 1px solid var(--border);
   background: var(--bg-base);
 }
+/* 左边缘右滑返回：默认带回弹过渡，跟手期间（.is-swiping）关闭以保持流畅。 */
+.task-screen { transition: transform .22s ease; }
+.task-screen.is-swiping { transition: none; }
 /* 任务页标题栏不画分隔线，让项目名与内容连贯。 */
 .task-screen .topbar { border-bottom: 0; }
 .topbar h1 { flex: 1; margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -.01em; }
@@ -768,6 +771,8 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   animation: rec-pulse 1.2s ease-in-out infinite;
 }
 .composer__tool--recording:active { background: #b33744; }
+/* 转写中：麦克风切成转圈，保持正常亮度（覆盖 disabled 的 .45），蓝色一眼看出在处理。 */
+.composer__tool--transcribing { opacity: 1 !important; color: var(--blue); animation: spin 1s linear infinite; }
 .composer__send {
   display: grid;
   width: 44px;

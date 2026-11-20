@@ -122,13 +122,13 @@ export function useAttachmentTools({
 
   const micButton: ReactNode = (
     <button
-      className={`composer__tool composer__tool--mic ${recording ? 'composer__tool--recording' : ''}`}
+      className={`composer__tool composer__tool--mic ${recording ? 'composer__tool--recording' : ''} ${transcribing ? 'composer__tool--transcribing' : ''}`}
       onClick={() => void toggleRecord()}
       disabled={disabled || transcribing}
       aria-label={recording ? '停止录音并转写' : transcribing ? '转写中' : '语音输入'}
-      title={recording ? '停止录音并转写' : '语音输入'}
+      title={recording ? '停止录音并转写' : transcribing ? '正在识别语音…' : '语音输入'}
     >
-      <Icon name="mic" size={19} />
+      <Icon name={transcribing ? 'loader' : 'mic'} size={19} />
     </button>
   )
 
