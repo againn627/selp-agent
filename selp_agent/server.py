@@ -203,28 +203,14 @@ async def lifespan(app: FastAPI):
     set_backend(backend)
     backend.memory_jobs.start()
     shared_runtime.start_background_install()
-    # IPv6 DDNS 后台刷新（未配置时线程会低频空转，不产生外部请求）
-    from .remote.ddns import start_loop as _start_ddns
-    from .remote.caddy_manager import stop as _stop_caddy, auto_start_if_enabled as _auto_start_caddy
-    _start_ddns()
-    # 若之前开启了直连，异步恢复 Caddy（首次签证书可能耗时，不能阻塞后端启动）。
-    import threading as _threading
-    from .remote import state as listen_state
-    _runtime_port = listen_state.get_runtime_listen().get("port")
-    _auto_port = int(_runtime_port or os.environ.get("SELPA_BACKEND_PORT") or DEFAULT_BACKEND_PORT)
-    _threading.Thread(target=_auto_start_caddy, args=(_auto_port,), daemon=True,
-                      name="caddy-auto-start").start()
     # 语音服务是子进程，后端重启后会丢失；后台尝试自动拉起（已安装+总开关开时才起），
     # 失败静默、不阻塞后端启动，用户仍可在设置 → 语音里手动启动。
+    import threading as _threading
     from .speech_manager import speech_manager as _speech_manager_start
     _threading.Thread(target=_speech_manager_start.auto_start_if_enabled, daemon=True,
                       name="speech-auto-start").start()
     get_logger("selp_agent.server").info("后端服务启动完成")
     yield
-    try:
-        _stop_caddy()
-    except Exception:
-        pass
     backend.services.shutdown()
     from .speech_manager import speech_manager as _speech_manager
     _speech_manager.shutdown()

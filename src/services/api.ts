@@ -447,14 +447,12 @@ export const listPendingInteractions = () => get<{requests: PendingInteraction[]
 export const respondInteraction = (sessionId: string, id: string, status: string, values: Record<string, unknown>, note = '') => post(`/api/sessions/${sessionId}/interactions/${id}`, {status, values, note})
 // ─── 远程访问 ────────────────────────────────
 /** token_ttl_hours: 1–720 有效小时；0 表示令牌永不过期（更换访问码仍会整体下线）。 */
-export interface RemoteConfig { enabled: boolean; has_access_code: boolean; token_ttl_hours: number; version: number; public_base_url: string; tunnel_base_url: string; direct_url: string; remote_mode: string }
+export interface RemoteConfig { enabled: boolean; has_access_code: boolean; token_ttl_hours: number; version: number; public_base_url: string }
 export interface RemoteStatus extends RemoteConfig {
   listen_all: boolean
   effectively_listening: boolean
   needs_restart: boolean
   port: number
-  /** Caddy 日志文件路径（纯路径计算，不依赖慢的 caddy status 接口）。 */
-  log_path?: string
   /** 公网 HTTPS 地址（用户配置，项目不绑定任何穿透工具）。 */
   access_address: string
   public_url: string
@@ -463,7 +461,7 @@ export interface RemoteStatus extends RemoteConfig {
 export interface PublicUrlCheck { ok: boolean; status?: number; error?: string }
 export interface RemoteActionResult extends RemoteStatus {}
 /** 配对信息：本机专用，用于生成扫码登录二维码；https 未生效或访问码为空时 code 为空。 */
-export interface RemotePairing { code: string; address: string; https_enabled: boolean; direct_url: string; tunnel_url: string }
+export interface RemotePairing { code: string; address: string; https_enabled: boolean }
 export function getRemoteConfig(): Promise<RemoteConfig> {
   return get('/api/remote/config')
 }
@@ -482,26 +480,13 @@ export function clearRemoteCode(): Promise<RemoteConfig> {
 export function setRemoteEnabled(enabled: boolean): Promise<RemoteActionResult> {
   return put('/api/remote/enabled', { enabled })
 }
-/** 设置/清除当前生效的公网 HTTPS 地址（留空回退环境变量默认）。 */
+/** 设置/清除公网 HTTPS 地址（留空回退环境变量默认）。 */
 export function setRemotePublicUrl(url: string): Promise<RemoteConfig> {
   return put('/api/remote/public-url', { url })
 }
-/** 保存第三方隧道地址（独立存储，启动隧道时才生效）。 */
-export function setRemoteTunnelUrl(url: string): Promise<RemoteConfig> {
-  return put('/api/remote/tunnel-url', { url })
-}
-/** 记录当前启用的连接方式（direct/tunnel），持久化供重启恢复。 */
-export function setRemoteMode(mode: 'direct' | 'tunnel'): Promise<RemoteConfig> {
-  return put('/api/remote/mode', { mode })
-}
-/** 关闭远程访问时清除生效模式。 */
-export function clearRemoteMode(): Promise<RemoteConfig> {
-  return del('/api/remote/mode')
-}
-/** 从本机探测指定公网地址是否可达；留空探测当前生效地址。 */
-export function checkRemotePublicUrl(url?: string): Promise<PublicUrlCheck> {
-  const query = url ? `?url=${encodeURIComponent(url)}` : ''
-  return post(`/api/remote/public-url/check${query}`)
+/** 从本机探测当前公网地址是否可达。 */
+export function checkRemotePublicUrl(): Promise<PublicUrlCheck> {
+  return post('/api/remote/public-url/check')
 }
 export function setRemoteTtl(hours: number): Promise<RemoteConfig> {
   return put('/api/remote/ttl', { hours })
@@ -509,42 +494,6 @@ export function setRemoteTtl(hours: number): Promise<RemoteConfig> {
 export function getRemotePairing(): Promise<RemotePairing> {
   return get('/api/remote/pairing')
 }
-
-// ─── 远程访问：IPv6 直连（DDNS + 内置 Caddy）───
-export interface DdnsConfig {
-  domain: string
-  rr: string
-  has_access_key: boolean
-  access_key_id: string
-}
-export interface DdnsStatus {
-  enabled: boolean
-  ipv6: string
-  action: string
-  error: string
-  updated_at: number
-}
-export interface CaddyConfig { domain: string; port: number }
-export interface CaddyStatus {
-  configured: boolean
-  running: boolean
-  pid: number | null
-  address: string
-  port: number
-  log_path: string
-}
-export const getDdnsConfig = () => get<DdnsConfig>('/api/remote/ddns/config')
-export const setDdnsConfig = (v: { domain: string; rr: string; access_key_id: string; access_key_secret: string }) =>
-  put<DdnsConfig>('/api/remote/ddns/config', v)
-export const clearDdnsConfig = () => del<{ ok: boolean }>('/api/remote/ddns/config')
-export const getDdnsStatus = () => get<DdnsStatus>('/api/remote/ddns/status')
-export const refreshDdns = () => post<DdnsStatus>('/api/remote/ddns/refresh')
-export const detectIpv6 = () => get<{ ok: boolean; ipv6?: string; error?: string }>('/api/remote/ipv6')
-export const getCaddyConfig = () => get<CaddyConfig>('/api/remote/caddy/config')
-export const setCaddyConfig = (v: CaddyConfig) => put<CaddyConfig>('/api/remote/caddy/config', v)
-export const getCaddyStatus = () => get<CaddyStatus>('/api/remote/caddy/status')
-export const startCaddy = (backendPort?: number) => post<CaddyStatus>('/api/remote/caddy/start', { backend_port: backendPort })
-export const stopCaddy = () => post<CaddyStatus>('/api/remote/caddy/stop', {})
 
 export const listCredentials = () => get<{credentials: import('@/types').Credential[]}>('/api/credentials')
 export const getCredential = (id: string) => get<import('@/types').Credential>(`/api/credentials/${id}`)

@@ -30,8 +30,6 @@ KEY_ENABLED = "enabled"
 KEY_VER = "token_version"
 KEY_TTL = "token_ttl_hours"
 KEY_PUBLIC_URL = "public_base_url"
-KEY_TUNNEL_URL = "tunnel_base_url"
-KEY_REMOTE_MODE = "remote_mode"  # direct / tunnel：当前启用的连接方式，持久化供重启恢复
 ENV_PUBLIC_URL = "SELPA_PUBLIC_URL"
 DEFAULT_TTL_HOURS = 24
 
@@ -59,9 +57,6 @@ def get_config() -> dict[str, Any]:
         "token_ttl_hours": int(values.get(KEY_TTL, DEFAULT_TTL_HOURS)),
         "version": int(values.get(KEY_VER, 1)),
         "public_base_url": get_public_url(),
-        "tunnel_base_url": get_tunnel_url(),
-        "direct_url": get_direct_url(),
-        "remote_mode": get_remote_mode(),
     }
 
 
@@ -76,8 +71,8 @@ def get_public_url() -> str:
     return os.environ.get(ENV_PUBLIC_URL, "").strip().rstrip("/")
 
 
-def _normalize_public_url(url: str) -> str:
-    """校验并规范化公网 HTTPS 地址；留空返回空串。"""
+def set_public_url(url: str) -> None:
+    """设置公网 HTTPS 基地址；留空清除配置（回退到环境变量默认）。"""
     url = (url or "").strip().rstrip("/")
     if url:
         parsed = urlparse(url)
@@ -85,56 +80,7 @@ def _normalize_public_url(url: str) -> str:
             raise HTTPException(400, "公网地址必须是完整的 https:// 地址（如 https://xxx.natfrp.cc）")
         if parsed.path not in ("", "/"):
             raise HTTPException(400, "公网地址只需域名部分，不要带路径")
-    return url
-
-
-def set_public_url(url: str) -> None:
-    """设置当前生效的公网 HTTPS 地址；留空清除配置（回退到环境变量默认）。"""
-    _config().set_module(MODULE, {KEY_PUBLIC_URL: _normalize_public_url(url) or None})
-
-
-def get_tunnel_url() -> str:
-    """读取第三方隧道的公网地址。独立存储，直连启动时不会覆盖它。"""
-    return str(_config().get_module(MODULE).get(KEY_TUNNEL_URL) or "").strip().rstrip("/")
-
-
-def get_direct_url() -> str:
-    """读取一键直连的公网地址：由 Caddy 配置的域名拼出，独立于隧道地址。
-
-    直连地址以前存在 public_base_url，会被隧道启动覆盖；改由 caddy_config.domain
-    推导后，域名一经保存就稳定不变，两种连接方式可长期共存。
-    """
-    from . import caddy_manager
-
-    cfg = caddy_manager.get_config()
-    domain = cfg.get("domain") or ""
-    if not domain:
-        return ""
-    port = int(cfg.get("port") or 443)
-    suffix = "" if port == 443 else f":{port}"
-    return f"https://{domain}{suffix}"
-
-
-def set_tunnel_url(url: str) -> None:
-    """设置第三方隧道的公网地址：只保存配置，真正生效需启动隧道时写入 public_base_url。"""
-    _config().set_module(MODULE, {KEY_TUNNEL_URL: _normalize_public_url(url) or None})
-
-
-def get_remote_mode() -> str:
-    """读取当前启用的连接方式：direct / tunnel，未设置返回空串。"""
-    return str(_config().get_module(MODULE).get(KEY_REMOTE_MODE) or "")
-
-
-def set_remote_mode(mode: str) -> None:
-    """记录当前启用的连接方式；仅接受 direct / tunnel。"""
-    if mode not in ("direct", "tunnel"):
-        raise HTTPException(400, "连接方式只能是 direct 或 tunnel")
-    _config().set_module(MODULE, {KEY_REMOTE_MODE: mode})
-
-
-def clear_remote_mode() -> None:
-    """关闭远程访问时清除生效模式。"""
-    _config().set_module(MODULE, {KEY_REMOTE_MODE: None})
+    _config().set_module(MODULE, {KEY_PUBLIC_URL: url or None})
 
 
 def generate_code() -> str:

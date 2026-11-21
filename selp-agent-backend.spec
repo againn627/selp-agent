@@ -27,13 +27,6 @@ _speech_src = Path("speech_service").resolve()
 if (_speech_src / "__main__.py").is_file():
     datas.append((str(_speech_src), "speech_service"))
 binaries = [("selp_agent/vendor/rg.exe", "selp_agent/vendor")]
-# 内置 Caddy（带阿里云 DNS 插件）：IPv6 直连反代 + DNS challenge 签证书。
-# 缺失时给出明确提示，避免打出无法直连的安装包。
-_caddy = Path("selp_agent/vendor/caddy.exe").resolve()
-if _caddy.is_file():
-    binaries.append((str(_caddy), "selp_agent/vendor"))
-else:
-    raise RuntimeError("缺少 selp_agent/vendor/caddy.exe，请先运行 scripts/fetch-caddy.ps1")
 pinned_openssl = {}
 if sys.platform == "win32":
     # Pin the exact OpenSSL filenames imported by this Python's _ssl extension.
