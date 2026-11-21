@@ -404,6 +404,20 @@ class SpeechManager:
 
     # ---------- 进程管理 ----------
 
+    def _cleanup_failed_start(self) -> None:
+        """启动失败时收掉刚拉起的进程，避免它占着端口导致下次启动报"端口占用"。"""
+        with self._proc_lock:
+            process = self._process
+            if process and process.poll() is None:
+                terminate_process_tree(process)
+            self._process = None
+            handle, self._log_handle = self._log_handle, None
+            if handle is not None:
+                try:
+                    handle.close()
+                except Exception:
+                    pass
+
     def _reachable(self, timeout: float = 0.8) -> bool:
         try:
             with urllib.request.urlopen(f"{SPEECH_BASE_URL}/health", timeout=timeout) as resp:
@@ -458,10 +472,12 @@ class SpeechManager:
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             if self._process is not None and self._process.poll() is not None:
+                self._cleanup_failed_start()
                 raise RuntimeError(f"语音服务启动后立即退出，请查看日志 {SERVER_LOG_PATH}")
             if self._reachable():
                 return {"ok": True, "started": True, "message": "语音服务已启动", **self.process_status()}
             time.sleep(0.3)
+        self._cleanup_failed_start()
         raise RuntimeError(f"语音服务 20 秒内未就绪，请查看日志 {SERVER_LOG_PATH} (pid={pid})")
 
     def stop(self) -> dict[str, Any]:
