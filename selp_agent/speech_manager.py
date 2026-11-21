@@ -299,15 +299,50 @@ class SpeechManager:
         if proc.returncode != 0:
             raise RuntimeError("安装步骤失败（%s），详见 %s" % (" ".join(argv[:3]), LOG_PATH))
 
+    def _ensure_runtime(self) -> None:
+        """在当前进程里准备私有 Python 运行时（日志写入 install.log）。
+
+        安装版的 ``sys.executable`` 是入口固定为 ``main()`` 的后端 exe，``-c``
+        参数会被忽略：用它起子进程只会重复启动后端、抢占 6790 端口而失败。
+        ``runtime.ensure()`` 只用标准库、兼容 3.8+，直接在后台安装线程里跑即可。
+        它在 import 时就按 ``SELP_SPEECH_DATA_DIR`` 固化路径，所以先注入、再
+        （重新）import，用完恢复，避免污染主进程环境。
+        """
+        import importlib
+        import traceback
+
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        with LOG_PATH.open("ab") as log:
+            log.write(b"\n===== runtime.ensure() (in-process) =====\n")
+            log.flush()
+
+        prev = os.environ.get("SELP_SPEECH_DATA_DIR")
+        os.environ["SELP_SPEECH_DATA_DIR"] = str(DATA_DIR)
+        try:
+            module = sys.modules.get("speech_service.runtime")
+            rt = (
+                importlib.reload(module)
+                if module
+                else importlib.import_module("speech_service.runtime")
+            )
+            rt.ensure(verbose=True)
+        except Exception:
+            with LOG_PATH.open("ab") as log:
+                log.write(traceback.format_exc().encode("utf-8", "replace"))
+            raise
+        finally:
+            if prev is None:
+                os.environ.pop("SELP_SPEECH_DATA_DIR", None)
+            else:
+                os.environ["SELP_SPEECH_DATA_DIR"] = prev
+
     def _do_install(self, force: bool) -> None:
         py = self._runtime_python()
 
         # 1) 自带 Python 运行时
         self._set(phase="runtime")
         if force or not py.exists():
-            self._run([sys.executable, *self._code(
-                "from speech_service import runtime;runtime.ensure(verbose=True)"
-            )])
+            self._ensure_runtime()
         if not py.exists():
             raise RuntimeError("Python 运行时未就位，详见 %s" % LOG_PATH)
 
