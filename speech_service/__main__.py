@@ -37,8 +37,10 @@ def main() -> int:
     from speech_service import server as server_module
 
     # 用 Server 实例而不是 uvicorn.run：/v1/audio/shutdown 要拿它置 should_exit
+    # 纯 HTTP 服务（transcribe/tts/health/shutdown），不需要 WebSocket。
+    # 显式关掉 ws，避免新版 uvicorn 的 ws=auto 去加载未安装的 websockets 包而启动失败。
     uvicorn_config = uvicorn.Config(
-        server_module.app, host=cfg.host, port=cfg.port, log_level="info"
+        server_module.app, host=cfg.host, port=cfg.port, log_level="info", ws="none"
     )
     app_server = uvicorn.Server(uvicorn_config)
     server_module.app.state.server = app_server
