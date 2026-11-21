@@ -38,9 +38,12 @@ def main() -> int:
 
     # 用 Server 实例而不是 uvicorn.run：/v1/audio/shutdown 要拿它置 should_exit
     # 纯 HTTP 服务（transcribe/tts/health/shutdown），不需要 WebSocket。
-    # 显式关掉 ws，避免新版 uvicorn 的 ws=auto 去加载未安装的 websockets 包而启动失败。
+    # 显式用纯 Python 实现：新版 uvicorn 的 auto 模式会优先加载可选的 C 扩展
+    # （websockets / httptools），私有运行时里没有或有残留时会启动失败。
+    # h11 是纯 Python 且随 uvicorn 安装，稳定可靠。
     uvicorn_config = uvicorn.Config(
-        server_module.app, host=cfg.host, port=cfg.port, log_level="info", ws="none"
+        server_module.app, host=cfg.host, port=cfg.port, log_level="info",
+        ws="none", http="h11",
     )
     app_server = uvicorn.Server(uvicorn_config)
     server_module.app.state.server = app_server
