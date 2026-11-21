@@ -123,6 +123,7 @@ class SpeechManager:
                 [str(py), "-c", "import sys;sys.path.insert(0,%r);%s" % (str(SOURCE_ROOT), code)],
                 env=self._env(), cwd=str(SOURCE_ROOT),
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30,
+                **popen_group_options(),
             )
             return proc.returncode == 0
         except Exception:
@@ -140,6 +141,7 @@ class SpeechManager:
             proc = subprocess.run(
                 [str(py), "-c", code], env=self._env(),
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+                **popen_group_options(),
             )
             return proc.returncode == 0 and proc.stdout.strip().endswith("True")
         except Exception:
@@ -295,6 +297,7 @@ class SpeechManager:
             proc = subprocess.run(
                 argv, env=env, cwd=str(SOURCE_ROOT),
                 stdout=log, stderr=subprocess.STDOUT, timeout=timeout,
+                **popen_group_options(),
             )
         if proc.returncode != 0:
             raise RuntimeError("安装步骤失败（%s），详见 %s" % (" ".join(argv[:3]), LOG_PATH))
