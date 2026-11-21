@@ -160,11 +160,23 @@ def _stream_run(
 
     # 补充消息与当前 SSE 流共用同一队列；落库在交付那一刻发生，保证 DB 顺序
     # 等于模型实际看到的顺序。
+    def _record_supplement(supplement_text, supplement_attachments, created_at):
+        message_id = run.memory.record_user_message(
+            session_id, supplement_text, supplement_attachments, kind="supplement", created_at=created_at,
+        )
+        # 补充落库后补发全局事件：会话级 SSE 只推给正看着该会话的订阅者，
+        # 覆盖不到"另一端打开着但没订阅本轮流"的情况；全局事件让两端都能
+        # 用 DB 快照收敛出这条补充，与发送主消息走同一套通知。
+        # 全局事件只是失效通知，丢了也无妨，不影响落库结果。
+        try:
+            events.publish("message.created", session_id=session_id, message_id=message_id)
+        except Exception:
+            pass
+        return message_id
+
     run.supplements.configure(
         emit=bridge.cb_raw,
-        record=lambda supplement_text, supplement_attachments, created_at: run.memory.record_user_message(
-            session_id, supplement_text, supplement_attachments, kind="supplement", created_at=created_at,
-        ),
+        record=_record_supplement,
     )
 
     def start_agent() -> None:

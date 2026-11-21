@@ -426,19 +426,33 @@ export const useChatStore = create<ChatState>((set, get) => {
     editingMessage: null,
 
     loadMessages: async (sessionId) => {
-      // 本端正在推流：本地 SSE 正逐帧渲染 thinking/assistant，这些气泡尚未落库。
-      // 此时全局事件（message.created/run.started）触发的 loadMessages 若用 DB 快照
-      // 覆盖 bubbles，会把正在生成的气泡冲掉，造成对话区闪烁与内容回退。
-      // 但切到这个会话时必须先把它的缓存投影到全局 store，否则对话区停在上一个会话。
-      if (controllers.has(sessionId)) {
-        set(view(chatFor(sessionId), sessionId))
-        return
-      }
       const cached = chatFor(sessionId)
-      if (cached.loading) {
-        set(view(cached, sessionId))
-        return
+      // 本端正在推流：本地 SSE 正逐帧渲染 thinking/assistant，这些气泡尚未落库，
+      // 用 DB 快照覆盖会把它们冲掉。但必须先确认流还活着——SSE 可能半开（后端 daemon
+      // 早已结束、reader.read() 却永久 pending），controller 残留会让这里永远早退，
+      // 之后手机端发来的新消息虽然落库、也触发了 message.created，对话区却始终刷不出来。
+      // 以后端真实 running 状态为唯一权威：直接查后端，不读被本地 override 污染的值，
+      // 因此长任务静默（后端仍 running）不会被误判成断流。
+      if (controllers.has(sessionId)) {
+        let backendRunning = true
+        try {
+          const { sessions } = await api.listSessions()
+          backendRunning = sessions.some(s => s.id === sessionId && s.running)
+        } catch { /* 查不到时保守认为还在跑，绝不误打断正在逐帧渲染的气泡 */ }
+        if (backendRunning) {
+          set(view(cached, sessionId))
+          return
+        }
+        // 后端已结束但本端 controller 还在：SSE 半开残留。abort 让 runChat 的 read 结束
+        // （AbortError 分支不干预状态），同时清掉卡死的 loading / running，让界面退出“处理中”。
+        controllers.get(sessionId)?.abort()
+        controllers.delete(sessionId)
+        cached.loading = false
+        cached.statusText = '就绪'
+        useSessionStore.getState().setSessionRunning(sessionId, false)
       }
+      // 没有残留 controller 时一律用 DB 快照刷新：消息已落库、会话列表时间也更新了，
+      // 若还只投影旧缓存，就会表现为对话区始终不显示那条新消息。
       const [{ messages, has_more }, { turns }] = await Promise.all([
         api.loadMessages(sessionId),
         api.loadTurns(sessionId),

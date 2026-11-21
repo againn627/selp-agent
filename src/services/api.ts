@@ -406,6 +406,39 @@ export function speak(kind: string, text: string): Promise<{ audio: string; cont
   return post(`/api/services/${kind}/speech`, { text })
 }
 
+// ─── 语音服务安装 ─────────────────────────────
+export interface SpeechStatus {
+  status: 'not_installed' | 'installing' | 'ready' | 'error'
+  phase: 'runtime' | 'deps' | 'models' | 'done' | null
+  error: string | null
+  busy: boolean
+  data_dir: string
+  log_file: string
+  service?: SpeechServiceStatus
+}
+export interface SpeechServiceStatus {
+  running: boolean
+  process_alive: boolean
+  pid: number | null
+  base_url: string
+  log_file: string
+}
+export function getSpeechStatus(): Promise<SpeechStatus & { service: SpeechServiceStatus }> {
+  return get('/api/speech/status')
+}
+export function installSpeech(force = false): Promise<SpeechStatus & { accepted: boolean }> {
+  return post('/api/speech/install', { force })
+}
+export function uninstallSpeechModels(): Promise<{ ok: boolean; removed: string[] }> {
+  return post('/api/speech/uninstall', {})
+}
+export function startSpeech(): Promise<{ ok: boolean; message: string; running: boolean }> {
+  return post('/api/speech/start', {})
+}
+export function stopSpeech(): Promise<{ ok: boolean; message: string; running: boolean }> {
+  return post('/api/speech/stop', {})
+}
+
 export const listInteractions = (sessionId: string) => get<{requests: import('@/types').InteractionRequest[]}>(`/api/sessions/${sessionId}/interactions`)
 export interface PendingInteraction { id: string; session_id: string; title: string; created_at: number }
 export const listPendingInteractions = () => get<{requests: PendingInteraction[]}>('/api/interactions/pending')

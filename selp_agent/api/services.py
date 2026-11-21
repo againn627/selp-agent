@@ -18,9 +18,14 @@ from pydantic import BaseModel
 
 from .._backend_ref import get_backend
 from ..config import load_config_dict
+from ..speech_manager import speech_manager
 
 
 router = APIRouter()
+
+# asr/tts 是内置语音能力：进程由 SpeechManager 托管，start/stop/status 走它，
+# 其余（配置、预热、释放、转写、播报）仍走通用 ServiceProvider + 8765 代理。
+_SPEECH_KINDS = {"asr", "tts"}
 
 
 def _speech_enabled() -> bool:
@@ -70,6 +75,20 @@ def save_service_config(kind: str, req: ServiceConfigReq) -> dict[str, Any]:
 
 @router.get("/api/services/{kind}/status")
 def get_service_status(kind: str) -> dict[str, Any]:
+    if kind in _SPEECH_KINDS:
+        proc = speech_manager.process_status()
+        # 复用通用状态结构里的字段，前端 ServiceSettings 只认这些键
+        return {
+            **_provider(kind).describe(),
+            "reachable": proc["running"],
+            "authorized": True,
+            "healthy": proc["running"],
+            "base_url": proc["base_url"],
+            "can_start": True, "can_stop": True,
+            "process_alive": proc["process_alive"],
+            "error": "" if proc["running"] else "语音服务未启动",
+            "log_file": proc["log_file"],
+        }
     return _provider(kind).status()
 
 
@@ -82,6 +101,11 @@ def test_service(kind: str, req: ServiceConfigReq | None = None) -> dict[str, An
 
 @router.post("/api/services/{kind}/start")
 def start_service(kind: str) -> dict[str, Any]:
+    if kind in _SPEECH_KINDS:
+        try:
+            return speech_manager.start()
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc)) from exc
     try:
         return _provider(kind).start()
     except ValueError as exc:
@@ -90,6 +114,8 @@ def start_service(kind: str) -> dict[str, Any]:
 
 @router.post("/api/services/{kind}/stop")
 def stop_service(kind: str) -> dict[str, Any]:
+    if kind in _SPEECH_KINDS:
+        return speech_manager.stop()
     try:
         return _provider(kind).stop()
     except ValueError as exc:

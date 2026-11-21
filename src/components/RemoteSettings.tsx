@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import QRCode from 'qrcode'
 import { AlertTriangle, CheckCircle2, CircleHelp, Copy, LoaderCircle, RefreshCw, Wifi, Zap, Globe2, Server } from 'lucide-react'
 import * as api from '@/services/api'
@@ -91,6 +91,23 @@ export default function RemoteSettings() {
       setDdnsStatus(ddnsSt)
       setCaddyStatus(caddySt)
     } catch { /* 直连配置读不到不影响基础设置 */ }
+  }
+
+  // Electron 会拦截 <a target="_blank">，必须显式走 shell.openExternal 用系统浏览器打开。
+  const openAliyunAkPage = (event: MouseEvent<HTMLAnchorElement>) => {
+    event.preventDefault()
+    const url = 'https://ram.console.aliyun.com/manage/ak'
+    if (window.electronAPI?.openExternal) void window.electronAPI.openExternal(url).catch(() => window.open(url, '_blank', 'noopener,noreferrer'))
+    else window.open(url, '_blank', 'noopener,noreferrer')
+  }
+
+  // 点击日志路径在资源管理器中定位；后端 status() 已保证文件存在。
+  const revealLog = () => {
+    const logPath = caddyStatus?.log_path
+    if (!logPath) return
+    if (!window.electronAPI?.revealWorkspaceFile) { showNotice('请在桌面应用中打开日志文件'); return }
+    void window.electronAPI.revealWorkspaceFile(logPath)
+      .catch(() => showNotice('日志文件可能已被移动或清理，无法定位', 'error'))
   }
 
   const checkIpv6 = async () => {
@@ -283,7 +300,7 @@ export default function RemoteSettings() {
             <p className="remote-settings__hint">
               域名用你自己的（如 example.com），软件会创建 <code>{rrDraft || 'home'}.{domainDraft || '你的域名'}</code> 的解析。
               AccessKey 需要有云解析 DNS 权限，可用子账号密钥；只在本机加密存储，不上传。
-              <a href="https://ram.console.aliyun.com/manage/ak" target="_blank" rel="noreferrer">去阿里云创建 AccessKey ↗</a>
+              <a href="https://ram.console.aliyun.com/manage/ak" onClick={openAliyunAkPage}>去阿里云创建 AccessKey ↗</a>
             </p>
             <div className="remote-settings__fields">
               <label>域名<input type="text" value={domainDraft} placeholder="example.com" onChange={(e) => setDomainDraft(e.target.value)} /></label>
@@ -304,8 +321,10 @@ export default function RemoteSettings() {
             <p className="remote-settings__hint">
               软件会自动申请 HTTPS 证书（首次几十秒）并反代到本机后端 6790 端口。
               需在路由器 IPv6 防火墙放行 443 端口到这台电脑。
-              {caddyStatus?.log_path && <> 日志：<code>{caddyStatus.log_path}</code></>}
             </p>
+            {caddyStatus?.log_path && <div className="remote-settings__log-row">
+              <span>日志：</span><a href="#" className="remote-settings__log-link" onClick={(e) => { e.preventDefault(); revealLog() }} title="在资源管理器中打开日志文件">{caddyStatus.log_path}</a>
+            </div>}
             <div className="remote-settings__actions">
               <button type="button" className={`btn ${caddyStatus?.running ? 'btn--secondary' : 'btn--primary'}`} disabled={directBusy || !hasSavedKey} onClick={toggleCaddy}>
                 {directBusy ? <LoaderCircle className="form-dialog__spinner" size={14} /> : null}

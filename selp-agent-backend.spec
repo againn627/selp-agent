@@ -21,6 +21,11 @@ datas = collect_data_files("tiktoken") + collect_data_files("jsonschema_specific
 _pwa_dist = Path("selp-app/dist").resolve()
 if (_pwa_dist / "index.html").is_file():
     datas.append((str(_pwa_dist), "pwa"))
+# 语音服务源码：随包分发，由独立 Python 运行时执行，不 import 进后端。
+# 运行时/模型首次安装时下载到用户数据目录，不进安装包。
+_speech_src = Path("speech_service").resolve()
+if (_speech_src / "__main__.py").is_file():
+    datas.append((str(_speech_src), "speech_service"))
 binaries = [("selp_agent/vendor/rg.exe", "selp_agent/vendor")]
 # 内置 Caddy（带阿里云 DNS 插件）：IPv6 直连反代 + DNS challenge 签证书。
 # 缺失时给出明确提示，避免打出无法直连的安装包。

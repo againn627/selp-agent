@@ -25,13 +25,10 @@ def register_interaction_tools(registry, backend):
         return ToolResult(json.dumps(result, ensure_ascii=False), code=CODE_CANCELLED if result["status"] == "cancelled" else CODE_OK)
 
     registry.register(ToolDef("request_user_input", (
-        "向用户显示表单，并阻塞等待提交或取消；等待期间主 Agent 不继续执行其他工具。"
-        "表单弹窗底部默认带一个“补充说明”输入框，用户可顺手填写表单字段以外的信息。"
-        "返回 JSON：status 为 submitted 或 cancelled，values 为用户填写的字段值，"
-        "note 为用户额外补充的说明（可能为空字符串）；仅 submitted 表示已提交，取消时 values 为空。"
-        "note 里的内容同样要当作正式输入处理。"
-        "title 为标题，message 可补充问题背景；fields 最多 20 项，字段 name 不能重复，选择字段须提供 options。"
-        "fields=[] 用于请求确认。密码字段的值也会返回给模型。"
+        "显示表单并阻塞等待用户提交/取消（期间不执行其他工具）。"
+        "弹窗底部自带“补充说明”框，fields 不要重复加同类字段。"
+        "返回 status(submitted/cancelled)、values(字段值)、note(用户补充，可能为空)；取消时 values 为空，note 当作正式输入处理。"
+        "select 须给 options，fields=[] 请求确认，密码字段值会返回。"
     ),
         {"type": "object", "properties": {"title": {"type": "string", "maxLength": 160}, "message": {"type": "string"}, "fields": {"type": "array", "maxItems": 20, "items": {"type": "object", "properties": {"name": {"type": "string", "minLength": 1}, "label": {"type": "string"}, "type": {"enum": ["text", "textarea", "number", "select", "multiselect", "boolean", "password"]}, "required": {"type": "boolean"}, "options": {"type": "array", "items": {"type": "string"}}}, "required": ["name", "label", "type"], "additionalProperties": False}}}, "required": ["title", "fields"], "additionalProperties": False}, request_user_input))
 

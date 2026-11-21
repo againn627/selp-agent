@@ -165,6 +165,11 @@ export function useTask({
   const [resolvedId, setResolvedId] = useState<string | null>(sessionId)
 
   const abortRef = useRef<AbortController | null>(null)
+  /** 本机是否正在推流（send/reconnect 期间为 true）。全局事件触发的快照刷新
+   *  据此早退，避免用 DB 快照冲掉正在逐帧渲染、尚未落库的临时气泡；与桌面端
+   *  chatStore.loadMessages 的 controller 早退同一目的。用 ref 而非 phase，
+   *  因为全局事件可能在 React 提交 phase 之前就到达。 */
+  const streamingRef = useRef(false)
   const seenMsgIds = useRef<Set<number>>(new Set())
   const seenCallIds = useRef<Set<string>>(new Set())
   const aliveRef = useRef(true)
@@ -215,6 +220,7 @@ export function useTask({
       || event.type === 'cancelled' || event.type === 'run_ended'
     if (terminal) {
       setPhase('done')
+      streamingRef.current = false
     } else {
       // 接管外部任务后收到活的事件，说明流已经在跑：把“重连中”换成“处理中”。
       setPhase((prev) => (prev === 'reconnecting' ? 'streaming' : prev))
@@ -324,7 +330,9 @@ export function useTask({
             supplement: true, attachments: event.attachments as TimelineItem['attachments'],
           }]
         }
-        case 'supplement_withdrawn': {
+        case 'supplement_withdrawn':
+        case 'supplement_rejected': {
+          // 撤回/未生效的补充都没落库：移掉临时气泡，不让它留在时间线上误导。
           const id = typeof event.id === 'string' ? event.id : ''
           return prev.filter((it) => it.key !== `sup-${id}`)
         }
@@ -448,9 +456,20 @@ export function useTask({
     void loadContext(sid)
   }, [loadContext])
 
+  /** 供全局事件调用：他端落库消息/补充、任务起止时刷新当前会话时间线。
+   *  本机推流期间早退：气泡由 SSE 逐帧渲染、此刻多未落库，DB 快照会冲掉它们；
+   *  与桌面端 chatStore.loadMessages 的 controller 早退同一目的。reconnect 内部
+   *  主动拉历史不受此限制（它调用的是 loadHistory，不是这里）。 */
+  const refreshTimeline = useCallback(() => {
+    const sid = sessionRef.current
+    if (!sid || streamingRef.current) return
+    void loadHistory(sid).catch(() => undefined)
+  }, [loadHistory])
+
   /** 重连：先建订阅 → 再拉历史 → 按 id 去重。绝不重新 POST 发任务。 */
   const reconnect = useCallback(async (sid: string) => {
     if (!aliveRef.current || sessionRef.current !== sid) return
+    streamingRef.current = true
     setPhase('reconnecting')
     let attempt = 0
     while (aliveRef.current && sessionRef.current === sid) {
@@ -470,6 +489,7 @@ export function useTask({
         // 重连成功：清掉失败重试时写下的“重连中（第 N 次）”提示，避免连上后红条还在。
         setError('')
         setReconnectAttempt(0)
+        streamingRef.current = false
         if (aliveRef.current) setPhase('done')
         return
       } catch (e) {
@@ -478,6 +498,7 @@ export function useTask({
         if (err instanceof api.ApiError && err.status === 401) {
           setError('登录已过期，请重新输入访问码')
           setPhase('idle')
+          streamingRef.current = false
           return
         }
         setError(`重连中（第 ${attempt} 次）：${err.message}`)
@@ -495,6 +516,7 @@ export function useTask({
     }
     abortRef.current?.abort()
     abortRef.current = null
+    streamingRef.current = false
     seenMsgIds.current.clear()
     seenCallIds.current.clear()
     localRunIdRef.current = null
@@ -578,6 +600,7 @@ export function useTask({
     }
     // 不清空 items：后端只推本轮新事件、不重推历史，清空会让之前的对话消失。
     // message_id 去重已在 mergeEvent 里做，历史项带 id，新事件不会和它们重复。
+    streamingRef.current = true
     setPhase('streaming')
 
     // 标题要等首条消息落库后才能生成（后端要求用户消息恰好 1 条），
@@ -603,6 +626,7 @@ export function useTask({
         onSendEvent,
         controller.signal,
       )
+      streamingRef.current = false
       if (aliveRef.current && !controller.signal.aborted) setPhase('done')
       // 一轮结束后刷新统计：轮数、tokens、缓存命中都会变。
       if (aliveRef.current) void loadContext(sid)
@@ -613,7 +637,16 @@ export function useTask({
       if (err instanceof api.ApiError && err.status === 401) {
         setError('登录已过期，请重新输入访问码')
         setPhase('idle')
+        streamingRef.current = false
         return true
+      }
+      // 409：他端正在这个会话跑任务，本次没有发出去。明确告知并保留草稿，
+      // 不要伪装成"连接中断"去自动接管，否则用户以为发出去了、草稿还被清空。
+      if (err instanceof api.ApiError && err.status === 409) {
+        setError('该会话正在运行（可能是在电脑端发起的），本次未发送，内容已保留')
+        setPhase('idle')
+        streamingRef.current = false
+        return false
       }
       setError(`连接中断：${err.message}，正在恢复…`)
       void reconnect(sid)
@@ -703,7 +736,7 @@ export function useTask({
 
   return {
     phase, items, error, reconnectAttempt, resolvedId, context, compacting,
-    send, cancel, sendSupplement, syncExternalRun, pause, resume, editMessage, forkMessage,
+    send, cancel, sendSupplement, syncExternalRun, refreshTimeline, pause, resume, editMessage, forkMessage,
   }
 }
 

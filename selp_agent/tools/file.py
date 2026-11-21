@@ -111,7 +111,7 @@ def _read_image(path: str = "", paths: list[str] | None = None, merge: bool = Tr
     """读一张或多张图片交给模型看。
 
     - path / paths 里每项可以是本地路径，也可以是 http(s) 图片 URL；
-    - 一次最多 8 张；默认 merge=True 合并成一张（像素已降级），最省 token；
+    - 一次最多 30 张；默认 merge=True 自动分组（每组<=6）合并成多张，最省 token；
     - 模型读不清时可传 merge=False 逐张看（各自降分辨率，不合并）。
     """
     from ..llm.vision_image import available as vision_available, merge_images, resize_image
@@ -119,8 +119,8 @@ def _read_image(path: str = "", paths: list[str] | None = None, merge: bool = Tr
     sources = [s for s in ([path] if path else []) + list(paths or []) if s]
     if not sources:
         return ToolResult.error("请提供 path 或 paths")
-    if len(sources) > 8:
-        return ToolResult.error("一次最多读取 8 张图片；请分批读取")
+    if len(sources) > 30:
+        return ToolResult.error("一次最多读取 30 张图片；请分批读取")
 
     resolved: list[Path] = []
     for source in sources:
@@ -135,12 +135,15 @@ def _read_image(path: str = "", paths: list[str] | None = None, merge: bool = Tr
 
     # 没有 Pillow 时无法合并/降分辨率，仍把原图逐张返回，功能不中断。
     if vision_available() and len(resolved) > 1 and merge:
-        merged = merge_images([str(p) for p in resolved])
-        if merged is not None:
+        sheets = merge_images([str(p) for p in resolved])
+        if sheets:
             return ToolResult(
-                f"已读取 {len(resolved)} 张图片，合并为一张（序号对应原图顺序）；"
-                "如需看清某一张，请用 paths 传单张并设 merge=false 重读。",
-                attachments=[{"type": "image", "path": str(merged), "name": "合并图片"}],
+                f"已读取 {len(resolved)} 张图片，合并为 {len(sheets)} 张（序号对应原图顺序，"
+                "每组最多 6 张）；如需看清某一张，请用 paths 传单张并设 merge=false 重读。",
+                # 打 no_merge：合并图已是最终形态，render_content 不得再合并。
+                attachments=[{"type": "image", "path": str(sheet), "name": f"合并图片{i+1}",
+                              "no_merge": True}
+                             for i, sheet in enumerate(sheets)],
             )
 
     # 单张或明确不合并：逐张降分辨率后返回。
@@ -363,16 +366,16 @@ def register_file_tools(registry: ToolRegistry) -> None:
     registry.register(ToolDef(
         name="read_image",
         description=(
-            "读取一张或多张图片并把图片内容交给模型查看。path（单张）或 paths（数组，最多 8 张）"
+            "读取一张或多张图片并把图片内容交给模型查看。path（单张）或 paths（数组，最多 30 张）"
             "均可是本地路径或 http(s) 图片 URL；PNG/JPEG/WebP/GIF/BMP，单张最大 20 MB。"
-            "默认 merge=true：多张会降分辨率后合并成一张（带序号），最省 token；"
+            "默认 merge=true：多张保持比例、带序号、每 6 张一组自动合并成多张（画布长边<=2048），最省 token；"
             "若合并后看不清，可传 merge=false 或减少张数逐张重读。"
         ),
         parameters={
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "单张图片路径或 URL（与 paths 二选一）"},
-                "paths": {"type": "array", "items": {"type": "string"}, "description": "多张图片路径或 URL，最多 8 张"},
+                "paths": {"type": "array", "items": {"type": "string"}, "description": "多张图片路径或 URL，最多 30 张"},
                 "merge": {"type": "boolean", "description": "多张时是否合并为一张，默认 true；看不清时传 false 逐张读", "default": True},
             },
             "required": [],

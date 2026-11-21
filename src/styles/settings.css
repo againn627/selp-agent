@@ -1450,3 +1450,77 @@ html[data-background='on'] .settings-panel {
   .project-directory { flex-wrap: wrap; }
   .project-directory__info { min-width: calc(100% - 56px); }
 }
+
+/* ─── 语音服务安装管理 ─── */
+.speech-setup {
+  border: 1px solid var(--border-light);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-bottom: 18px;
+  background: var(--bg-subtle, rgba(127, 140, 170, 0.05));
+}
+.speech-setup__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.speech-setup__state {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.speech-setup__state > span:last-child {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.speech-setup__state strong { font-size: var(--font-md, 14px); }
+.speech-setup__state small { color: var(--text-muted); font-size: var(--font-xs, 12px); overflow-wrap: anywhere; }
+.speech-setup__dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--text-muted);
+}
+.speech-setup__dot--ready { background: var(--green, #2e9e5b); }
+.speech-setup__dot--installing { background: var(--blue, #4a7fe0); }
+.speech-setup__dot--error { background: var(--red, #d64545); }
+.speech-setup__actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.speech-setup__progress { margin-top: 14px; }
+.speech-setup__progress small { color: var(--text-muted); font-size: var(--font-xs, 12px); }
+.speech-setup__bar {
+  height: 5px;
+  border-radius: 3px;
+  background: var(--border-light);
+  overflow: hidden;
+  margin-bottom: 8px;
+}
+.speech-setup__bar > span {
+  display: block;
+  width: 35%;
+  height: 100%;
+  background: var(--blue, #4a7fe0);
+  border-radius: 3px;
+  animation: speech-indeterminate 1.2s ease-in-out infinite;
+}
+@keyframes speech-indeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(320%); }
+}
+.speech-setup__spin { animation: speech-spin 1s linear infinite; }
+@keyframes speech-spin { to { transform: rotate(360deg); } }
+.speech-setup__error {
+  margin-top: 12px;
+  color: var(--red, #d64545);
+  font-size: var(--font-xs, 12px);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.speech-setup__error small { color: var(--text-muted); }

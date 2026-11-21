@@ -186,11 +186,18 @@ def status() -> dict[str, Any]:
     address = ""
     if domain:
         address = f"https://{domain}" + ("" if port == 443 else f":{port}")
+    log_path = CADDY_DATA / "caddy.log"
+    try:
+        # 设置页把日志做成可点击链接，需保证文件真实存在，否则点击无反应。
+        CADDY_DATA.mkdir(parents=True, exist_ok=True)
+        log_path.touch(exist_ok=True)
+    except OSError:
+        pass
     return {
         "configured": bool(domain),
         "running": running,
         "pid": pid if running else None,
         "address": address,
         "port": port,
-        "log_path": str(CADDY_DATA / "caddy.log"),
+        "log_path": str(log_path),
     }

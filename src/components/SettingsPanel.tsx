@@ -9,6 +9,7 @@ import { Archive, ArchiveRestore, Brain, FolderKanban, KeyRound, LoaderCircle, M
 import CredentialSettings from './CredentialSettings'
 import RemoteSettings from './RemoteSettings'
 import ServiceSettings from './ServiceSettings'
+import SpeechSetup from './SpeechSetup'
 import ProviderSettings from './ProviderSettings'
 import EventMemoryEditor from './EventMemoryEditor'
 import MemoryActivity from './MemoryActivity'
@@ -623,6 +624,7 @@ export default function SettingsPanel() {
                 />
                 <span className="memory-auto-toggle__switch" aria-hidden="true" />
               </label>
+              <SpeechSetup />
               <ServiceSettings kind="asr" />
             </div>
           )}

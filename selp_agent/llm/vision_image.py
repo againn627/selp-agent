@@ -26,9 +26,11 @@ logger = logging.getLogger(__name__)
 PROCESSED_DIR = USER_DATA_DIR / "attachments" / "processed"
 
 MAX_SIDE = 1024       # 单图最长边上限，超过才缩小
-TILE = 512            # 合并网格里每格的边长
-MAX_MERGE = 12        # 一张合成图最多放多少张源图
-MERGE_COLUMNS = 3     # 合并网格列数
+CANVAS_MAX = 2048     # 合并图画布长边上限：受控才不会被模型侧二次降采样
+MAX_PER_SHEET = 6     # 一张合并图最多放几张源图（实测 6 张竖图文字仍清晰）
+MERGE_GAP = 8         # 格子间距
+MERGE_PAD = 8         # 画布内边距
+LABEL_H = 28          # 每格顶部留给序号的带子，绝不压图片内容
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
 
@@ -61,7 +63,7 @@ def _load_rgb(path: Path):
     return image.convert("RGB")
 
 
-def _save_png(image, target: Path) -> Path:
+def _save_png(image) -> Path:
     buffer = io.BytesIO()
     image.save(buffer, format="PNG", optimize=True)
     data = buffer.getvalue()
@@ -90,41 +92,86 @@ def resize_image(path_text: str, max_side: int = MAX_SIDE) -> Path:
             (max(1, round(width * scale)), max(1, round(height * scale))),
             Image.LANCZOS,
         )
-        return _save_png(image, path)
+        return _save_png(image)
     except Exception:
         logger.exception("图片降分辨率失败，回退原图: %s", path)
         return path
 
 
-def merge_images(paths: list[str], tile: int = TILE, columns: int = MERGE_COLUMNS) -> Path | None:
-    """把多张图合成一张网格图，每格先缩放并在左上角标序号。
+def _best_grid(cells: list[tuple[int, int]], canvas: int) -> tuple[int, int, int, int, float]:
+    """给一组格子(宽,高)，选列数使整图长边<=canvas且每格尽量大。
 
-    返回合成图路径；无有效图片或 Pillow 不可用时返回 None，由调用方回退。
+    返回 (cols, rows, cell_w, cell_h, scale)。scale<=1 时整体等比缩小以塞进画布。
+    """
+    n = len(cells)
+    best = None
+    for cols in range(1, n + 1):
+        rows = (n + cols - 1) // cols
+        cell_w = max(w for w, _ in cells)
+        cell_h = max(h for _, h in cells)
+        total_w = cols * cell_w + (cols + 1) * MERGE_GAP
+        total_h = rows * cell_h + (rows + 1) * MERGE_GAP
+        scale = min(1.0, canvas / max(total_w, total_h))
+        score = cell_w * cell_h * scale * scale  # 缩放后每格面积，越大越好
+        if best is None or score > best[0]:
+            best = (score, cols, rows, cell_w, cell_h, scale)
+    _, cols, rows, cell_w, cell_h, scale = best
+    return cols, rows, max(1, round(cell_w * scale)), max(1, round(cell_h * scale)), scale
+
+
+def _build_sheet(images: list, labels: list[int]) -> Path:
+    """把一组已加载图片铺成一张合并图，labels 是每张图对应的全局序号。"""
+    # 先给每张图定一个"目标上界"：长边不超过画布一半，保持比例。
+    base = CANVAS_MAX // 2
+    cells = []
+    for im in images:
+        s = min(1.0, base / max(im.size))
+        cells.append((max(1, round(im.width * s)), max(1, round(im.height * s)) + LABEL_H))
+    cols, rows, cw, ch, _ = _best_grid(cells, CANVAS_MAX)
+
+    canvas = Image.new("RGB",
+                       (cols * cw + (cols + 1) * MERGE_GAP, rows * ch + (rows + 1) * MERGE_GAP),
+                       (238, 240, 243))
+    draw = ImageDraw.Draw(canvas)
+    for index, (im, label) in enumerate(zip(images, labels)):
+        col, row = index % cols, index // cols
+        x = col * (cw + MERGE_GAP) + MERGE_GAP
+        y = row * (ch + MERGE_GAP) + MERGE_GAP
+        avail_h = ch - LABEL_H
+        s = min(cw / im.width, avail_h / im.height)
+        rw, rh = max(1, round(im.width * s)), max(1, round(im.height * s))
+        px = x + (cw - rw) // 2
+        py = y + LABEL_H + (avail_h - rh) // 2
+        canvas.paste(im.resize((rw, rh), Image.LANCZOS), (px, py))
+        # 序号放在顶部独立标签带，不压图片内容。
+        draw.text((x + 6, y + 6), f"#{label}", fill=(197, 73, 85))
+    return _save_png(canvas)
+
+
+def merge_images(paths: list[str], max_per_sheet: int = MAX_PER_SHEET) -> list[Path]:
+    """把多张图合并成一张或多张网格图，保持比例、序号不遮内容。
+
+    - 每组最多 max_per_sheet 张（实测 6 张竖图文字仍清晰）；
+    - 每张合并图画布长边<=CANVAS_MAX，自适应选列数让每格尽量大；
+    - 超过一组自动分页，序号全局连续（第2张从 #7 开始）；
+    - 返回 Path 列表，调用方应把每个都作为独立 image_url 发出。
+
+    无有效图片或 Pillow 不可用时返回空列表，由调用方回退逐张发送。
     """
     if not _PIL_AVAILABLE:
-        return None
+        return []
     valid = [Path(p).expanduser() for p in paths if p]
-    valid = [p for p in valid if _is_image(p)][:MAX_MERGE]
+    valid = [p for p in valid if _is_image(p)]
     if not valid:
-        return None
+        return []
     try:
-        if len(valid) == 1:
-            return resize_image(str(valid[0]))
-
-        cols = max(1, min(columns, len(valid)))
-        rows = (len(valid) + cols - 1) // cols
-        canvas = Image.new("RGB", (cols * tile, rows * tile), (244, 246, 249))
-        draw = ImageDraw.Draw(canvas)
-        for index, path in enumerate(valid):
-            image = _load_rgb(path)
-            image.thumbnail((tile - 8, tile - 8), Image.LANCZOS)
-            col, row = index % cols, index // cols
-            left = col * tile + (tile - image.width) // 2
-            top = row * tile + (tile - image.height) // 2
-            canvas.paste(image, (left, top))
-            # 序号：模型据此对应「第几张」，读不清时可只重读某张。
-            draw.text((col * tile + 8, row * tile + 6), str(index + 1), fill=(197, 73, 85))
-        return _save_png(canvas, valid[0])
+        images = [_load_rgb(p) for p in valid]
+        sheets: list[Path] = []
+        for start in range(0, len(images), max_per_sheet):
+            chunk = images[start:start + max_per_sheet]
+            labels = list(range(start + 1, start + 1 + len(chunk)))
+            sheets.append(_build_sheet(chunk, labels))
+        return sheets
     except Exception:
         logger.exception("图片合并失败，回退逐张发送: count=%s", len(valid))
-        return None
+        return []

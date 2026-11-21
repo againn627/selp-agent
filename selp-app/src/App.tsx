@@ -253,6 +253,15 @@ export default function App() {
     if (type.startsWith('session.') || type.startsWith('run.') || type.startsWith('message.')) {
       void refreshSessions().catch(() => undefined)
     }
+    // 当前会话内容变了（他端落库消息/补充、任务起止）：用 DB 快照收敛时间线，
+    // 与桌面端 App.tsx 的 relevant 分支对齐。message.created 现在也覆盖补充落库。
+    // 本机正在推流时 useTask.loadHistory 会早退，不会冲掉逐帧渲染的临时气泡。
+    if (route.name === 'task' && event.session_id === route.sessionId && (
+      type === 'message.created' || type === 'run.started'
+      || type === 'run.finished' || type === 'run.cancelled' || type === 'run.error'
+    )) {
+      void task.refreshTimeline()
+    }
     // 桌面端在当前会话发起/结束任务：跟进该 run 的实时过程。
     if (route.name === 'task' && event.session_id === route.sessionId && type.startsWith('run.')) {
       void task.syncExternalRun(typeof event.run_id === 'string' ? event.run_id : undefined)

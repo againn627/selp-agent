@@ -30,26 +30,27 @@ def render_content(text: str, parts: list[dict] | None = None) -> str | list[dic
     result = [{"type": "text", "text": text or "请查看附件。"}]
     parts = parts or []
 
-    # 多张图片默认合成一张（降分辨率 + 序号），大幅降低发送张数与视觉 token。
-    # 合并只影响发送副本，不改 attachments 本身；Pillow 不可用/合并失败时回退逐张。
+    # 多张图片默认合并（保持比例 + 序号 + 画布受控），大幅降低发送张数与视觉 token。
+    # 每组最多 6 张，超过自动分成多张合并图。合并只影响发送副本，不改 attachments 本身；
+    # Pillow 不可用/合并失败时回退逐张。
     image_paths = [p.get("path", "") for p in parts if p.get("type") == "image" and p.get("path")]
     # read_image 传 merge=false 时给附件打 no_merge 标记；模型明确要逐张看就别再合并。
     no_merge = any(p.get("no_merge") for p in parts)
-    merged_url = None
+    merged_urls: list[str] = []
     if len(image_paths) >= 2 and not no_merge:
         from .vision_image import available, merge_images
         if available():
-            merged = merge_images(image_paths)
-            if merged is not None:
-                merged_url = image_data_url(str(merged), resize=False)
+            sheets = merge_images(image_paths)
+            merged_urls = [u for sheet in sheets if (u := image_data_url(str(sheet), resize=False))]
 
     emitted_images = False
     for part in parts:
         kind = part.get("type")
         if kind == "image":
-            if merged_url is not None:
+            if merged_urls:
                 if not emitted_images:
-                    result.append({"type": "image_url", "image_url": {"url": merged_url}})
+                    # 把所有合并图一次性插入（多张时序号连续、各自 <=2048）。
+                    result.extend({"type": "image_url", "image_url": {"url": u}} for u in merged_urls)
                     emitted_images = True
                 continue
             url = image_data_url(part.get("path", ""))
