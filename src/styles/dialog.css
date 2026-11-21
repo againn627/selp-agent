@@ -170,6 +170,10 @@
 
 /* ─── 按钮 ─── */
 .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   padding: 7px 16px;
   border-radius: var(--radius-sm);
   font-size: var(--font-sm);
@@ -177,6 +181,7 @@
   transition: background var(--transition), opacity var(--transition);
   border: 1px solid transparent;
 }
+.btn > svg { flex: none; }
 
 .btn--primary {
   background: var(--blue);

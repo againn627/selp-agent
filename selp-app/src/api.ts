@@ -188,6 +188,10 @@ export function cancel(sessionId: string): Promise<{ status: string }> {
   return req('POST', `/api/sessions/${encodeURIComponent(sessionId)}/cancel`)
 }
 
+/** 重试未正常结束的最后一轮：不新建用户消息，接着本轮上下文继续请求（与桌面端同一接口）。 */
+export const retryEndpoint = (sessionId: string) => `/api/sessions/${encodeURIComponent(sessionId)}/retry`
+
+
 export function supplement(sessionId: string, text: string, attachments?: { type: string; path: string; name: string }[]): Promise<{ status: string }> {
   return req('POST', `/api/sessions/${encodeURIComponent(sessionId)}/supplement`, { text, attachments: attachments || [] })
 }

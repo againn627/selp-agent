@@ -26,7 +26,7 @@ def image_data_url(path_text: str, *, resize: bool = True) -> str | None:
         return None
 
 
-def render_content(text: str, parts: list[dict] | None = None) -> str | list[dict]:
+def render_content(text: str, parts: list[dict] | None = None, user_upload: bool = False) -> str | list[dict]:
     result = [{"type": "text", "text": text or "请查看附件。"}]
     parts = parts or []
 
@@ -42,6 +42,14 @@ def render_content(text: str, parts: list[dict] | None = None) -> str | list[dic
         if available():
             sheets = merge_images(image_paths)
             merged_urls = [u for sheet in sheets if (u := image_data_url(str(sheet), resize=False))]
+
+    # 用户上传的多图被合并时，明确告诉模型原始张数与合并后张数，否则模型只看到一句
+    # "请查看附件"和一张拼图，不知道"第六张"对应哪个。只陈述事实，不教方法（工具描述已说明）。
+    # 仅 user_upload 路径注入：工具反馈自己有文案且带 no_merge，不需要也不该重复。
+    if user_upload and merged_urls and len(image_paths) != len(merged_urls):
+        result[0]["text"] += (
+            f"\n（用户已上传 {len(image_paths)} 张图片，系统自动合并成 {len(merged_urls)} 张。）"
+        )
 
     emitted_images = False
     for part in parts:

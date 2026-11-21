@@ -17,6 +17,7 @@ APP_NAME = "speech"
 MODEL_SUBDIR = "models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25"
 VAD_SUBDIR = "models/silero_vad.onnx"
 TTS_MODEL_SUBDIR = "models/matcha-icefall-zh-baker"
+# Matcha 模型需要独立 vocoder（vocos-22khz-univ）。
 TTS_VOCODER_SUBDIR = "models/vocos-22khz-univ.onnx"
 
 
@@ -77,7 +78,7 @@ def vad_model_path() -> Path:
 
 
 def tts_model_dir() -> Path:
-    """TTS 中文声学模型目录（Matcha）。"""
+    """TTS 纯中文模型目录（matcha-icefall-zh-baker）。"""
     env = os.environ.get("SELP_TTS_MODEL_DIR")
     if env:
         return Path(env).expanduser().resolve()
@@ -85,7 +86,7 @@ def tts_model_dir() -> Path:
 
 
 def tts_vocoder_path() -> Path:
-    """TTS vocoder 模型文件（vocos-22khz-univ）。"""
+    """TTS vocoder 模型文件（vocos-22khz-univ），Matcha 合成必需。"""
     env = os.environ.get("SELP_TTS_VOCODER")
     if env:
         return Path(env).expanduser().resolve()

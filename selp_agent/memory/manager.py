@@ -28,12 +28,23 @@ def _is_turn_start(message: dict[str, Any]) -> bool:
 
 
 def _count_image_attachments(message: dict[str, Any]) -> int:
-    """消息附件里的图片数量；图片成本不体现在正文中，必须单独记账。"""
-    return sum(
+    """消息里实际会发出的图片张数（合并后口径）；图片成本不体现在正文中，须单独记账。
+
+    多张源图会合成 merged_image_count(N) 张图，1~6 张只算 1 张。用与 render_content
+    同一套口径，才能跟实际发送一致——否则"发 6 张合成 1 张"会被误算成 6 张成本。
+    """
+    from ..llm.vision_image import merged_image_count
+    source_count = sum(
         1
         for part in (message.get("attachments") or [])
         if isinstance(part, dict) and part.get("type") == "image"
     )
+    # 已合并过的图（如 read_image 返回的合并图）带 no_merge 标记，每项是独立一张。
+    has_merged = any(
+        isinstance(part, dict) and part.get("type") == "image" and part.get("no_merge")
+        for part in (message.get("attachments") or [])
+    )
+    return source_count if has_merged else merged_image_count(source_count)
 
 
 # 工具结果持久化阈值：超过此字符数则写入磁盘

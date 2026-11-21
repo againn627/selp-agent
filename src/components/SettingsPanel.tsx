@@ -8,7 +8,6 @@ import type { MemoryOverview, MemoryScope, ProjectConfig, RuntimeComponentId, Ru
 import { Archive, ArchiveRestore, Brain, FolderKanban, KeyRound, LoaderCircle, Mic, Server, Settings, Smartphone, Sparkles, Wrench } from 'lucide-react'
 import CredentialSettings from './CredentialSettings'
 import RemoteSettings from './RemoteSettings'
-import ServiceSettings from './ServiceSettings'
 import SpeechSetup from './SpeechSetup'
 import ProviderSettings from './ProviderSettings'
 import EventMemoryEditor from './EventMemoryEditor'
@@ -625,7 +624,6 @@ export default function SettingsPanel() {
                 <span className="memory-auto-toggle__switch" aria-hidden="true" />
               </label>
               <SpeechSetup />
-              <ServiceSettings kind="asr" />
             </div>
           )}
 

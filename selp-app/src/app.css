@@ -238,6 +238,12 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .section-head__action:active { background: var(--bg-hover); color: var(--blue); }
 .section-head--sub { padding-top: 20px; }
 
+/* 可折叠分区头（最近）：整行可点，箭头展开朝下、收起朝右，与项目分组一致。 */
+.section-head--toggle { width: 100%; text-align: left; }
+.section-head--toggle:active { background: var(--bg-hover); }
+.section-head__chevron { flex: none; color: var(--text-placeholder); transition: transform .15s; }
+.section-head__chevron--collapsed { transform: rotate(-90deg); }
+
 /* 最近：跨项目按最后对话时间倒序，行样式与项目列表共用 session-row；底部加一道分隔。 */
 .recent-block { border-bottom: 1px solid var(--border); padding-bottom: 8px; }
 .recent-block__list { padding-top: 2px; }
@@ -523,9 +529,19 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   color: var(--text-placeholder);
 }
 .message-meta__btn:active { background: var(--bg-hover); color: var(--blue); }
-/* 已执行命令/改文件时，编辑按钮置灰保留，点击弹提示说明为何不能编辑重发。 */
-.message-meta__btn--disabled { opacity: .45; }
-.message-meta__btn--disabled:active { background: transparent; color: var(--text-placeholder); }
+
+/* 播报按钮：合成中/播放中高亮 + 图标脉冲，点击立刻有可见反馈（对齐桌面端）。 */
+.message-meta__btn--speak { font-size: 12px; }
+.message-meta__btn--speak-active,
+.message-meta__btn--speak-active:active {
+  color: var(--blue);
+  background: var(--blue-soft, rgba(74, 127, 224, 0.12));
+}
+.message-meta__btn--speak-active svg { animation: speak-pulse 1s ease-in-out infinite; }
+@keyframes speak-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.25); }
+}
 
 /* 过程聚合：默认折叠成一行摘要，展开后是步骤列表（对齐桌面端 process-group）。 */
 .process-group { width: 100%; color: var(--text-dim); }
@@ -543,6 +559,32 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .process-group__state { flex: none; color: var(--text-sub); font-weight: 500; }
 .process-group__meta { flex: none; }
 .process-group__fail { flex: none; color: var(--red); }
+
+/* 未正常结束的最后一轮：提示 + 重试按钮（与桌面端 turn-error 一致）。 */
+.turn-error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0 0;
+  padding: 9px 12px;
+  border: 1px solid color-mix(in srgb, var(--red) 28%, var(--border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--red) 5%, var(--bg-surface1));
+  color: var(--red);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.turn-error__text { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.turn-error__retry {
+  flex: none;
+  padding: 3px 12px;
+  border: 1px solid color-mix(in srgb, var(--red) 35%, transparent);
+  border-radius: 6px;
+  background: var(--bg-surface1);
+  color: var(--red);
+  font-size: 13px;
+}
+.turn-error__retry:active { background: color-mix(in srgb, var(--red) 10%, var(--bg-surface1)); }
 .process-group__title { flex: 1; min-width: 0; overflow: hidden; color: var(--text-dim); text-overflow: ellipsis; white-space: nowrap; }
 .process-group__chevron { flex: none; color: var(--text-placeholder); transition: transform .15s; }
 .process-group__chevron--open { transform: rotate(180deg); }
@@ -762,6 +804,8 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 /* 补充模式：这一排只留「取消 / 确认补充 / 语音 / 停止」，禁止按钮压缩换行，整体靠右。 */
 .composer__bar--supplement { gap: 8px; }
 .composer__bar--supplement .composer__ghost { flex: none; white-space: nowrap; padding: 0 14px; }
+/* 编辑态「取消编辑」同样不压缩、不换行，和右侧语音/发送保持一行。 */
+.composer__bar-actions .composer__ghost { flex: none; white-space: nowrap; padding: 0 12px; }
 /* 运行中右侧操作组（取消/确认补充 + 语音 + 停止）整体靠右，附件留在最左，避免按钮挤到中间。 */
 .composer__bar-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 /* 工具栏图标按钮（附件 + / 语音），与桌面端 Composer 一致：无底、纯图标。 */

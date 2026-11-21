@@ -55,7 +55,10 @@ class TtsEngine:
     # ---------- 模型生命周期 ----------
 
     def check_model(self) -> list[str]:
-        """返回缺失的模型文件；空列表表示可用。"""
+        """返回缺失的模型文件；空列表表示可用。
+
+        Matcha baker 是纯中文模型，需模型/音素表/词典，外加独立 vocoder。
+        """
         missing: list[str] = []
         for name in ("model-steps-3.onnx", "tokens.txt", "lexicon.txt"):
             if not (self.model_dir / name).exists():

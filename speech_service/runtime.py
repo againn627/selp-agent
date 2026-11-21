@@ -180,6 +180,7 @@ def _sha256(path: Path) -> str:
 
 def _download(url: str, dest: Path, expected: int) -> None:
     """下载到 dest，支持 .part 续传；太慢就抛异常让调用方换源。"""
+    dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
     have = part.stat().st_size if part.exists() else 0
     if have > expected:

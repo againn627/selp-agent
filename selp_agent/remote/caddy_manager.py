@@ -110,7 +110,7 @@ def _pid_alive(pid: int | None) -> bool:
         if os.name == "nt":
             out = subprocess.run(
                 ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
-                capture_output=True, text=True, timeout=5,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             ).stdout
             return str(pid) in out and "caddy" in out.lower()
@@ -154,6 +154,34 @@ def start(backend_port: int, access_key_id: str, access_key_secret: str) -> dict
     PID_FILE.write_text(str(process.pid), encoding="ascii")
     log.info("Caddy 已启动: pid=%s domain=%s port=%s", process.pid, cfg["domain"], cfg["port"])
     return status()
+
+
+def auto_start_if_enabled(backend_port: int) -> dict[str, Any]:
+    """应用启动时按持久化配置自动恢复直连服务。
+
+    仅当远程访问总开关开启、生效模式为 direct、且域名与 AccessKey 齐全时拉起
+    Caddy；任一条件不满足则静默跳过，不抛异常（不影响后端正常启动）。
+    """
+    from . import auth
+
+    idle = {"attempted": False, "running": False, "reason": ""}
+    try:
+        cfg = auth.get_config()
+        if not cfg.get("enabled") or cfg.get("remote_mode") != "direct":
+            return idle
+        caddy_cfg = get_config()
+        if not caddy_cfg["domain"]:
+            return {**idle, "reason": "未配置直连域名"}
+        raw = _config().get_module(MODULE).get("ddns_config") or {}
+        ak_id = str(raw.get("access_key_id") or "")
+        ak_secret = str(raw.get("access_key_secret") or "")
+        if not ak_id or not ak_secret:
+            return {**idle, "reason": "缺少阿里云 AccessKey"}
+        result = start(backend_port, ak_id, ak_secret)
+        return {"attempted": True, "running": bool(result.get("running")), "reason": ""}
+    except Exception as exc:
+        log.warning("启动时自动拉起直连失败：%s", exc)
+        return {"attempted": True, "running": False, "reason": str(exc) or exc.__class__.__name__}
 
 
 def stop() -> dict[str, Any]:

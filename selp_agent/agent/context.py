@@ -6,15 +6,18 @@ import json
 import os
 from ..logging_utils import get_logger
 from ..llm.vision import render_content
+from ..llm.vision_image import merged_image_count
 from ..timefmt import format_timestamp, with_timestamp
 from .supplement import format_supplement_text
 
 logger = get_logger("selp_agent.agent.context")
 
-# 模型上下文里保留原图的张数上限：最近 N 张图片仍作为 image_url 发送，更早的降级为
-# 只含路径的文字引用。图片单价约 3200 token，且每轮都会重传全部历史图（总量约 n²/2），
-# 不限制就会把上下文顶爆。降级只发生在构建请求时，数据库和界面仍保留原图。
-CONTEXT_IMAGE_KEEP = 5
+# 模型上下文里保留图片的上限，单位是"合并后实际发出的图数"（见 merged_image_count）：
+# 6 张源图合成 1 张，就只占 1 个额度。早先按原始附件数记、上限 5，会和合并机制打架——
+# 发 6 张源图时第 1 张被降级、拼图只剩 5 张，模型问"第六张"就找不到。现在合成算一张、
+# 上限放宽到 10，既不妨碍合并，又能在真正的跨轮历史图堆积时兜底。
+# 降级只发生在构建请求时，数据库和界面仍保留原图。
+CONTEXT_IMAGE_KEEP = 10
 
 
 # 主 Agent 的完整正文模板；只有记忆策略和工作区信息随配置变化。
@@ -150,56 +153,54 @@ def _replace_image_lines(content: str, note: str) -> str:
 
 
 def _offload_old_images(messages: list[dict]) -> list[dict]:
-    """把超出最近 CONTEXT_IMAGE_KEEP 张的图片附件换成文字引用。
+    """把超出最近 CONTEXT_IMAGE_KEEP 张（合并后口径）的图片降级为文字引用。
+
+    计数口径与 render_content 的合并结果一致：一条消息里的 N 张源图会合成
+    merged_image_count(N) 张图，就占这么多额度。降级以"消息"为单位——一条消息的
+    图片要么全留、要么全降级，绝不拆开，否则会破坏合并、出现"发 6 张拼图只剩 5 张"。
 
     只改构建请求时的副本，不碰数据库：前端历史气泡仍从 bubble.attachments 渲染原图。
-    图片和它所在的 tool_result 成对处理，避免同一条消息内一部分留图、一部分变成文字。
     """
     if CONTEXT_IMAGE_KEEP < 0:
         return messages
 
-    total_images = sum(len(_image_attachment_paths(m)) for m in messages)
-    if total_images <= CONTEXT_IMAGE_KEEP:
+    # 每条消息按"合并后图数"计额度。
+    counts = [merged_image_count(len(_image_attachment_paths(m))) for m in messages]
+    total_units = sum(counts)
+    if total_units <= CONTEXT_IMAGE_KEEP:
         return messages
 
-    # 从后往前数，决定哪些图片保留；其余整体降级。按数量成批降级而不是逐张稀疏保留，
-    # 这样服务端缓存前缀不会每轮往前挪一张就被打断一次。
-    keep_from = total_images - CONTEXT_IMAGE_KEEP
+    # 从后往前保留最近的 CONTEXT_IMAGE_KEEP 张（合并后口径）；更早的消息整体降级。
+    keep_units = total_units - CONTEXT_IMAGE_KEEP
     result: list[dict] = []
-    seen = 0
+    seen_units = 0
     offloaded_images = 0
-    for message in messages:
+    for message, units in zip(messages, counts):
+        if units == 0:
+            result.append(message)
+            continue
+
         paths = _image_attachment_paths(message)
-        if not paths:
+        if seen_units < keep_units:
+            # 这条消息整体降级：图片附件全部移除，正文换成可重读的文字引用。
+            offloaded_images += len(paths)
+            seen_units += units
+            replacement = dict(message)
+            replacement["attachments"] = [
+                p for p in (message.get("attachments") or [])
+                if not (isinstance(p, dict) and p.get("type") == "image")
+            ]
+            replacement["content"] = _replace_image_lines(
+                message.get("content", "") or "", _render_image_offload_text(paths),
+            )
+            result.append(replacement)
+        else:
+            seen_units += units
             result.append(message)
-            continue
-
-        kept: list[dict] = []
-        offloaded: list[str] = []
-        for part in message.get("attachments") or []:
-            if isinstance(part, dict) and part.get("type") == "image":
-                if seen < keep_from:
-                    offloaded.append(str(part.get("path") or ""))
-                    seen += 1
-                    continue
-                seen += 1
-            kept.append(part)
-
-        if not offloaded:
-            result.append(message)
-            continue
-
-        offloaded_images += len(offloaded)
-        replacement = dict(message)
-        replacement["attachments"] = kept
-        replacement["content"] = _replace_image_lines(
-            message.get("content", "") or "", _render_image_offload_text(offloaded),
-        )
-        result.append(replacement)
 
     if offloaded_images:
         logger.info(
-            "历史图片降级为文字引用: offloaded=%s kept=%s",
+            "历史图片降级为文字引用: offloaded_src=%s keep_units=%s",
             offloaded_images,
             CONTEXT_IMAGE_KEEP,
         )
@@ -352,7 +353,7 @@ def build_context(
             # 没有时间戳的消息（如子 Agent 临时拼接的输入）不加前缀。
             messages.append({
                 "role": "user",
-                "content": with_timestamp(render_content(content, item.get("attachments")), item.get("created_at")),
+                "content": with_timestamp(render_content(content, item.get("attachments"), user_upload=True), item.get("created_at")),
             })
 
         elif kind == "assistant":

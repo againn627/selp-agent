@@ -21,6 +21,7 @@ import {
   Pencil,
   Save,
   Search,
+  Square,
   Terminal,
   Volume2,
   Wrench,
@@ -29,7 +30,7 @@ import {
 import type { ChatBubble as ChatBubbleType } from '@/types'
 import { useUIStore } from '@/stores/uiStore'
 import { useAppStore } from '@/stores/appStore'
-import { speakText } from '@/services/speech'
+import { speakText, stopSpeaking, onSpeakingChange, type SpeakState } from '@/services/speech'
 import { useWorkspaceStore, workspaceTarget } from '@/stores/workspaceStore'
 import { displayAttachmentName, isPastedImagePath, parseMessageAttachments } from '@/utils/messageAttachments'
 import ImagePreview from './ImagePreview'
@@ -498,7 +499,13 @@ function MessageMeta({ content, timestamp, canEdit, onEdit, eventIds, canFork, o
   assistant?: boolean
 }) {
   const [copied, setCopied] = useState(false)
+  const [speakState, setSpeakState] = useState<SpeakState>('idle')
+  const speakKey = useRef(`speak-${Math.random().toString(36).slice(2)}`)
   const speechEnabled = useAppStore((state) => state.config?.ui?.speech_enabled) !== false
+
+  useEffect(() => onSpeakingChange((key, state) => {
+    if (key === speakKey.current) setSpeakState(state)
+  }), [])
 
   const handleCopy = async () => {
     await navigator.clipboard.writeText(content)
@@ -517,12 +524,20 @@ function MessageMeta({ content, timestamp, canEdit, onEdit, eventIds, canFork, o
         <span className="message-meta__copy-icon" aria-hidden="true" />
         <span>{copied ? '已复制' : '复制'}</span>
       </button>
-      {assistant && speechEnabled && content && (
-        <button className="message-meta__speak" onClick={() => void speakText(content)} title="朗读这条回复" aria-label="朗读这条回复">
-          <Volume2 size={12} />
-          <span>朗读</span>
-        </button>
-      )}
+      {assistant && speechEnabled && content && (() => {
+        const busy = speakState !== 'idle'
+        return (
+          <button
+            className={`message-meta__speak ${busy ? 'message-meta__speak--active' : ''}`}
+            onClick={() => { if (busy) stopSpeaking(); else void speakText(content, speakKey.current) }}
+            title={busy ? '停止播报' : '播报这条回复'}
+            aria-label={busy ? '停止播报' : '播报这条回复'}
+          >
+            {busy ? <Square size={11} fill="currentColor" /> : <Volume2 size={12} />}
+            <span>{speakState === 'loading' ? '合成中…' : busy ? '停止' : '播报'}</span>
+          </button>
+        )
+      })()}
       {canFork && (
         <button className="message-meta__fork" onClick={onFork} title="在新会话中分支" aria-label="在新会话中分支">
           <GitBranch size={12} />

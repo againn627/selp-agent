@@ -430,6 +430,16 @@
   color: var(--text-sub);
   background: var(--bg-hover);
 }
+.message-meta__speak--active,
+.message-meta__speak--active:hover {
+  color: var(--blue);
+  background: var(--blue-soft, rgba(74, 127, 224, 0.12));
+}
+.message-meta__speak--active svg { animation: speak-pulse 1s ease-in-out infinite; }
+@keyframes speak-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.25); }
+}
 
 .message-meta__copy-icon {
   position: relative;

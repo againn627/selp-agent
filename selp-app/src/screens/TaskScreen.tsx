@@ -307,8 +307,8 @@ export default function TaskScreen({
     disabled: busy && !showSupplement, speechEnabled,
   })
 
-  const handleSpeak = (text: string) => {
-    void playSpeech(text).catch((error) => {
+  const handleSpeak = (text: string, key: string) => {
+    void playSpeech(text, key).catch((error) => {
       showAttachNotice(error instanceof Error ? error.message : '语音播报失败')
     })
   }
@@ -345,8 +345,8 @@ export default function TaskScreen({
           <p className="empty-hint">在下面描述任务，selp-agent 会在电脑上执行。</p>
         )}
         <Timeline items={task.items} phase={task.phase} busy={busy} onEdit={startEdit}
-          onEditBlocked={() => showAttachNotice('本轮已执行命令或修改文件，不能编辑重发')}
           onFork={(messageId) => setForkTarget(messageId)}
+          onRetry={() => void task.retry()}
           speechEnabled={speechEnabled} onSpeak={handleSpeak} />
         <div ref={bottomRef} />
       </div>
@@ -429,7 +429,7 @@ export default function TaskScreen({
             {/* 思考程度：与桌面端 ReasoningControl 一样是「闪电 + 档位 + 小箭头」的胶囊按钮。
                 档位跟模型的 supportedEfforts 走，与桌面端同一套档位。
                 补充模式下隐藏模型和思考，把空间让给「取消 / 确认补充」，避免挤成竖排。 */}
-            {!showSupplement && (
+            {!showSupplement && editingId == null && (
               <button
                 className="effort-chip"
                 onClick={() => setEffortOpen(true)}
@@ -442,10 +442,7 @@ export default function TaskScreen({
                 <Icon name="chevron-down" size={12} className="effort-chip__chevron" />
               </button>
             )}
-            {!showSupplement && <ModelChip providers={providers} active={activeModel} onClick={() => setModelOpen(true)} />}
-            {editingId != null && !busy && (
-              <button className="composer__ghost" onClick={cancelEdit}>取消编辑</button>
-            )}
+            {!showSupplement && editingId == null && <ModelChip providers={providers} active={activeModel} onClick={() => setModelOpen(true)} />}
             {busy ? (
               // 运行中：右侧操作组（取消/确认补充 + 语音 + 停止）整体靠右，附件留在最左。
               <div className="composer__bar-actions">
@@ -461,12 +458,15 @@ export default function TaskScreen({
                 </button>
               </div>
             ) : (
-              <>
+              <div className="composer__bar-actions">
+                {editingId != null && (
+                  <button className="composer__ghost" onClick={cancelEdit}>取消编辑</button>
+                )}
                 {micButton}
                 <button className="composer__send" onClick={send} disabled={!text.trim() && !attachments.some((a) => !a.uploading && a.path)} aria-label="发送">
                   <Icon name="send" size={19} />
                 </button>
-              </>
+              </div>
             )}
           </div>
           {attachmentOverlays}

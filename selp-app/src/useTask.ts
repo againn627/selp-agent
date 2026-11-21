@@ -154,6 +154,9 @@ export function useTask({
   const phaseRef = useRef<Phase>('idle')
   phaseRef.current = phase
   const [items, setItems] = useState<TimelineItem[]>([])
+  /** 同步读最新时间线：retry 判定末尾项用，避免闭包拿到旧 items。 */
+  const itemsRef = useRef<TimelineItem[]>(items)
+  itemsRef.current = items
   const [error, setError] = useState('')
   const [reconnectAttempt, setReconnectAttempt] = useState(0)
   /** 上下文统计与压缩状态：与桌面端 ComposerStats / 压缩提示同口径。 */
@@ -674,6 +677,58 @@ export function useTask({
     try { await api.cancel(sid) } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
   }, [])
 
+  /** 重试未正常结束的最后一轮：沿用本轮上下文继续请求，不新增用户消息。
+   *  与桌面端 retryMessage 同一口径、同一接口；断线同样进入 reconnect。 */
+  const retry = useCallback(async (): Promise<boolean> => {
+    const sid = sessionRef.current
+    if (!sid || phaseRef.current === 'streaming' || phaseRef.current === 'reconnecting') return false
+    setError('')
+    // 末尾是一条有内容、非错误的助手正文 = 正常结束，不能重试。
+    const last = itemsRef.current[itemsRef.current.length - 1]
+    const endsWithAnswer = Boolean(last && last.kind === 'assistant' && !last.loading && last.text?.trim())
+    if (endsWithAnswer) return false
+    // 后端重试前会撤掉末尾的失败记录；本地先摘掉错误/取消这类提示气泡，
+    // 否则重试成功后这一轮仍挂着旧提示。
+    setItems((prev) => {
+      const cleaned = [...prev]
+      while (cleaned.length && (cleaned[cleaned.length - 1].kind === 'error'
+        || (cleaned[cleaned.length - 1].kind === 'status' && cleaned[cleaned.length - 1].text === '已取消'))) {
+        cleaned.pop()
+      }
+      return cleaned
+    })
+
+    streamingRef.current = true
+    setPhase('streaming')
+    const controller = new AbortController()
+    abortRef.current = controller
+    try {
+      await api.openStream(api.retryEndpoint(sid), {}, (event) => { mergeEvent(event) }, controller.signal)
+      streamingRef.current = false
+      if (aliveRef.current && !controller.signal.aborted) setPhase('done')
+      if (aliveRef.current) void loadContext(sid)
+      return true
+    } catch (e) {
+      if (controller.signal.aborted || !aliveRef.current) return true
+      const err = e instanceof Error ? e : new Error(String(e))
+      if (err instanceof api.ApiError && err.status === 401) {
+        setError('登录已过期，请重新输入访问码')
+        setPhase('idle')
+        streamingRef.current = false
+        return true
+      }
+      if (err instanceof api.ApiError && err.status === 409) {
+        setError('该会话正在运行（可能是在电脑端发起的），本次未重试')
+        setPhase('idle')
+        streamingRef.current = false
+        return false
+      }
+      setError(`连接中断：${err.message}，正在恢复…`)
+      void reconnect(sid)
+      return true
+    }
+  }, [mergeEvent, reconnect, loadContext])
+
   const sendSupplement = useCallback(async (text: string, attachments?: { type: string; path: string; name: string }[]) => {
     const sid = sessionRef.current
     if (!sid || (!text.trim() && !(attachments && attachments.length))) return
@@ -736,7 +791,7 @@ export function useTask({
 
   return {
     phase, items, error, reconnectAttempt, resolvedId, context, compacting,
-    send, cancel, sendSupplement, syncExternalRun, refreshTimeline, pause, resume, editMessage, forkMessage,
+    send, cancel, retry, sendSupplement, syncExternalRun, refreshTimeline, pause, resume, editMessage, forkMessage,
   }
 }
 

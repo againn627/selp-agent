@@ -28,6 +28,7 @@ PROCESSED_DIR = USER_DATA_DIR / "attachments" / "processed"
 MAX_SIDE = 1024       # 单图最长边上限，超过才缩小
 CANVAS_MAX = 2048     # 合并图画布长边上限：受控才不会被模型侧二次降采样
 MAX_PER_SHEET = 6     # 一张合并图最多放几张源图（实测 6 张竖图文字仍清晰）
+MAX_IMAGES_PER_MESSAGE = 30  # 一次请求/一次 read_image 最多处理的图片张数（统一口径）
 MERGE_GAP = 8         # 格子间距
 MERGE_PAD = 8         # 画布内边距
 LABEL_H = 28          # 每格顶部留给序号的带子，绝不压图片内容
@@ -44,6 +45,21 @@ except ImportError:  # pragma: no cover - 取决于安装环境
 def available() -> bool:
     """Pillow 是否可用；不可用时节流方应跳过处理、直接发原图。"""
     return _PIL_AVAILABLE
+
+
+def merged_image_count(source_count: int) -> int:
+    """n 张源图经 render_content 合并后实际会发出几张图，作为计数的唯一口径。
+
+    与 merge_images 的分页规则一致（每组最多 MAX_PER_SHEET 张）：
+      0 张 -> 0；1 张 -> 1；2~6 张 -> 1；7~12 张 -> 2；依此类推。
+    CONTEXT_IMAGE_KEEP 和 token 估算都按这个口径数，避免"发 6 张只剩 5 张"
+    这类"按原始附件数计数、却按合并结果发送"的错位。
+    """
+    if source_count <= 0:
+        return 0
+    if source_count == 1:
+        return 1
+    return (source_count + MAX_PER_SHEET - 1) // MAX_PER_SHEET
 
 
 def _is_image(path: Path) -> bool:

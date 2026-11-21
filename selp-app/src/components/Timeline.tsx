@@ -5,6 +5,7 @@ import { Icon, toolIcon } from '../icons'
 import { MarkdownContent } from '../Markdown'
 import { summarize } from '../useTask'
 import { RETRYABLE_TOOLS } from '../tools'
+import { onSpeakingChange, stopSpeaking, type SpeakState } from '../speech'
 
 const isProcess = (kind: TimelineItem['kind']) =>
   kind === 'thinking' || kind === 'tool' || kind === 'agent' || kind === 'error' || kind === 'status'
@@ -70,19 +71,23 @@ function MessageAttachments({ items }: { items?: import('../types').ChatAttachme
  * minimal：过渡回复只留分支按钮，不显示时间/复制（两端都不是给人看的两行字）。
  * editBlocked：本轮已执行命令/改文件，编辑按钮置灰保留，点击给出提示。
  */
-function MessageMeta({ item, canEdit, editBlocked, onEdit, onEditBlocked, canFork, onFork, minimal, speechEnabled, onSpeak }: {
+function MessageMeta({ item, canEdit, onEdit, canFork, onFork, minimal, speechEnabled, onSpeak }: {
   item: TimelineItem
   canEdit: boolean
-  editBlocked?: boolean
   onEdit: (id: number, text: string) => void
-  onEditBlocked?: () => void
   canFork?: boolean
   onFork?: (id: number) => void
   minimal?: boolean
   speechEnabled?: boolean
-  onSpeak?: (text: string) => void
+  onSpeak?: (text: string, key: string) => void
 }) {
   const [copied, setCopied] = useState(false)
+  const [speakState, setSpeakState] = useState<SpeakState>('idle')
+  // 用消息 id（没有则退回文本）做 key：同一条消息只响应自己那条播报的状态。
+  const speakKey = useMemo(() => `speak-${item.messageId ?? item.text}`, [item.messageId, item.text])
+  useEffect(() => onSpeakingChange((key, state) => {
+    if (key === speakKey) setSpeakState(state)
+  }), [speakKey])
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(item.text)
@@ -90,6 +95,7 @@ function MessageMeta({ item, canEdit, editBlocked, onEdit, onEditBlocked, canFor
       window.setTimeout(() => setCopied(false), 1600)
     } catch { /* 剪贴板不可用时忽略 */ }
   }
+  const speakBusy = speakState === 'loading' || speakState === 'speaking'
   return (
     <div className="message-meta">
       {!minimal && <time>{formatTime(item.createdAt)}</time>}
@@ -100,8 +106,15 @@ function MessageMeta({ item, canEdit, editBlocked, onEdit, onEditBlocked, canFor
         </button>
       )}
       {speechEnabled && onSpeak && item.text && (
-        <button className="message-meta__btn" onClick={() => onSpeak(item.text)} title="朗读这条回复" aria-label="朗读这条回复">
-          <Icon name="volume" size={13} />
+        <button
+          className={`message-meta__btn message-meta__btn--speak ${speakBusy ? 'message-meta__btn--speak-active' : ''}`}
+          onClick={() => { if (speakBusy) stopSpeaking(); else onSpeak(item.text, speakKey) }}
+          title={speakBusy ? '停止播报' : '播报这条回复'}
+          aria-label={speakBusy ? '停止播报' : '播报这条回复'}
+        >
+          <Icon name={speakBusy ? 'x' : 'volume'} size={13} />
+          {speakState === 'loading' && <span>合成中…</span>}
+          {speakState === 'speaking' && <span>停止</span>}
         </button>
       )}
       {canFork && item.messageId != null && (
@@ -111,11 +124,6 @@ function MessageMeta({ item, canEdit, editBlocked, onEdit, onEditBlocked, canFor
       )}
       {canEdit && item.messageId != null && !item.supplement && (
         <button className="message-meta__btn" onClick={() => onEdit(item.messageId!, item.text)} title="编辑并重新发送" aria-label="编辑并重新发送">
-          <Icon name="edit" size={13} />
-        </button>
-      )}
-      {!canEdit && editBlocked && item.messageId != null && !item.supplement && (
-        <button className="message-meta__btn message-meta__btn--disabled" onClick={() => onEditBlocked?.()} title="已执行命令或修改文件，不能编辑重发" aria-label="已执行命令或修改文件，不能编辑重发">
           <Icon name="edit" size={13} />
         </button>
       )}
@@ -341,14 +349,16 @@ function AgentStep({ item }: { item: TimelineItem }) {
 }
 
 /** 一轮过程：顶部一个状态头（状态 → 用时 → N 个步骤 → 摘要），下面按时间线列步骤。 */
-function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onEditBlocked, speechEnabled, onSpeak }: {
+function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onRetry, speechEnabled, onSpeak }: {
   turn: Turn; phase: string; canEdit: boolean; onEdit: (id: number, text: string) => void
-  isLast: boolean; onFork: (id: number) => void; onEditBlocked: () => void
-  speechEnabled?: boolean; onSpeak?: (text: string) => void
+  isLast: boolean; onFork: (id: number) => void; onRetry: () => void
+  speechEnabled?: boolean; onSpeak?: (text: string, key: string) => void
 }) {
   const activeStep = turn.body.some((it) => it.loading)
-  const lastIsUser = turn.user && turn.body.length === 0
-  const running = (phase === 'streaming' || phase === 'reconnecting' || activeStep) && !lastIsUser
+  // 运行中只看全局 phase 与本轮是否有进行中的步骤，且只作用于最后一轮（与桌面端 active 同口径）。
+  // 不能用「body 只有一条 user 消息」否定运行态：刚发出消息时后端还没推过程事件，
+  // 那段时间 body 只有用户消息，误判为非运行态会导致「刚发送就冒出重试」。
+  const running = (phase === 'streaming' || phase === 'reconnecting' || activeStep) && isLast
 
   const segments = useMemo(() => segmentTurnBody(turn.body), [turn.body])
   const units = useMemo(() => buildUnits(segments, running), [segments, running])
@@ -359,14 +369,19 @@ function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onEditBlocked
   const supplementCount = units.filter((u) => u.supplement).length
   const errorText = turn.body.filter((it) => it.kind === 'error').map((it) => it.text).join('\n').trim()
 
-  const state = running ? '处理中' : failures || errorText ? '执行失败' : totalSteps ? '已完成' : ''
+  // 是否以最终答复结尾：末尾是有内容、非错误的助手正文。停在工具调用/结果、
+  // 失败、停止或半截文本的轮次都算未正常结束（与桌面端 endsWithAnswer 同一口径）。
+  const bodyLast = turn.body[turn.body.length - 1]
+  const endsWithAnswer = Boolean(bodyLast && bodyLast.kind === 'assistant' && !bodyLast.loading && bodyLast.text?.trim())
+  // 只有最后一轮、非运行中、且没以答复结尾时才能重试。
+  const canRetry = !running && isLast && !endsWithAnswer
+
+  const state = running ? '处理中' : failures || errorText ? '执行失败' : !endsWithAnswer ? '已中断' : totalSteps ? '已完成' : ''
   // 编辑条件与桌面端 ChatPanel 完全一致：最后一轮、非运行中、且整轮工具都在只读白名单内。
   // 否则“编辑重发”会把写文件/执行命令等已产生的副作用再跑一遍。
   const turnTools = turn.body.filter((it) => it.kind === 'tool')
   const hasSideEffect = turnTools.some((it) => !RETRYABLE_TOOLS.has(it.toolName || ''))
   const editable = canEdit && !running && isLast && !!turn.user?.messageId && !hasSideEffect
-  // 最后一轮、任务已结束，但桌面端已执行命令/改文件 → 编辑按钮置灰保留，点击给提示。
-  const editBlocked = canEdit && !running && isLast && !!turn.user?.messageId && hasSideEffect
   // 分支只受本轮是否在运行影响：历史轮照常可分支（与桌面端 canFork=!active 一致）。
   const forkable = !running
   // 与桌面端 TurnProcess 一致：默认展开，用户可手动收起；补充跟随一起收起。
@@ -392,7 +407,7 @@ function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onEditBlocked
             {turn.user.text && <div className="bubble__text">{turn.user.text}</div>}
             <MessageAttachments items={turn.user.attachments} />
           </div>
-          <MessageMeta item={turn.user} canEdit={editable} editBlocked={editBlocked} onEdit={onEdit} onEditBlocked={onEditBlocked} />
+          <MessageMeta item={turn.user} canEdit={editable} onEdit={onEdit} />
         </div>
       )}
 
@@ -457,6 +472,14 @@ function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onEditBlocked
           </Fragment>
         )
       })}
+
+      {/* 未正常结束的最后一轮：重试放在本轮末尾（步骤与答复之后）。 */}
+      {canRetry && (
+        <div className="turn-error" role="status">
+          <span className="turn-error__text">{errorText || '这一轮没有正常结束，可以重试继续。'}</span>
+          <button type="button" className="turn-error__retry" onClick={onRetry}>重试</button>
+        </div>
+      )}
     </div>
   )
 }
@@ -466,19 +489,19 @@ interface TimelineProps {
   phase: string
   busy: boolean
   onEdit?: (messageId: number, text: string) => void
-  onEditBlocked?: () => void
   onFork?: (messageId: number) => void
+  onRetry?: () => void
   speechEnabled?: boolean
-  onSpeak?: (text: string) => void
+  onSpeak?: (text: string, key: string) => void
 }
 
-export function Timeline({ items, phase, busy, onEdit, onEditBlocked, onFork, speechEnabled, onSpeak }: TimelineProps) {
+export function Timeline({ items, phase, busy, onEdit, onFork, onRetry, speechEnabled, onSpeak }: TimelineProps) {
   const turns = useMemo(() => groupTurns(items), [items])
   // 只有最后一轮的助手答复才带复制/时间，中间过渡正文只在展开区域按正文渲染。
   const canEdit = !busy && Boolean(onEdit)
   return <>{turns.map((turn, idx) => (
     <TurnBlock key={turn.key} turn={turn} phase={phase} canEdit={canEdit} onEdit={onEdit!}
-      isLast={idx === turns.length - 1} onFork={onFork!} onEditBlocked={onEditBlocked || (() => {})}
+      isLast={idx === turns.length - 1} onFork={onFork!} onRetry={onRetry || (() => {})}
       speechEnabled={speechEnabled} onSpeak={onSpeak} />
   ))}</>
 }

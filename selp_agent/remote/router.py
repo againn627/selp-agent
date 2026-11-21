@@ -14,8 +14,11 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
+import socket
 import ssl
 import time
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -56,6 +59,10 @@ class TtlReq(BaseModel):
 
 class PublicUrlReq(BaseModel):
     url: str
+
+
+class RemoteModeReq(BaseModel):
+    mode: str
 
 
 class DdnsConfigReq(BaseModel):
@@ -175,23 +182,72 @@ def admin_get_config() -> dict[str, Any]:
     return auth.get_config()
 
 
-def _check_public_url(url: str) -> dict[str, Any]:
-    """从本机探测公网地址是否可达且返回 2xx/3xx。
+def _probe_local_caddy(host: str, port: int) -> dict[str, Any]:
+    """直连模式探测：连本机回环，用域名做 SNI 并严格校验证书。
 
-    跨境穿透链路（如樱花境外节点）偶发 TLS 握手中断或 502，单次探测容易误报，
-    因此最多尝试 3 次、每次间隔短暂退避，任一次成功即视为可达；全部失败才返回
-    最后一次错误。网络探测异常一律不抛给前端。
+    不经本机 DNS（新注册域名本机 DNS 未必解析得到）、不经系统代理（避免被本机
+    代理劫持成 SSL EOF）。回环 2xx 说明证书已就绪、Caddy 正常、反代到后端通畅。
+    """
+    ctx = ssl.create_default_context()
+    last_error = "未知原因"
+    # 优先 IPv6 回环，失败回退 IPv4
+    for family, addr in ((socket.AF_INET6, "::1"), (socket.AF_INET, "127.0.0.1")):
+        try:
+            raw = socket.socket(family)
+            raw.settimeout(4)
+            tls = ctx.wrap_socket(raw, server_hostname=host)
+            tls.connect((addr, port))
+            tls.sendall(
+                f"GET /api/health HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode()
+            )
+            first = tls.recv(256).decode(errors="replace").split("\r\n", 1)[0]
+            tls.close()
+            m = re.match(r"HTTP/\d+\.\d+\s+(\d{3})", first)
+            if m and 200 <= int(m.group(1)) < 400:
+                return {"ok": True, "status": int(m.group(1))}
+            last_error = first or "空响应"
+        except Exception as exc:
+            last_error = str(exc) or exc.__class__.__name__
+    return {"ok": False, "error": last_error}
+
+
+def _check_public_url(url: str) -> dict[str, Any]:
+    """探测公网地址是否可达。
+
+    直连模式（public_url 就是本机 Caddy 的域名）：走本机回环 + 域名 SNI + 严格
+    校验证书，绕开本机 DNS 与系统代理，准确反映证书/Caddy/反代是否就绪。
+    隧道模式：走正常 HTTPS，但禁用系统代理避免本机代理干扰；带 3 次退避重试。
+    探测异常一律不抛给前端。
     """
     if not url:
         return {"ok": False, "error": "尚未配置公网地址"}
+    parsed = urllib.parse.urlparse(url)
+    host = parsed.hostname or ""
+
+    # 直连模式：地址 = 本机 Caddy 域名时，回环校验，绕开本机 DNS/代理
+    try:
+        caddy_cfg = caddy_manager.get_config()
+        caddy_domain = str(caddy_cfg.get("domain") or "")
+        caddy_port = int(caddy_cfg.get("port") or 443)
+        caddy_running = bool(caddy_manager.status().get("running"))
+    except Exception:
+        caddy_domain, caddy_port, caddy_running = "", 443, False
+    if caddy_domain and caddy_domain == host and caddy_running:
+        return _probe_local_caddy(host, caddy_port)
+
+    # 隧道模式 / 其它：正常 HTTPS，禁用系统代理
     ctx = ssl.create_default_context()
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPSHandler(context=ctx),
+    )
     req = urllib.request.Request(url, method="GET", headers={"User-Agent": "selp-remote-check/1"})
     last_error = "未知原因"
     for attempt in range(3):
         if attempt:
             time.sleep(0.6 * attempt)  # 0.6s / 1.2s 退避，避开瞬时抖动
         try:
-            with urllib.request.urlopen(req, timeout=4, context=ctx) as resp:
+            with opener.open(req, timeout=4) as resp:
                 code = int(resp.status)
                 if 200 <= code < 400:
                     return {"ok": True, "status": code}
@@ -235,6 +291,7 @@ def admin_status() -> dict[str, Any]:
         "effectively_listening": listen_state.is_listening_all(),
         "needs_restart": False,
         "port": port,
+        "log_path": str(caddy_manager.CADDY_DATA / "caddy.log"),
         **access,
     }
 
@@ -250,10 +307,15 @@ def admin_pairing() -> dict[str, Any]:
     port = int(runtime.get("port") or os.environ.get("SELPA_BACKEND_PORT") or 6790)
     state = _access_state(port)
     code = auth.get_code() if state["https_enabled"] else ""
+    # 两种连接方式共用一个访问码；各自返回自己的地址供前端生成两张二维码。
+    direct_url = auth.get_direct_url()
+    tunnel_url = auth.get_tunnel_url()
     return {
         "code": code,
         "address": state["access_address"] if code else "",
         "https_enabled": state["https_enabled"],
+        "direct_url": direct_url if code else "",
+        "tunnel_url": tunnel_url if code else "",
     }
 
 
@@ -294,15 +356,37 @@ def admin_set_enabled(req: EnabledReq) -> dict[str, Any]:
 
 @admin_router.put("/public-url")
 def admin_set_public_url(req: PublicUrlReq) -> dict[str, Any]:
-    """设置/清除公网 HTTPS 地址（谁部署谁配置，留空回退环境变量默认）。"""
+    """设置/清除当前生效的公网 HTTPS 地址（谁部署谁配置，留空回退环境变量默认）。"""
     auth.set_public_url(req.url)
     return auth.get_config()
 
 
+@admin_router.put("/tunnel-url")
+def admin_set_tunnel_url(req: PublicUrlReq) -> dict[str, Any]:
+    """保存第三方隧道地址（只存配置，启动隧道时才写入生效地址）。"""
+    auth.set_tunnel_url(req.url)
+    return auth.get_config()
+
+
+@admin_router.put("/mode")
+def admin_set_remote_mode(req: RemoteModeReq) -> dict[str, Any]:
+    """记录当前启用的连接方式（direct/tunnel），持久化供重启恢复。"""
+    auth.set_remote_mode(req.mode)
+    return auth.get_config()
+
+
+@admin_router.delete("/mode")
+def admin_clear_remote_mode() -> dict[str, Any]:
+    """关闭远程访问时清除生效模式。"""
+    auth.clear_remote_mode()
+    return auth.get_config()
+
+
 @admin_router.post("/public-url/check")
-def admin_check_public_url() -> dict[str, Any]:
-    """探测当前公网地址是否可达，供设置页「检测」按钮使用。"""
-    return _check_public_url(auth.get_public_url())
+def admin_check_public_url(url: str | None = Query(None, description="要探测的地址；留空探测当前生效地址")) -> dict[str, Any]:
+    """探测指定公网地址是否可达，供设置页两张卡片各自「检测」使用。"""
+    target = (url or "").strip() or auth.get_public_url()
+    return _check_public_url(target)
 
 
 @admin_router.put("/ttl")

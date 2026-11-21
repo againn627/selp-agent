@@ -28,9 +28,11 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 MODEL_REPO = "csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25"
@@ -66,6 +68,10 @@ SLOW_BYTES_PER_SEC = 100 * 1024   # 低于这个速度算慢
 SLOW_WINDOW_SECONDS = 10          # 连续这么久才算慢，避免瞬时抖动就换源
 PROBE_BYTES = 4 * 1024 * 1024     # 测速抽样大小（小文件会被 TLS 握手时间主导）
 PROBE_SECONDS = 8                 # 测速最多等这么久
+
+# 单连接拉大文件会被单条跨境链路卡住（实测 ~0.1 MB/s），多线程分段并行能提到 7-8 倍。
+PARTS = 8                         # 每个文件并行下载的分段数
+SEGMENT_MIN = 1024 * 1024         # 小于这个大小的文件不分段，单连接反而更快（省握手）
 
 CHINA = "中国"          # 哨兵值，区别于 ISO 国家码
 
@@ -203,18 +209,133 @@ def ordered_bases(probe: bool = True) -> list[str]:
 
 # ---------------- 下载 ----------------
 
-def _download_from(url: str, dest: Path, expected: int | None) -> None:
-    """从单个 URL 下载到 dest（支持 .part 续传）。慢或出错都抛异常。"""
+def _content_length(url: str) -> int | None:
+    """HEAD 拿文件大小；拿不到返回 None。"""
+    try:
+        req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "selp-asr/1.0"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            value = resp.headers.get("Content-Length")
+            return int(value) if value else None
+    except Exception:
+        return None
+
+
+def _seg_path(part: Path, idx: int) -> Path:
+    return part.with_name(f"{part.name}{idx}")
+
+
+def _download_parallel(url: str, dest: Path, total: int) -> None:
+    """把文件切成 PARTS 段并行下载，各段独立 .partN 续传，完成后拼接。
+
+    任一段太慢或出错就抛异常（保留各段文件），交给上层换源后接着下。
+    """
+    part = dest.with_name(dest.name + ".part")
+    n = min(PARTS, max(1, total // SEGMENT_MIN))
+    # .part 已经完整（上次拼接中断/多进程竞争留下）：直接收尾，忽略可能残留的 .partN
+    if part.exists() and part.stat().st_size == total:
+        part.replace(dest)
+        for i in range(PARTS):
+            _seg_path(part, i).unlink(missing_ok=True)
+        return
+    # 每段负责的字节区间 [start, end)
+    bounds = [(total * i // n, total * (i + 1) // n) for i in range(n)]
+    # 各段已有字节（换源续传用）。段文件被多进程写坏、超过应有大小时删掉重下，
+    # 否则会越追加越长、永远校验不过。
+    have = []
+    for i, (start, end) in enumerate(bounds):
+        seg = _seg_path(part, i)
+        want = end - start
+        size = seg.stat().st_size if seg.exists() else 0
+        if size > want:
+            seg.unlink(missing_ok=True)
+            size = 0
+        have.append(size)
+
+    done_total = [sum(have)]
+    started = [time.time()]
+    last_print = [0.0]
+    print_lock = threading.Lock()
+
+    def fetch_segment(idx: int) -> None:
+        start, end = bounds[idx]
+        seg_path = _seg_path(part, idx)
+        begin = start + have[idx]
+        if begin >= end:
+            return  # 这一段已下完
+        req = urllib.request.Request(url, headers={
+            "User-Agent": "selp-asr/1.0",
+            "Range": f"bytes={begin}-{end - 1}",
+        })
+        seg_path.parent.mkdir(parents=True, exist_ok=True)
+        window_start, window_bytes = time.time(), 0
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            if resp.status != 206:
+                raise OSError(f"源不支持分段下载（{resp.status}）")
+            with seg_path.open("ab" if have[idx] else "wb") as fh:
+                while True:
+                    chunk = resp.read(256 * 1024)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    window_bytes += len(chunk)
+                    done_total[0] += len(chunk)
+                    now = time.time()
+                    if now - window_start >= SLOW_WINDOW_SECONDS:
+                        rate = window_bytes / (now - window_start)
+                        if rate < SLOW_BYTES_PER_SEC:
+                            raise OSError(f"速度太慢（{_human(rate)}/s），换一个源")
+                        window_start, window_bytes = now, 0
+                    with print_lock:
+                        if now - last_print[0] >= 0.2:
+                            speed = done_total[0] / max(now - started[0], 0.001)
+                            pct = done_total[0] * 100 // total
+                            sys.stdout.write(
+                                f"\r      {_bar(done_total[0], total)} {_human(done_total[0])}"
+                                f"/{_human(total)} {pct}%  {_human(speed)}/s   "
+                            )
+                            sys.stdout.flush()
+                            last_print[0] = now
+
+    with ThreadPoolExecutor(max_workers=n) as pool:
+        futures = {pool.submit(fetch_segment, i): i for i in range(n)}
+        for fut in as_completed(futures):
+            fut.result()  # 任一异常直接抛出，with 退出会等待其余线程结束
+
+    sys.stdout.write("\r" + " " * 72 + "\r")
+
+    # 校验各段大小后按顺序拼接
+    for i, (start, end) in enumerate(bounds):
+        seg = _seg_path(part, i)
+        want = end - start
+        if not seg.exists() or seg.stat().st_size != want:
+            raise OSError(f"分段 {i + 1}/{n} 不完整")
+    with part.open("wb") as out:
+        for i in range(n):
+            with _seg_path(part, i).open("rb") as fh:
+                while True:
+                    chunk = fh.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+    for i in range(n):
+        _seg_path(part, i).unlink(missing_ok=True)
+
+    size = part.stat().st_size
+    if size != total:
+        raise OSError(f"大小不符：期望 {total} 字节，实际 {size} 字节")
+    part.replace(dest)
+
+
+def _download_stream(url: str, dest: Path, expected: int | None) -> None:
+    """原来的单连接流式下载，作为拿不到大小/不支持分段时的回退。"""
     part = dest.with_name(dest.name + ".part")
     have = part.stat().st_size if part.exists() else 0
     if expected and have > expected:
         part.unlink()
         have = 0
-
     headers = {"User-Agent": "selp-asr/1.0"}
     if have and expected and have < expected:
         headers["Range"] = f"bytes={have}-"
-
     req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=30) as resp:
         resuming = have > 0 and resp.status == 206
@@ -234,16 +355,11 @@ def _download_from(url: str, dest: Path, expected: int | None) -> None:
                 have += len(chunk)
                 window_bytes += len(chunk)
                 now = time.time()
-
-                # 慢就放弃这个源，让调用方换一个
                 if now - window_start >= SLOW_WINDOW_SECONDS:
                     rate = window_bytes / (now - window_start)
                     if rate < SLOW_BYTES_PER_SEC:
-                        raise OSError(
-                            f"速度太慢（{_human(rate)}/s），换一个源"
-                        )
+                        raise OSError(f"速度太慢（{_human(rate)}/s），换一个源")
                     window_start, window_bytes = now, 0
-
                 if now - last_print >= 0.2:
                     speed = have / max(now - started, 0.001)
                     pct = f" {have * 100 // total:3d}%" if total else ""
@@ -255,11 +371,29 @@ def _download_from(url: str, dest: Path, expected: int | None) -> None:
                     sys.stdout.flush()
                     last_print = now
     sys.stdout.write("\r" + " " * 72 + "\r")
-
     size = part.stat().st_size
     if expected and size != expected:
         raise OSError(f"大小不符：期望 {expected} 字节，实际 {size} 字节")
     part.replace(dest)
+
+
+def _download_from(url: str, dest: Path, expected: int | None) -> None:
+    """从单个 URL 下载到 dest。大文件多线程分段，小文件/未知大小走单连接。
+
+    对外签名不变；慢或出错都抛异常，由上层换源。
+    """
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    # 已知大小且够大 → 多线程分段；否则回退单连接
+    total = expected if expected else _content_length(url)
+    if total and total >= SEGMENT_MIN:
+        try:
+            _download_parallel(url, dest, total)
+            return
+        except OSError as exc:
+            # 源不支持 Range 也算 OSError：这类源下退化为单连接重试一次
+            if "不支持分段" not in str(exc):
+                raise
+    _download_stream(url, dest, expected)
 
 
 class FetchError(Exception):

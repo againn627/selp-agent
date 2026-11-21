@@ -110,17 +110,22 @@ def _read_file(path: str, lines: int = 200, offset: int = 1, column: int = 1, co
 def _read_image(path: str = "", paths: list[str] | None = None, merge: bool = True, context=None) -> str | ToolResult:
     """读一张或多张图片交给模型看。
 
-    - path / paths 里每项可以是本地路径，也可以是 http(s) 图片 URL；
-    - 一次最多 30 张；默认 merge=True 自动分组（每组<=6）合并成多张，最省 token；
+    - paths 每项可以是本地路径，也可以是 http(s) 图片 URL；path（单张）为兼容旧调用保留；
+    - 一次最多 MAX_IMAGES_PER_MESSAGE 张；默认 merge=True 自动分组（每组最多 6 张）合并成多张，最省 token；
     - 模型读不清时可传 merge=False 逐张看（各自降分辨率，不合并）。
     """
-    from ..llm.vision_image import available as vision_available, merge_images, resize_image
+    from ..llm.vision_image import (
+        MAX_IMAGES_PER_MESSAGE,
+        available as vision_available,
+        merge_images,
+        resize_image,
+    )
 
     sources = [s for s in ([path] if path else []) + list(paths or []) if s]
     if not sources:
         return ToolResult.error("请提供 path 或 paths")
-    if len(sources) > 30:
-        return ToolResult.error("一次最多读取 30 张图片；请分批读取")
+    if len(sources) > MAX_IMAGES_PER_MESSAGE:
+        return ToolResult.error(f"一次最多读取 {MAX_IMAGES_PER_MESSAGE} 张图片；请分批读取")
 
     resolved: list[Path] = []
     for source in sources:
@@ -366,19 +371,19 @@ def register_file_tools(registry: ToolRegistry) -> None:
     registry.register(ToolDef(
         name="read_image",
         description=(
-            "读取一张或多张图片并把图片内容交给模型查看。path（单张）或 paths（数组，最多 30 张）"
-            "均可是本地路径或 http(s) 图片 URL；PNG/JPEG/WebP/GIF/BMP，单张最大 20 MB。"
-            "默认 merge=true：多张保持比例、带序号、每 6 张一组自动合并成多张（画布长边<=2048），最省 token；"
+            "读取一张或多张图片并把图片内容交给模型查看。paths 是图片路径数组（最多 30 张），"
+            "单张就传只有一个元素的数组；每项均可是本地路径或 http(s) 图片 URL；"
+            "PNG/JPEG/WebP/GIF/BMP，单张最大 20 MB。"
+            "默认 merge=true：多张保持比例、带序号、每组最多 6 张自动合并成多张（画布长边<=2048），最省 token；"
             "若合并后看不清，可传 merge=false 或减少张数逐张重读。"
         ),
         parameters={
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "单张图片路径或 URL（与 paths 二选一）"},
-                "paths": {"type": "array", "items": {"type": "string"}, "description": "多张图片路径或 URL，最多 30 张"},
+                "paths": {"type": "array", "items": {"type": "string"}, "description": "图片路径或 URL 数组，最多 30 张；单张传 [\"xxx\"]"},
                 "merge": {"type": "boolean", "description": "多张时是否合并为一张，默认 true；看不清时传 false 逐张读", "default": True},
             },
-            "required": [],
+            "required": ["paths"],
             "additionalProperties": False,
         },
         handler=_read_image,

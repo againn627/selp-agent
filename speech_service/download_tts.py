@@ -3,6 +3,9 @@
 复用 download.py 的选源（国内镜像优先）、.part 续传、限速换源逻辑。
 模型文件走 Hugging Face（hf-mirror.com / huggingface.co），vocoder 走 GitHub release。
 TTS 模型下载失败不应阻塞 ASR 服务启动，所以 bootstrap 里是 best-effort 调用。
+
+这里故意用纯中文模型：中英双语模型（VITS melo 等）在 CPU 上 RTF 高、
+播报延迟大；纯中文 Matcha 快一个数量级，英文在前端播报前过滤掉。
 """
 from __future__ import annotations
 
@@ -76,12 +79,13 @@ def ensure_tts(model_dir: Path | None = None, vocoder: Path | None = None, quiet
     print()
     ok = True
     for index, name in enumerate(MODEL_FILES, 1):
-        if (model_dir / name).exists() and (model_dir / name).stat().st_size > 0:
+        target = model_dir / name
+        if target.exists() and target.stat().st_size > 0:
             continue
         sys.stdout.write(f"  [{index}/{len(MODEL_FILES)}] {name}\n")
         sys.stdout.flush()
         urls = [f"{base}/{TTS_REPO}/resolve/main/{name}" for base in bases]
-        if not _fetch(urls, model_dir / name, name):
+        if not _fetch(urls, target, name):
             ok = False
 
     if not vocoder.exists() or vocoder.stat().st_size == 0:
@@ -101,7 +105,7 @@ def ensure_tts(model_dir: Path | None = None, vocoder: Path | None = None, quiet
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="下载 selp-asr 中文 TTS 模型")
+    parser = argparse.ArgumentParser(description="下载 selp 中文 TTS 模型（Matcha baker）")
     parser.add_argument("--check", action="store_true", help="只检查完整性")
     parser.add_argument("--dir", default="", help="TTS 模型目录")
     args = parser.parse_args()

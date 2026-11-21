@@ -30,6 +30,7 @@ class Config:
     idle_unload_seconds: int = 300
     preload: bool = False
     # 语音播报（TTS）：默认开启，和 ASR 共用进程/端口，但模型各自独立加载卸载。
+    # 使用纯中文 Matcha baker 模型，配独立 vocoder（vocos-22khz-univ）。
     tts_enabled: bool = True
     tts_model_dir: str = ""
     tts_vocoder: str = ""

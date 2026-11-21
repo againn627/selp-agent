@@ -6,6 +6,7 @@ import asyncio
 from pathlib import Path
 from ..attachments import AttachmentError, store_image
 from ..llm.vision import IMAGE_EXTENSIONS
+from ..llm.vision_image import MAX_IMAGES_PER_MESSAGE
 import json
 import queue
 import threading
@@ -35,12 +36,12 @@ class Attachment(BaseModel):
 
 class SendMessageReq(BaseModel):
     text: str
-    attachments: list[Attachment] = Field(default_factory=list, max_length=30)
+    attachments: list[Attachment] = Field(default_factory=list, max_length=MAX_IMAGES_PER_MESSAGE)
 
 
 class SupplementReq(BaseModel):
     text: str = ""
-    attachments: list[Attachment] = Field(default_factory=list, max_length=30)
+    attachments: list[Attachment] = Field(default_factory=list, max_length=MAX_IMAGES_PER_MESSAGE)
 
 
 def _prepare_attachments(items: list[Attachment]) -> list[dict]:
@@ -314,11 +315,10 @@ async def retry_session(session_id: str) -> StreamingResponse:
     sessions = backend.store.sessions
     if not sessions.get_session(session_id):
         raise HTTPException(404, "会话不存在")
-    last_kind = sessions.get_last_message_kind(session_id)
-    # error：末尾是失败记录；user：消息刚落库、还没产生任何回复（启动失败或流断开）。
-    # 两者都说明这一轮停在半路，可以接着已有上下文继续请求。正在跑的任务前面已由 create_run 拦住。
-    if last_kind not in ("error", "user"):
-        raise HTTPException(409, "只有执行失败的轮次可以重试")
+    # 只要最后一轮没以最终答复结尾（失败/停止/停在工具调用或结果/半截正文），都能重试。
+    # 正在运行的任务由 create_run 拦住；正常结束的轮次（末尾是有内容的 assistant）不放行。
+    if not sessions.last_turn_needs_retry(session_id):
+        raise HTTPException(409, "该轮次已正常结束，无需重试")
     last_user = sessions.get_last_user_message(session_id)
     if not last_user:
         raise HTTPException(400, "没有可重试的对话")

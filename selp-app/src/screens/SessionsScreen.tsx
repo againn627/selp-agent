@@ -58,6 +58,8 @@ export default function SessionsScreen({
   onSessionAction, onProjectAction,
 }: Props) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
+  // 「最近」整块可折叠，跟桌面端侧栏一致；折叠状态只需当前页记住，和项目分组一样用局部 state。
+  const [recentCollapsed, setRecentCollapsed] = useState(false)
   const [menuSession, setMenuSession] = useState<Session | null>(null)
   const [menuProject, setMenuProject] = useState<Project | null>(null)
   const [headerMenu, setHeaderMenu] = useState(false)
@@ -221,16 +223,27 @@ export default function SessionsScreen({
           </span>
         </div>
 
-        {/* 最近：与桌面端一致，跨项目按最后一次对话时间倒序取前 10 条；超过 1 条才显示。 */}
+        {/* 最近：与桌面端一致，跨项目按最后一次对话时间倒序取前 10 条；超过 1 条才显示；点标题可折叠。 */}
         {recentSessions.length > 1 && (
           <div className="recent-block">
-            <div className="section-head">
+            <button
+              className="section-head section-head--toggle"
+              onClick={() => setRecentCollapsed((value) => !value)}
+              aria-expanded={!recentCollapsed}
+            >
+              <Icon
+                name="chevron-down"
+                size={15}
+                className={`section-head__chevron ${recentCollapsed ? 'section-head__chevron--collapsed' : ''}`}
+              />
               <span className="section-head__title">最近</span>
               <span className="section-head__count">{recentSessions.length}</span>
-            </div>
-            <ul className="session-list recent-block__list">
-              {recentSessions.map(renderSessionRow)}
-            </ul>
+            </button>
+            {!recentCollapsed && (
+              <ul className="session-list recent-block__list">
+                {recentSessions.map(renderSessionRow)}
+              </ul>
+            )}
           </div>
         )}
 

@@ -267,12 +267,13 @@ function buildTurnUnits(segments: TurnSegment[], active: boolean): TurnUnit[] {
  * 一轮对话只有一个状态标题：状态、用时、总步骤都按整轮算，
  * 补充只把这一轮切成几段过程，不再各自冒出第二个“已完成”。
  */
-function TurnProcess({ segments, active, paused, stopped, failed, startedAt, completedAt, canFork, onFork, canRetry, onRetry }: {
+function TurnProcess({ segments, active, paused, stopped, failed, endsWithAnswer, startedAt, completedAt, canFork, onFork, canRetry, onRetry }: {
   segments: TurnSegment[]
   active: boolean
   paused: boolean
   stopped: boolean
   failed: boolean
+  endsWithAnswer: boolean
   startedAt?: number
   completedAt?: number
   canFork: boolean
@@ -310,6 +311,7 @@ function TurnProcess({ segments, active, paused, stopped, failed, startedAt, com
   const stateLabel = active ? (paused ? '已暂停' : '处理中')
     : stopped ? '已停止'
     : failed || errorText ? '执行失败'
+    : !endsWithAnswer ? '已中断'
     : '已完成'
 
   return (
@@ -360,9 +362,9 @@ function TurnProcess({ segments, active, paused, stopped, failed, startedAt, com
           </Fragment>
         )
       })}
-      {errorText && !active && (
+      {!active && (errorText || canRetry) && (
         <div className="turn-error" role="status">
-          <span className="turn-error__text">{errorText}</span>
+          <span className="turn-error__text">{errorText || '这一轮没有正常结束，可以重试继续。'}</span>
           {canRetry && (
             <button type="button" className="turn-error__retry" onClick={onRetry} title="沿本轮上下文继续请求">重试</button>
           )}
@@ -403,6 +405,15 @@ const TurnSection = memo(function TurnSection({
     () => [...turn.items].reverse().find((item) => item.role === 'assistant' && !item.error && item.content.trim()),
     [turn.items],
   )
+  // 这一轮是否以最终答复结尾：最后一条是有内容、非错误、已结束的助手正文。
+  // 停在工具调用/工具结果、失败、停止或半截文本的轮次都算未正常结束，可以重试。
+  const endsWithAnswer = Boolean(
+    lastItem
+    && lastItem.role === 'assistant'
+    && !lastItem.error
+    && !lastItem.loading
+    && lastItem.content?.trim(),
+  )
   return (
     <section
       className={`chat-turn ${flash ? 'chat-turn--flash' : ''}`}
@@ -422,13 +433,14 @@ const TurnSection = memo(function TurnSection({
         paused={paused && active}
         stopped={stopped}
         failed={failed}
+        endsWithAnswer={endsWithAnswer}
         startedAt={turn.user?.created_at}
         completedAt={lastAnswer?.created_at || lastItem?.created_at}
         // 分支只受这一轮是否还在跑影响：历史轮次即使整会话仍在运行也照常给按钮。
         canFork={!active}
         onFork={onFork}
-        // 重试只在最后一轮：只能接着本轮最新的上下文继续请求。
-        canRetry={!active && isLastTurn}
+        // 只有最后一轮、且没以最终答复结尾时才能重试（接着本轮上下文继续请求）。
+        canRetry={!active && isLastTurn && !endsWithAnswer}
         onRetry={onRetry}
       />
       {turn.user?.message_id && change && <ChangeReview sessionId={sessionId} summary={change} />}

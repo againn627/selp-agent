@@ -7,7 +7,7 @@ import { useUIStore } from '@/stores/uiStore'
 const PHASE_LABELS: Record<string, string> = {
   runtime: '下载 Python 运行时（约 22MB）',
   deps: '安装语音依赖（sherpa-onnx 等）',
-  models: '下载识别与播报模型（约 1GB）',
+  models: '下载识别与播报模型（约 1.05GB）',
   done: '完成',
 }
 
@@ -69,13 +69,20 @@ export default function SpeechSetup() {
   const st = status?.status ?? 'not_installed'
   const installing = st === 'installing'
   const ready = st === 'ready'
-  const running = status?.service?.running ?? false
+  // 只有安装完成（ready）后端口可达才算真正运行中。
+  // 安装中若探测到 8765 可用，那是残留的旧语音进程，不代表本次安装已就绪。
+  const running = ready && (status?.service?.running ?? false)
 
   return (
     <div className="speech-setup">
       <div className="speech-setup__head">
         <div className="speech-setup__state">
-          <span className={`speech-setup__dot ${running ? 'speech-setup__dot--ready' : `speech-setup__dot--${st}`}`} />
+          <span className={`speech-setup__dot ${
+            running ? 'speech-setup__dot--ready'
+              : st === 'installing' ? 'speech-setup__dot--installing'
+                : st === 'error' ? 'speech-setup__dot--error'
+                  : ready ? 'speech-setup__dot--idle' : ''
+          }`} />
           <span>
             <strong>本地语音引擎{running ? ' · 运行中' : ''}</strong>
             <small>
@@ -84,7 +91,7 @@ export default function SpeechSetup() {
                 : !ready
                   ? (st === 'error' ? '安装失败，可重试' : '尚未安装，安装后即可使用语音输入与播报')
                   : running
-                    ? `服务已就绪（${status?.service?.pid ?? '—'}），语音输入与播报可用`
+                    ? '服务已就绪，语音输入与播报可用'
                     : '已安装，点「启动」开启语音服务'}
             </small>
           </span>
@@ -98,11 +105,7 @@ export default function SpeechSetup() {
             </button>
           ) : (
             <>
-              {running ? (
-                <button className="btn btn--secondary" disabled={busy} onClick={() => void runAction('停止', () => api.stopSpeech(), '语音服务已停止')}>
-                  <Square size={14} /> 停止
-                </button>
-              ) : (
+              {!running && (
                 <button className="btn btn--primary" disabled={busy} onClick={() => void runAction('启动', () => api.startSpeech(), '语音服务已启动')}>
                   <Play size={14} /> 启动
                 </button>
@@ -113,6 +116,11 @@ export default function SpeechSetup() {
               <button className="btn btn--secondary" disabled={busy || running} onClick={() => void runAction('卸载', () => api.uninstallSpeechModels(), '语音模型已卸载（运行时已保留）')}>
                 <Trash2 size={14} /> 卸载模型
               </button>
+              {running && (
+                <button className="btn btn--danger" disabled={busy} onClick={() => void runAction('停止', () => api.stopSpeech(), '语音服务已停止')}>
+                  <Square size={13} fill="currentColor" /> 停止
+                </button>
+              )}
             </>
           )}
         </div>
@@ -120,8 +128,13 @@ export default function SpeechSetup() {
 
       {installing && (
         <div className="speech-setup__progress">
-          <div className="speech-setup__bar"><span /></div>
-          <small>首次安装约需下载 1.2GB，请保持网络畅通。可离开本页，安装完成后状态会自动更新。</small>
+          <div className="speech-setup__progress-row">
+            <div className="speech-setup__bar">
+              <span style={{ width: `${status?.progress ?? 0}%` }} />
+            </div>
+            <span className="speech-setup__percent">{status?.progress ?? 0}%</span>
+          </div>
+          <small>首次安装约需下载 1.1GB，可离开本页，完成后自动更新。</small>
         </div>
       )}
 

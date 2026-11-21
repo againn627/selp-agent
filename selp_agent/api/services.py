@@ -1,7 +1,8 @@
-"""外部服务（按能力 kind 区分）的配置与启停 API。
+"""能力服务（按 kind 区分）的配置与启停 API。
 
-一个 kind 对应前端一处固定 UI，配置项与启停逻辑对所有 kind 一致，
-因此这里只有一套路由，不按业务各写一份。
+通用能力（如未来接入的第三方服务）用一套通用配置与启停路由；
+asr/tts 是内置语音能力，地址/端点固定、进程由 SpeechManager 托管，
+这里按 kind 分流到内置实现，前端与调用方无需区分。
 """
 from __future__ import annotations
 
@@ -18,20 +19,61 @@ from pydantic import BaseModel
 
 from .._backend_ref import get_backend
 from ..config import load_config_dict
-from ..speech_manager import speech_manager
+from ..speech_manager import SPEECH_BASE_URL, speech_manager
 
 
 router = APIRouter()
 
-# asr/tts 是内置语音能力：进程由 SpeechManager 托管，start/stop/status 走它，
-# 其余（配置、预热、释放、转写、播报）仍走通用 ServiceProvider + 8765 代理。
+# asr/tts 是内置语音能力：进程、地址、端点全部固定，由 SpeechManager 托管。
+# 设置页不再暴露这些连接参数，因此读取时一律用内置值，忽略可能残留的旧
+# service:asr/tts 配置（那套配置是给已废弃的独立 asr 服务用的）。
 _SPEECH_KINDS = {"asr", "tts"}
+_SPEECH_ENDPOINTS = {
+    "asr": {"warmup": "/v1/audio/warmup", "release": "/v1/audio/unload"},
+    "tts": {"warmup": "/v1/tts/warmup", "release": "/v1/tts/unload"},
+}
+_SPEECH_TIMEOUT = {"warmup": 120.0, "release": 30.0}
 
 
 def _speech_enabled() -> bool:
     """语音模块总开关；关闭时语音输入、播报都不可用。"""
     ui = load_config_dict().get("ui", {}) or {}
     return ui.get("speech_enabled", True) is not False
+
+
+def _builtin_speech_config(kind: str) -> dict[str, Any]:
+    """内置语音能力的连接参数，固定值，不读库。桌面端直连转写要用这里的地址。"""
+    return {
+        "base_url": SPEECH_BASE_URL,
+        "token": "",
+        "health_path": "/health",
+        "warmup_path": _SPEECH_ENDPOINTS[kind]["warmup"],
+        "release_path": _SPEECH_ENDPOINTS[kind]["release"],
+        "start_command": "",
+        "stop_command": "",
+        "timeout": 60,
+    }
+
+
+def _speech_action(path: str, timeout: float) -> dict[str, Any]:
+    """对内置语音服务执行可选动作（预热加载模型 / 释放模型）。失败不影响主流程。"""
+    request = urllib.request.Request(SPEECH_BASE_URL + path, data=b"", method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            status = response.status
+            body = response.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+        body = exc.read().decode("utf-8", "replace")
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return {"ok": False, "error": f"连不上语音服务：{exc}"}
+    if not 200 <= status < 300:
+        return {"ok": False, "status": status, "error": body[:200] or f"返回 {status}"}
+    try:
+        data = json.loads(body) if body.strip() else {}
+    except ValueError:
+        data = {}
+    return {"ok": True, "status": status, "detail": data if isinstance(data, dict) else {}}
 
 
 class ServiceConfigReq(BaseModel):
@@ -60,6 +102,8 @@ def list_services() -> dict[str, Any]:
 
 @router.get("/api/services/{kind}/config")
 def get_service_config(kind: str) -> dict[str, Any]:
+    if kind in _SPEECH_KINDS:
+        return _builtin_speech_config(kind)
     return _provider(kind).load_config()
 
 
@@ -124,13 +168,20 @@ def stop_service(kind: str) -> dict[str, Any]:
 
 @router.post("/api/services/{kind}/warmup")
 def warmup_service(kind: str) -> dict[str, Any]:
-    """让服务准备好干活（加载模型），耗时由服务实现决定。"""
+    """让服务准备好干活（加载模型），耗时由服务实现决定。
+
+    内置语音仍走这条链路：按下麦克风就预热，模型加载与录音重叠，松手即可转写。
+    """
+    if kind in _SPEECH_KINDS:
+        return _speech_action(_SPEECH_ENDPOINTS[kind]["warmup"], _SPEECH_TIMEOUT["warmup"])
     return _provider(kind).warmup()
 
 
 @router.post("/api/services/{kind}/release")
 def release_service(kind: str) -> dict[str, Any]:
     """让服务释放资源（卸模型），进程保留。"""
+    if kind in _SPEECH_KINDS:
+        return _speech_action(_SPEECH_ENDPOINTS[kind]["release"], _SPEECH_TIMEOUT["release"])
     return _provider(kind).release()
 
 
@@ -140,9 +191,9 @@ async def transcribe_service(
     file: UploadFile = File(...),
     language: str | None = Form(default=None),
 ) -> dict[str, Any]:
-    """把手机录的 WAV 转发给本机语音服务转写。
+    """把手机录的 WAV 转发给内置语音服务转写。
 
-    令牌只保存在后端配置里，不返回给手机端；手机端只拿到转写后的文字。
+    内置语音没有令牌，手机端只拿到转写后的文字。
     只放行配置了转写契约的服务（当前即 asr），避免被当成任意 URL 代理。
     """
     if not _speech_enabled():
@@ -150,12 +201,10 @@ async def transcribe_service(
     provider = _provider(kind)
     if not provider.capability.contract or "/v1/audio/transcriptions" not in provider.capability.contract:
         raise HTTPException(400, f"{kind} 不支持语音转写")
-    config = provider.load_config()
-    base_url = str(config.get("base_url") or "").strip().rstrip("/")
-    if not base_url.startswith(("http://", "https://")):
-        raise HTTPException(400, "语音服务地址未配置")
-    token = str(config.get("token") or "")
-    timeout = int(config.get("timeout") or 60)
+    # 内置语音：地址与令牌固定，不读可能残留的旧配置
+    base_url = SPEECH_BASE_URL
+    token = ""
+    timeout = 60
 
     data = await file.read()
     boundary = f"----selpa-{uuid.uuid4().hex}"
@@ -225,12 +274,10 @@ def speech_service(kind: str, req: SpeechReq):
     provider = _provider(kind)
     if not provider.capability.contract or "/v1/tts/speech" not in provider.capability.contract:
         raise HTTPException(400, f"{kind} 不支持语音播报")
-    config = provider.load_config()
-    base_url = str(config.get("base_url") or "").strip().rstrip("/")
-    if not base_url.startswith(("http://", "https://")):
-        raise HTTPException(400, "语音服务地址未配置")
-    token = str(config.get("token") or "")
-    timeout = int(config.get("timeout") or 60)
+    # 内置语音：地址与令牌固定，不读可能残留的旧配置
+    base_url = SPEECH_BASE_URL
+    token = ""
+    timeout = 60
 
     payload = json.dumps(
         {"text": text, "sid": req.sid, "speed": req.speed}, ensure_ascii=False

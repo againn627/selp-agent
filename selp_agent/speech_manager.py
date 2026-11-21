@@ -52,6 +52,19 @@ SPEECH_HOST = "127.0.0.1"
 SPEECH_PORT = 8765
 SPEECH_BASE_URL = f"http://{SPEECH_HOST}:{SPEECH_PORT}"
 
+# 安装进度用的估算字节数。与 speech_service/download.py、runtime.lock.json 里的
+# 精确值保持一致，但这里是主进程、不能 import 那些只在语音运行时里才装了依赖的
+# 模块，所以直接写常量。进度只求"大概准"，pip 依赖那点体积忽略不计。
+_RUNTIME_BYTES = 22 * 1024 * 1024
+_ASR_FILE_BYTES = (
+    44_148_281, 182_491_662, 755_914_231,
+    2_776_833, 1_671_853, 12_487,
+)
+_VAD_BYTES = 643_854
+_TTS_BYTES = 125 * 1024 * 1024  # Matcha 纯中文模型（72MB）+ vocos vocoder（51MB）
+# 三阶段权重：运行时下载、pip 依赖、模型下载。模型是大头。
+_PHASE_WEIGHTS = {"runtime": (0, 2), "deps": (2, 5), "models": (5, 99), "done": (100, 100)}
+
 # pip 镜像：与 selp-asr 一致，清华优先、失败换官方
 PIP_INDEX = "https://pypi.tuna.tsinghua.edu.cn/simple"
 PIP_HOST = "pypi.tuna.tsinghua.edu.cn"
@@ -121,16 +134,95 @@ class SpeechManager:
         code = (
             "import importlib.util as u;"
             "print(all(u.find_spec(m) for m in "
-            "['sherpa_onnx','numpy','fastapi','uvicorn','multipart','soundfile'])))"
+            "['sherpa_onnx','numpy','fastapi','uvicorn','multipart','soundfile']))"
         )
         try:
             proc = subprocess.run(
                 [str(py), "-c", code], env=self._env(),
-                capture_output=True, text=True, timeout=30,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
             )
             return proc.returncode == 0 and proc.stdout.strip().endswith("True")
         except Exception:
             return False
+
+    @staticmethod
+    def _dir_bytes(path: Path) -> int:
+        """目录（含子目录）里所有文件的字节数；不存在返回 0。"""
+        if not path.exists():
+            return 0
+        total = 0
+        try:
+            for entry in path.rglob("*"):
+                if entry.is_file():
+                    total += entry.stat().st_size
+        except OSError:
+            pass
+        return total
+
+    @staticmethod
+    def _downloaded_bytes(f: Path, size: int) -> int:
+        """单个文件的已下载字节：正式文件 > 单一 .part > 多线程 .part0..N。
+
+        下载脚本大文件走多线程分段（.part0..N），小文件走单一 .part；两者都要
+        计入进度，否则分段下载在合并前会被算成 0，前端进度条严重滞后。
+        """
+        if f.exists():
+            return size
+        single = f.with_name(f.name + ".part")
+        if single.exists():
+            return min(size, single.stat().st_size)
+        total = 0
+        try:
+            for seg in f.parent.glob(f.name + ".part*"):
+                if seg.is_file():
+                    total += seg.stat().st_size
+        except OSError:
+            pass
+        return min(size, total)
+
+    def _install_progress(self, phase: str | None) -> int:
+        """按当前阶段 + 磁盘字节估算总进度 0..100。不追求精确，只要能看出在动。
+
+        下载脚本会在数据目录里留下已完成文件和正在写的 .part，扫一遍就能
+        得到"下了多少"；pip 依赖体积太小，给个固定区间跳过去即可。
+        """
+        if phase == "done":
+            return 100
+        if phase is None:
+            return 0
+        lo, hi = _PHASE_WEIGHTS.get(phase, (0, 0))
+        if phase == "runtime":
+            # 运行时下载到 DATA_DIR/runtime 下，压缩包是 .part 或已解压
+            done = self._dir_bytes(DATA_DIR / "runtime")
+            frac = min(1.0, done / _RUNTIME_BYTES)
+        elif phase == "deps":
+            frac = 0.5  # pip 无法按字节统计，给个中间值表示"进行中"
+        elif phase == "models":
+            model_root = DATA_DIR / "models"
+            asr_dir = model_root / "sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25"
+            asr_total = sum(_ASR_FILE_BYTES)
+            # ASR：已完成文件 + 正在写的 .part/.part0..N（都计入，进度才连续）
+            asr_done = 0
+            for name, size in zip(
+                ("conv_frontend.onnx", "encoder.int8.onnx", "decoder.int8.onnx",
+                 "tokenizer/vocab.json", "tokenizer/merges.txt", "tokenizer/tokenizer_config.json"),
+                _ASR_FILE_BYTES,
+            ):
+                asr_done += self._downloaded_bytes(asr_dir / name, size)
+            vad = model_root / "silero_vad.onnx"
+            vad_done = _VAD_BYTES if vad.exists() else 0
+            # TTS 纯中文模型 + 独立 vocoder，按目录字节估算这一段进度
+            vocos = model_root / "vocos-22khz-univ.onnx"
+            vocos_done = vocos.stat().st_size if vocos.exists() else 0
+            tts_done = min(
+                _TTS_BYTES,
+                self._dir_bytes(model_root / "matcha-icefall-zh-baker") + vocos_done,
+            )
+            total = asr_total + _VAD_BYTES + _TTS_BYTES
+            frac = min(1.0, (asr_done + vad_done + tts_done) / total)
+        else:
+            frac = 0.0
+        return max(lo, min(hi, lo + int((hi - lo) * frac)))
 
     def get_status(self) -> dict[str, Any]:
         with self._lock:
@@ -160,6 +252,10 @@ class SpeechManager:
         state["busy"] = busy
         state["data_dir"] = str(DATA_DIR)
         state["log_file"] = str(LOG_PATH)
+        state["progress"] = (
+            100 if state["status"] == "ready"
+            else self._install_progress(state.get("phase"))
+        )
         return state
 
     # ---------- 安装 ----------
@@ -257,6 +353,7 @@ class SpeechManager:
         for rel in (
             "models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25",
             "models/matcha-icefall-zh-baker",
+            "models/vits-melo-tts-zh_en",  # 清旧版残留
             "models/vocos-22khz-univ.onnx",
             "models/silero_vad.onnx",
         ):
@@ -357,6 +454,29 @@ class SpeechManager:
                 except Exception:
                     pass
         return {"ok": True, "stopped": True, "message": "语音服务已停止", **self.process_status()}
+
+    def auto_start_if_enabled(self) -> None:
+        """后端启动时自动拉起语音服务。
+
+        只在"总开关开启 + 语音已安装 + 当前未运行"时启动；语音服务是子进程，
+        后端重启后会丢失，所以每次后端启动都要尝试恢复。任何失败都静默，
+        不能因为语音没起来而拖累后端启动（用户仍可在设置里手动启动）。
+        """
+        try:
+            from .config import load_config_dict
+
+            ui = load_config_dict().get("ui", {}) or {}
+            if ui.get("speech_enabled", True) is False:
+                return
+            if self._reachable():
+                return  # 已在运行（含旧进程残留），不重复拉起
+            st = self.get_status()
+            if st.get("status") != "ready":
+                return  # 未安装或安装中，不自动启动
+            self.start()
+            logger.info("语音服务已随后端自动启动")
+        except Exception:
+            logger.warning("语音服务自动启动失败，可在设置 → 语音里手动启动", exc_info=True)
 
     def shutdown(self) -> None:
         """应用退出时调用。"""

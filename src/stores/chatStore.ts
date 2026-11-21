@@ -536,14 +536,18 @@ export const useChatStore = create<ChatState>((set, get) => {
     retryMessage: async (sessionId) => {
       const chat = chatFor(sessionId)
       if (chat.loading) return
-      // 重试沿用本轮：只有末尾仍停在失败记录上才接着请求。
+      // 与 ChatPanel 同一口径：末尾是一条有内容、非错误、已结束的助手正文才算正常结束。
+      // 停在工具调用/工具结果、失败、停止或半截文本的轮次都接着本轮上下文续跑。
       const last = chat.bubbles[chat.bubbles.length - 1]
-      if (!last?.error) {
-        useUIStore.getState().showNotice('只有执行失败结束的轮次可以重试', 'error')
+      const endsWithAnswer = Boolean(
+        last && last.role === 'assistant' && !last.error && !last.loading && last.content?.trim(),
+      )
+      if (!last || endsWithAnswer) {
+        useUIStore.getState().showNotice('只有未正常结束的轮次可以重试', 'error')
         return
       }
-      // 后端同样会撤掉这条失败记录（重试再失败会重新落一条），
-      // 先把末尾的失败气泡摘掉，否则重试成功后这一轮仍显示“执行失败”。
+      // 后端重试前会撤掉末尾的失败记录（重试再失败会重新落一条），
+      // 这里先摘掉本地失败气泡，否则重试成功后这一轮仍显示“执行失败”。
       while (chat.bubbles.length && chat.bubbles[chat.bubbles.length - 1].error) {
         chat.bubbles = chat.bubbles.slice(0, -1)
       }

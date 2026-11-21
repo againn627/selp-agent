@@ -293,6 +293,27 @@ class SessionStore:
         )
         return row["kind"] if row else None
 
+    def last_turn_needs_retry(self, session_id: str) -> bool:
+        """最后一轮是否没正常结束、可以接着重试。
+
+        正常结束的轮次以一条有内容的 assistant 正文收尾；异常中断/停止/失败的轮次
+        末尾会是 error、tool_call、tool_result、thinking、user、supplement，或一条空正文。
+        不看 run 的 status：说一半的轮次也可能被标成 completed，这里只认落库的末尾消息。
+        正在运行的任务由 create_run 拦截，本方法只判数据。
+        """
+        row = self.db.fetchone(
+            """
+            SELECT kind, content FROM messages
+            WHERE session_id = ?
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (session_id,),
+        )
+        if not row:
+            return False
+        return not (row["kind"] == "assistant" and (row["content"] or "").strip())
+
     def drop_last_error_message(self, session_id: str) -> int | None:
         """删掉末尾的失败提示（kind='error'）。
 
