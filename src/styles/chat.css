@@ -411,7 +411,8 @@
 
 .message-meta__copy,
 .message-meta__fork,
-.message-meta__edit {
+.message-meta__edit,
+.message-meta__speak {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -424,7 +425,8 @@
 
 .message-meta__copy:hover,
 .message-meta__fork:hover,
-.message-meta__edit:hover {
+.message-meta__edit:hover,
+.message-meta__speak:hover {
   color: var(--text-sub);
   background: var(--bg-hover);
 }

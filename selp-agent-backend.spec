@@ -14,7 +14,7 @@ os.environ["PATH"] = os.pathsep.join([*(str(directory) for directory in dll_dirs
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 
-hiddenimports = collect_submodules("uvicorn") + collect_submodules("tiktoken_ext")
+hiddenimports = collect_submodules("uvicorn") + collect_submodules("tiktoken_ext") + collect_submodules("PIL")
 datas = collect_data_files("tiktoken") + collect_data_files("jsonschema_specifications")
 # 手机端 PWA 构建产物：由后端同源托管，避免 CORS。
 # 未构建时跳过，后端会优雅降级（见 selp_agent/remote/pwa.py）。
@@ -22,6 +22,13 @@ _pwa_dist = Path("selp-app/dist").resolve()
 if (_pwa_dist / "index.html").is_file():
     datas.append((str(_pwa_dist), "pwa"))
 binaries = [("selp_agent/vendor/rg.exe", "selp_agent/vendor")]
+# 内置 Caddy（带阿里云 DNS 插件）：IPv6 直连反代 + DNS challenge 签证书。
+# 缺失时给出明确提示，避免打出无法直连的安装包。
+_caddy = Path("selp_agent/vendor/caddy.exe").resolve()
+if _caddy.is_file():
+    binaries.append((str(_caddy), "selp_agent/vendor"))
+else:
+    raise RuntimeError("缺少 selp_agent/vendor/caddy.exe，请先运行 scripts/fetch-caddy.ps1")
 pinned_openssl = {}
 if sys.platform == "win32":
     # Pin the exact OpenSSL filenames imported by this Python's _ssl extension.
@@ -54,7 +61,7 @@ unused_packages = [
     "easyocr", "paddle", "paddleocr", "paddlex", "cv2", "sklearn",
     # 其它开发环境里存在、后端运行时不使用的库
     "PySide6", "shiboken6", "modelscope", "huggingface_hub", "fsspec",
-    "matplotlib", "PIL", "pymupdf", "fitz", "openpyxl", "pypdfium2",
+    "matplotlib", "pymupdf", "fitz", "openpyxl", "pypdfium2",
     "pdf2image", "psycopg", "psycopg2", "pymongo", "playwright", "weasyprint",
 ]
 

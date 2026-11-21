@@ -33,6 +33,8 @@ export type ProjectAction = 'new-session' | 'rename' | 'hide' | 'show' | 'delete
 const PULL_MAX = 96
 /** 松手时下拉高度超过这个值才真正刷新，否则回弹。 */
 const PULL_RELEASE = 56
+/** 「最近」最多显示条数，与桌面端 RECENT_LIMIT 一致。 */
+const RECENT_LIMIT = 10
 
 function formatTime(timestamp?: number): string {
   if (!timestamp) return ''
@@ -73,6 +75,37 @@ export default function SessionsScreen({
     if (list) list.push(session)
     else byProject.set(session.project_id, [session])
   }
+
+  // 「最近」：与桌面端一致——只算可见项目下的会话，按最后一次对话时间倒序，最多 10 条。
+  // 显示口径与下面项目列表完全相同（同一套行渲染），只是这里跨项目按时间重排并限量。
+  const visibleProjectIds = new Set(visibleProjects.map((p) => p.id))
+  const recentSessions = sessions
+    .filter((s) => visibleProjectIds.has(s.project_id))
+    .slice()
+    .sort((a, b) => (b.last_message_at || b.created_at || 0) - (a.last_message_at || a.created_at || 0))
+    .slice(0, RECENT_LIMIT)
+
+  /** 会话行：最近区与项目列表共用，保证显示逻辑一模一样。 */
+  const renderSessionRow = (session: Session) => (
+    <li key={session.id} className="session-row">
+      <button className="session-row__main" onClick={() => onOpen(session)}>
+        <span className="session-row__dot">
+          {notices[session.id]
+            ? <span className={`notice-dot notice-dot--${notices[session.id]}`} title={{ error: '运行出错，未查看', stopped: '已停止，未查看', input: '有信息待填写', completed: '已完成，未查看' }[notices[session.id]]} />
+            : session.running && <Icon name="loader" size={13} className="running-spin" label="运行中" />}
+        </span>
+        <span className="row-title">{session.title || '新会话'}</span>
+        <span className="row-meta">{formatTime(session.last_message_at || session.created_at)}</span>
+      </button>
+      <button
+        className="session-row__more"
+        onClick={() => { setMenuProject(null); setMenuSession(session) }}
+        aria-label={`${session.title || '新会话'} 的操作`}
+      >
+        <Icon name="more" size={18} />
+      </button>
+    </li>
+  )
 
   // 刷新完成后收起下拉指示器。
   useEffect(() => { if (!refreshing) setPull(0) }, [refreshing])
@@ -188,6 +221,19 @@ export default function SessionsScreen({
           </span>
         </div>
 
+        {/* 最近：与桌面端一致，跨项目按最后一次对话时间倒序取前 10 条；超过 1 条才显示。 */}
+        {recentSessions.length > 1 && (
+          <div className="recent-block">
+            <div className="section-head">
+              <span className="section-head__title">最近</span>
+              <span className="section-head__count">{recentSessions.length}</span>
+            </div>
+            <ul className="session-list recent-block__list">
+              {recentSessions.map(renderSessionRow)}
+            </ul>
+          </div>
+        )}
+
         <div className="section-head">
           <span className="section-head__title">项目</span>
           <button className="section-head__action" onClick={onNewProject}>
@@ -238,26 +284,7 @@ export default function SessionsScreen({
 
               {open && (
                 <ul className="session-list">
-                  {list.map((session) => (
-                    <li key={session.id} className="session-row">
-                      <button className="session-row__main" onClick={() => onOpen(session)}>
-                        <span className="session-row__dot">
-                          {notices[session.id]
-                            ? <span className={`notice-dot notice-dot--${notices[session.id]}`} title={{ error: '运行出错，未查看', stopped: '已停止，未查看', input: '有信息待填写', completed: '已完成，未查看' }[notices[session.id]]} />
-                            : session.running && <Icon name="loader" size={13} className="running-spin" label="运行中" />}
-                        </span>
-                        <span className="row-title">{session.title || '新会话'}</span>
-                        <span className="row-meta">{formatTime(session.last_message_at || session.created_at)}</span>
-                      </button>
-                      <button
-                        className="session-row__more"
-                        onClick={() => { setMenuProject(null); setMenuSession(session) }}
-                        aria-label={`${session.title || '新会话'} 的操作`}
-                      >
-                        <Icon name="more" size={18} />
-                      </button>
-                    </li>
-                  ))}
+                  {list.map(renderSessionRow)}
                   {list.length === 0 && <li className="project-group__empty">暂无会话</li>}
                 </ul>
               )}

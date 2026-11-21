@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import base64
 import json
 import urllib.error
 import urllib.request
@@ -16,9 +17,16 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
 from .._backend_ref import get_backend
+from ..config import load_config_dict
 
 
 router = APIRouter()
+
+
+def _speech_enabled() -> bool:
+    """语音模块总开关；关闭时语音输入、播报都不可用。"""
+    ui = load_config_dict().get("ui", {}) or {}
+    return ui.get("speech_enabled", True) is not False
 
 
 class ServiceConfigReq(BaseModel):
@@ -111,6 +119,8 @@ async def transcribe_service(
     令牌只保存在后端配置里，不返回给手机端；手机端只拿到转写后的文字。
     只放行配置了转写契约的服务（当前即 asr），避免被当成任意 URL 代理。
     """
+    if not _speech_enabled():
+        raise HTTPException(409, "语音功能已关闭")
     provider = _provider(kind)
     if not provider.capability.contract or "/v1/audio/transcriptions" not in provider.capability.contract:
         raise HTTPException(400, f"{kind} 不支持语音转写")
@@ -167,3 +177,63 @@ async def transcribe_service(
     except ValueError as exc:
         raise HTTPException(502, "语音服务返回了无法解析的结果") from exc
     return {"text": text}
+
+
+class SpeechReq(BaseModel):
+    text: str
+    sid: int = 0
+    speed: float = 1.0
+
+
+@router.post("/api/services/{kind}/speech")
+def speech_service(kind: str, req: SpeechReq):
+    """把文字转发给 TTS 服务合成语音，返回 audio/wav。
+
+    令牌只保存在后端配置里，不返回给前端；只放行配置了播报契约的服务。
+    """
+    if not _speech_enabled():
+        raise HTTPException(409, "语音功能已关闭")
+    text = (req.text or "").strip()
+    if not text:
+        raise HTTPException(400, "播报文本为空")
+    provider = _provider(kind)
+    if not provider.capability.contract or "/v1/tts/speech" not in provider.capability.contract:
+        raise HTTPException(400, f"{kind} 不支持语音播报")
+    config = provider.load_config()
+    base_url = str(config.get("base_url") or "").strip().rstrip("/")
+    if not base_url.startswith(("http://", "https://")):
+        raise HTTPException(400, "语音服务地址未配置")
+    token = str(config.get("token") or "")
+    timeout = int(config.get("timeout") or 60)
+
+    payload = json.dumps(
+        {"text": text, "sid": req.sid, "speed": req.speed}, ensure_ascii=False
+    ).encode("utf-8")
+    request = urllib.request.Request(
+        f"{base_url}/v1/tts/speech",
+        data=payload,
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    if token:
+        request.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            audio = response.read()
+            content_type = response.headers.get("Content-Type", "audio/wav")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")
+        try:
+            detail = json.loads(detail).get("detail", detail)
+        except (ValueError, AttributeError):
+            pass
+        raise HTTPException(exc.code if exc.code in (400, 401, 403, 413) else 502, f"语音服务返回错误：{detail}") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise HTTPException(502, f"无法连接语音服务：{exc}") from exc
+
+    # 返回 base64 JSON 而不是二进制流：桌面端 Electron 的 api:post 与手机端通用请求
+    # 都固定按 JSON 解析，这样两端共用一条路径，不必为音频单独开 IPC 通道。
+    return {
+        "audio": base64.b64encode(audio).decode("ascii"),
+        "content_type": content_type or "audio/wav",
+    }

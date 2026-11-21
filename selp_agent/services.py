@@ -68,6 +68,21 @@ CAPABILITIES: dict[str, Capability] = {
             "可选加速：POST {base_url}{warmup_path} 预加载模型、POST {base_url}{release_path} 释放内存。"
         ),
     ),
+    "tts": Capability(
+        kind="tts",
+        title="语音播报",
+        default_base_url="http://127.0.0.1:8765",
+        default_health_path="/health",
+        default_warmup_path="/v1/tts/warmup",
+        default_release_path="/v1/tts/unload",
+        hint="文字转语音服务，默认与语音输入共用同一个本机服务",
+        contract=(
+            "POST {base_url}/v1/tts/speech，JSON 字段 text（必填）、sid（音色）、speed（语速），"
+            "鉴权 Authorization: Bearer {token}；返回 audio/wav 二进制。"
+            "健康检查 GET {base_url}{health_path}，令牌错误返回 401。"
+            "可选加速：POST {base_url}{warmup_path} 预加载模型、POST {base_url}{release_path} 释放内存。"
+        ),
+    ),
 }
 
 

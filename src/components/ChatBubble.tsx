@@ -22,11 +22,14 @@ import {
   Save,
   Search,
   Terminal,
+  Volume2,
   Wrench,
   type LucideIcon,
 } from 'lucide-react'
 import type { ChatBubble as ChatBubbleType } from '@/types'
 import { useUIStore } from '@/stores/uiStore'
+import { useAppStore } from '@/stores/appStore'
+import { speakText } from '@/services/speech'
 import { useWorkspaceStore, workspaceTarget } from '@/stores/workspaceStore'
 import { displayAttachmentName, isPastedImagePath, parseMessageAttachments } from '@/utils/messageAttachments'
 import ImagePreview from './ImagePreview'
@@ -484,7 +487,7 @@ function formatMessageTime(timestamp?: number): string {
   return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
 }
 
-function MessageMeta({ content, timestamp, canEdit, onEdit, eventIds, canFork, onFork }: {
+function MessageMeta({ content, timestamp, canEdit, onEdit, eventIds, canFork, onFork, assistant = false }: {
   content: string
   timestamp?: number
   canEdit?: boolean
@@ -492,8 +495,10 @@ function MessageMeta({ content, timestamp, canEdit, onEdit, eventIds, canFork, o
   eventIds?: string[]
   canFork?: boolean
   onFork?: () => void
+  assistant?: boolean
 }) {
   const [copied, setCopied] = useState(false)
+  const speechEnabled = useAppStore((state) => state.config?.ui?.speech_enabled) !== false
 
   const handleCopy = async () => {
     await navigator.clipboard.writeText(content)
@@ -512,6 +517,12 @@ function MessageMeta({ content, timestamp, canEdit, onEdit, eventIds, canFork, o
         <span className="message-meta__copy-icon" aria-hidden="true" />
         <span>{copied ? '已复制' : '复制'}</span>
       </button>
+      {assistant && speechEnabled && content && (
+        <button className="message-meta__speak" onClick={() => void speakText(content)} title="朗读这条回复" aria-label="朗读这条回复">
+          <Volume2 size={12} />
+          <span>朗读</span>
+        </button>
+      )}
       {canFork && (
         <button className="message-meta__fork" onClick={onFork} title="在新会话中分支" aria-label="在新会话中分支">
           <GitBranch size={12} />
@@ -536,7 +547,7 @@ function ChatBubbleInner({ bubble, showMeta = true, canEdit, onEdit, canFork, on
     return (
       <div className="bubble bubble--assistant">
         <MarkdownContent content={content} className="bubble__text" />
-        {showMeta && !bubble.loading && <MessageMeta content={bubble.content} timestamp={bubble.created_at} eventIds={bubble.event_ids} canFork={canFork} onFork={onFork} />}
+        {showMeta && !bubble.loading && <MessageMeta content={bubble.content} timestamp={bubble.created_at} eventIds={bubble.event_ids} canFork={canFork} onFork={onFork} assistant />}
       </div>
     )
   }
@@ -687,9 +698,9 @@ function ToolCard({ bubble }: { bubble: ChatBubbleType }) {
       {expanded && (bubble.tool_args || bubble.tool_result) && (
         <div className="process-item__body process-item__body--tool">
           {bubble.tool_args && <><span className="process-item__label">参数</span><pre>{bubble.tool_args}</pre></>}
-          {bubble.attachments?.length ? <ContentImages parts={bubble.attachments}/> : null}
           {bubble.tool_result && <><span className="process-item__label">结果</span><pre>{bubble.tool_result}</pre></>}
           {truncated && <span className="process-item__truncated">已截断，共 {bubble.tool_result_chars} 字符</span>}
+          {bubble.attachments?.length ? <ContentImages parts={bubble.attachments}/> : null}
           {memoryTool && <button className="process-item__memory-link" onClick={() => openMemoryActivity(memoryJobId)}>查看记忆 Agent 执行记录</button>}
         </div>
       )}

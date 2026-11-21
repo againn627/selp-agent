@@ -401,6 +401,10 @@ export function warmupService(kind: string): Promise<{ ok: boolean; error?: stri
 export function releaseService(kind: string): Promise<{ ok: boolean; error?: string; detail?: Record<string, unknown> }> {
   return post(`/api/services/${kind}/release`, {})
 }
+/** 文字转语音：返回 base64 编码的 WAV，由调用方解码成 Blob 播放。 */
+export function speak(kind: string, text: string): Promise<{ audio: string; content_type: string }> {
+  return post(`/api/services/${kind}/speech`, { text })
+}
 
 export const listInteractions = (sessionId: string) => get<{requests: import('@/types').InteractionRequest[]}>(`/api/sessions/${sessionId}/interactions`)
 export interface PendingInteraction { id: string; session_id: string; title: string; created_at: number }
@@ -455,6 +459,42 @@ export function setRemoteTtl(hours: number): Promise<RemoteConfig> {
 export function getRemotePairing(): Promise<RemotePairing> {
   return get('/api/remote/pairing')
 }
+
+// ─── 远程访问：IPv6 直连（DDNS + 内置 Caddy）───
+export interface DdnsConfig {
+  domain: string
+  rr: string
+  has_access_key: boolean
+  access_key_id: string
+}
+export interface DdnsStatus {
+  enabled: boolean
+  ipv6: string
+  action: string
+  error: string
+  updated_at: number
+}
+export interface CaddyConfig { domain: string; port: number }
+export interface CaddyStatus {
+  configured: boolean
+  running: boolean
+  pid: number | null
+  address: string
+  port: number
+  log_path: string
+}
+export const getDdnsConfig = () => get<DdnsConfig>('/api/remote/ddns/config')
+export const setDdnsConfig = (v: { domain: string; rr: string; access_key_id: string; access_key_secret: string }) =>
+  put<DdnsConfig>('/api/remote/ddns/config', v)
+export const clearDdnsConfig = () => del<{ ok: boolean }>('/api/remote/ddns/config')
+export const getDdnsStatus = () => get<DdnsStatus>('/api/remote/ddns/status')
+export const refreshDdns = () => post<DdnsStatus>('/api/remote/ddns/refresh')
+export const detectIpv6 = () => get<{ ok: boolean; ipv6?: string; error?: string }>('/api/remote/ipv6')
+export const getCaddyConfig = () => get<CaddyConfig>('/api/remote/caddy/config')
+export const setCaddyConfig = (v: CaddyConfig) => put<CaddyConfig>('/api/remote/caddy/config', v)
+export const getCaddyStatus = () => get<CaddyStatus>('/api/remote/caddy/status')
+export const startCaddy = (backendPort?: number) => post<CaddyStatus>('/api/remote/caddy/start', { backend_port: backendPort })
+export const stopCaddy = () => post<CaddyStatus>('/api/remote/caddy/stop', {})
 
 export const listCredentials = () => get<{credentials: import('@/types').Credential[]}>('/api/credentials')
 export const getCredential = (id: string) => get<import('@/types').Credential>(`/api/credentials/${id}`)

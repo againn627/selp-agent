@@ -216,6 +216,17 @@ try {
     } else {
         Write-Host "[4/5 Building mobile PWA] skipped: $appProject not found" -ForegroundColor Yellow
     }
+    # IPv6 直连依赖内置 Caddy（带阿里云 DNS 插件）；缺失则先下载一次。
+    $caddyExe = Join-Path $repoRoot "selp_agent\vendor\caddy.exe"
+    if (-not (Test-Path -LiteralPath $caddyExe)) {
+        Write-Host "[Caddy] 未找到内置 Caddy，正在下载（首次较慢）..."
+        $fetchScript = Join-Path $repoRoot "scripts\fetch-caddy.ps1"
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $fetchScript
+        if (-not (Test-Path -LiteralPath $caddyExe)) {
+            throw "无法获取内置 Caddy（caddy.exe），无法打出支持 IPv6 直连的安装包。请手动下载后放到 selp_agent/vendor/caddy.exe"
+        }
+    }
+
     Invoke-BuildStep $pythonInfo.Cmd @($pythonInfo.Args + @(
         "-m", "PyInstaller", "--noconfirm", "--clean",
         "--distpath", "dist-backend", "--workpath", "build/backend",

@@ -25,7 +25,7 @@ const TABS: { key: SettingsTab; label: string }[] = [
   { key: 'skills', label: '技能' },
   { key: 'providers', label: '提供商' },
   { key: 'credentials', label: '密码' },
-  { key: 'speech', label: '语音输入' },
+  { key: 'speech', label: '语音' },
   { key: 'remote', label: '远程访问' },
   { key: 'runtime', label: '运行环境' },
   { key: 'archived', label: '已归档会话' },
@@ -81,6 +81,7 @@ export default function SettingsPanel() {
   const [memoryProjectId, setMemoryProjectId] = useState('')
   const [memoryScope, setMemoryScope] = useState<MemoryTab>('global')
   const [memoryToggleSaving, setMemoryToggleSaving] = useState(false)
+  const [speechToggleSaving, setSpeechToggleSaving] = useState(false)
   const [memoryDrafts, setMemoryDrafts] = useState<Record<MemoryScope, string>>({ global: '', project: '' })
   const [memoryLoading, setMemoryLoading] = useState(false)
   const [memorySaving, setMemorySaving] = useState<MemoryScope | null>(null)
@@ -133,6 +134,8 @@ export default function SettingsPanel() {
       void fetchConfig()
         .catch(() => setGeneralError('无法获取通用配置'))
         .finally(() => setGeneralLoading(false))
+    } else if (settingsOpen && settingsTab === 'speech') {
+      void fetchConfig().catch(() => undefined)
     }
   }, [settingsOpen, settingsTab, fetchConfig])
 
@@ -281,6 +284,18 @@ export default function SettingsPanel() {
       setMemoryError(error instanceof Error ? error.message : '无法保存记忆')
     } finally {
       setMemorySaving(null)
+    }
+  }
+
+  const handleSpeechToggle = async (enabled: boolean) => {
+    setSpeechToggleSaving(true)
+    try {
+      await saveAppConfig({ ui: { speech_enabled: enabled } })
+      showNotice(enabled ? '语音功能已开启' : '语音功能已关闭，输入与播报按钮已隐藏')
+    } catch (reason) {
+      showNotice(reason instanceof Error ? reason.message : '切换语音功能失败', 'error')
+    } finally {
+      setSpeechToggleSaving(false)
     }
   }
 
@@ -593,7 +608,24 @@ export default function SettingsPanel() {
             />
           )}
 
-          {settingsTab === 'speech' && <ServiceSettings kind="asr" />}
+          {settingsTab === 'speech' && (
+            <div className="settings-section">
+              <label className="memory-auto-toggle">
+                <span className="memory-auto-toggle__copy">
+                  <strong>启用语音功能</strong>
+                  <small>关闭后，语音输入与语音播报按钮都会隐藏</small>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={config?.ui?.speech_enabled !== false}
+                  disabled={speechToggleSaving}
+                  onChange={(event) => { void handleSpeechToggle(event.target.checked) }}
+                />
+                <span className="memory-auto-toggle__switch" aria-hidden="true" />
+              </label>
+              <ServiceSettings kind="asr" />
+            </div>
+          )}
 
           {settingsTab === 'runtime' && (
             <RuntimeSettings

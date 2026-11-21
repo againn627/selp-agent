@@ -64,8 +64,58 @@ def store_image(path: Path) -> Path:
     if path.stat().st_size > MAX_IMAGE_BYTES:
         raise AttachmentError(f"图片超过 {MAX_IMAGE_BYTES // 1024 // 1024} MB 限制: {path}")
     data = path.read_bytes()
+    return store_image_bytes(data, path.suffix.lower())
+
+
+def store_image_bytes(data: bytes, suffix: str = ".png", *, name_hint: str = "") -> Path:
+    """把图片字节按 sha256 去重落盘到 attachments/，返回稳定路径。
+
+    read_image 下载远程图片后走这里，避免为了落盘先写临时文件。
+    """
+    if not data:
+        raise AttachmentError("图片内容为空")
+    if len(data) > MAX_IMAGE_BYTES:
+        raise AttachmentError(f"图片超过 {MAX_IMAGE_BYTES // 1024 // 1024} MB 限制: {name_hint}")
+    ext = suffix.lower() if suffix.lower() in IMAGE_EXTENSIONS else ".png"
     ATTACHMENTS_DIR.mkdir(parents=True, exist_ok=True)
-    target = ATTACHMENTS_DIR / f"{hashlib.sha256(data).hexdigest()}{path.suffix.lower()}"
+    target = ATTACHMENTS_DIR / f"{hashlib.sha256(data).hexdigest()}{ext}"
     if not target.exists():
         target.write_bytes(data)
     return target
+
+
+def fetch_image_url(url: str, timeout: float = 20.0) -> Path:
+    """下载远程图片到 attachments/，返回本地路径。
+
+    只支持 http/https；靠 content-type 判定真实格式，忽略 URL 后缀（很多图片
+    CDN 的路径不带扩展名）。大小超过上限直接拒绝，避免把大文件拉进内存。
+    """
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(url)
+    if parts.scheme not in {"http", "https"} or not parts.netloc:
+        raise AttachmentError(f"不是有效的图片地址: {url}")
+    import httpx
+
+    suffix = Path(parts.path).suffix.lower()
+    if suffix not in IMAGE_EXTENSIONS:
+        suffix = ".png"
+    try:
+        with httpx.stream("GET", url, timeout=timeout, follow_redirects=True,
+                          headers={"User-Agent": "Mozilla/5.0 (compatible; SelpAgent/0.1)"}) as response:
+            response.raise_for_status()
+            ctype = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            ctype_suffix = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp",
+                            "image/gif": ".gif", "image/bmp": ".bmp"}.get(ctype)
+            if ctype_suffix:
+                suffix = ctype_suffix
+            body = bytearray()
+            for chunk in response.iter_bytes():
+                body.extend(chunk)
+                if len(body) > MAX_IMAGE_BYTES:
+                    raise AttachmentError(f"图片超过 {MAX_IMAGE_BYTES // 1024 // 1024} MB 限制: {url}")
+    except AttachmentError:
+        raise
+    except Exception as exc:
+        raise AttachmentError(f"下载图片失败: {exc}") from exc
+    return store_image_bytes(bytes(body), suffix, name_hint=url)

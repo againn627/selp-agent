@@ -37,6 +37,8 @@ export default function App() {
   const [sessions, setSessions] = useState<Session[]>([])
   const [providers, setProviders] = useState<Provider[]>([])
   const [activeModel, setActiveModel] = useState<ActiveModel | null>(null)
+  /** 语音模块总开关：关闭时隐藏语音输入与播报按钮。默认开，兼容老配置。 */
+  const [speechEnabled, setSpeechEnabled] = useState(true)
   const [draft, setDraft] = useState<DraftState>({ projectId: null, newProject: null })
   const [bootError, setBootError] = useState('')
   const [listLoading, setListLoading] = useState(false)
@@ -74,6 +76,11 @@ export default function App() {
     const r = await api.listProjects()
     setProjects(r.projects)
     return r.projects
+  }, [])
+
+  const refreshConfig = useCallback(async () => {
+    const cfg = await api.getConfig()
+    setSpeechEnabled(cfg.ui?.speech_enabled !== false)
   }, [])
 
   const refreshProviders = useCallback(async () => {
@@ -190,11 +197,12 @@ export default function App() {
     if (!authed) return
     void refreshProjects().catch((e) => setBootError(e instanceof Error ? e.message : String(e)))
     void refreshProviders().catch(() => undefined)
+    void refreshConfig().catch(() => undefined)
     setListLoading(true)
     void refreshSessions()
       .catch((e) => setBootError(e instanceof Error ? e.message : String(e)))
       .finally(() => setListLoading(false))
-  }, [authed, refreshSessions, refreshProjects, refreshProviders])
+  }, [authed, refreshSessions, refreshProjects, refreshProviders, refreshConfig])
 
   /** 任务结果到达：发通知 + 记未读。标题从会话列表查，查不到回退默认文案。 */
   const handleRunOutcome = useCallback((event: GlobalEvent, outcome: 'completed' | 'error' | 'cancelled') => {
@@ -230,6 +238,7 @@ export default function App() {
       void refreshProjects().catch(() => undefined)
       void refreshSessions().catch(() => undefined)
       void refreshProviders().catch(() => undefined)
+      if (type === 'config.changed') void refreshConfig().catch(() => undefined)
       return
     }
     if (type.startsWith('project.')) {
@@ -248,7 +257,7 @@ export default function App() {
     if (route.name === 'task' && event.session_id === route.sessionId && type.startsWith('run.')) {
       void task.syncExternalRun(typeof event.run_id === 'string' ? event.run_id : undefined)
     }
-  }, [refreshSessions, refreshProjects, refreshProviders, route, task, handleRunOutcome])
+  }, [refreshSessions, refreshProjects, refreshProviders, refreshConfig, route, task, handleRunOutcome])
 
   useGlobalEvents(authed, handleGlobalEvent)
 
@@ -571,6 +580,7 @@ export default function App() {
           providers={providers}
           activeModel={activeModel}
           draftProjectLabel={draftProjectLabel}
+          speechEnabled={speechEnabled}
           task={task}
           onBack={openSessions}
           onPickProject={(projectId) => setDraft({ projectId, newProject: null })}

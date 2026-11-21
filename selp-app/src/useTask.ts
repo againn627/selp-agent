@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import * as api from './api'
 import type { AgentEvent, HistoryMessage, Session, TimelineItem } from './types'
 import { normalizeToolName, argsPreview, toolDisplay, toolSummary, isToolFailed } from './tools'
+import { loadTimelineCache, saveTimelineCache } from './sessionCache'
 
 type Phase = 'idle' | 'loading' | 'streaming' | 'reconnecting' | 'done'
 
@@ -194,6 +195,16 @@ export function useTask({
 
   useEffect(() => { aliveRef.current = true; return () => { aliveRef.current = false } }, [])
 
+  // 任务走到终态时把最终时间线落盘：重进会话先显示这份内容，弱网不用等后端。
+  // loadHistory 里也会缓存历史；这里补一次，覆盖到流式过程中刚产生的最新内容。
+  useEffect(() => {
+    if (phase !== 'done' || !resolvedId) return
+    setItems((current) => {
+      if (current.length) saveTimelineCache(resolvedId, current)
+      return current
+    })
+  }, [phase, resolvedId])
+
   /** 合并一条 SSE 事件到时间线：参数和结果分开存，工具卡才能真正展示两者。 */
   const mergeEvent = useCallback((event: AgentEvent) => {
     if (!aliveRef.current) return
@@ -208,6 +219,9 @@ export function useTask({
       // 接管外部任务后收到活的事件，说明流已经在跑：把“重连中”换成“处理中”。
       setPhase((prev) => (prev === 'reconnecting' ? 'streaming' : prev))
     }
+    // 收到事件证明连接已恢复：清掉失败重试时写下的“重连中/连接中断”临时提示，
+    // 否则任务明明在继续输出，底部却一直挂着旧的“重连中（第 N 次）”。真实错误不动。
+    setError((prev) => (/^(重连中|连接中断)/.test(prev) ? '' : prev))
 
     const mid = typeof event.message_id === 'number' ? event.message_id : null
     if (mid != null) {
@@ -429,6 +443,8 @@ export function useTask({
     const historyItems = historyToItems(messages)
     for (const item of historyItems) if (item.messageId != null) seenMsgIds.current.add(item.messageId)
     setItems(historyItems)
+    // 缓存最终时间线：已完成会话重进时先秒显，弱网不再空白等待。
+    saveTimelineCache(sid, historyItems)
     void loadContext(sid)
   }, [loadContext])
 
@@ -484,16 +500,31 @@ export function useTask({
     localRunIdRef.current = null
     autoAttachedRef.current = null
     setError('')
-    setItems([])
     setReconnectAttempt(0)
     setCompacting(false)
     setResolvedId(sessionId)
     if (sessionId) {
-      setPhase('loading')
-      void loadHistory(sessionId).then(() => setPhase('idle')).catch((e) => {
-        if (aliveRef.current) { setError(e instanceof Error ? e.message : String(e)); setPhase('idle') }
+      // 先读缓存：命中就立刻显示上次内容，避免弱网下空白等待；随后静默拉最新覆盖。
+      const cached = loadTimelineCache(sessionId)
+      if (cached && cached.items.length) {
+        setItems(cached.items)
+        for (const item of cached.items) if (item.messageId != null) seenMsgIds.current.add(item.messageId)
+        setPhase('idle')
+      } else {
+        setItems([])
+        setPhase('loading')
+      }
+      void loadHistory(sessionId).then(() => {
+        if (aliveRef.current && sessionRef.current === sessionId) setPhase('idle')
+      }).catch((e) => {
+        // 有缓存时刷新失败不打扰用户（缓存内容照常显示，可能不是最新）；无缓存才报错。
+        if (aliveRef.current && !(cached && cached.items.length)) {
+          setError(e instanceof Error ? e.message : String(e))
+          setPhase('idle')
+        }
       })
     } else {
+      setItems([])
       setPhase('idle')
     }
     return () => {

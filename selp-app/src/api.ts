@@ -105,6 +105,16 @@ export function warmupService(kind: string): Promise<{ status: string }> {
   return req('POST', `/api/services/${encodeURIComponent(kind)}/warmup`)
 }
 
+/** 通用配置：目前只用到 ui.speech_enabled（语音模块总开关）。 */
+export function getConfig(): Promise<{ ui?: { speech_enabled?: boolean } }> {
+  return req('GET', '/api/config')
+}
+
+/** 文字转语音：返回 base64 编码的 WAV，由调用方解码播放。 */
+export function speak(text: string): Promise<{ audio: string; content_type: string }> {
+  return req('POST', '/api/services/tts/speech', { text })
+}
+
 /* ── 项目 ── */
 
 export function listProjects(): Promise<{ projects: Project[] }> {

@@ -40,6 +40,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "scrim": 45,
             "blur": 16,
         },
+        "speech_enabled": True,
     },
     "memory": {
         "db_path": str(DATABASE_PATH),
@@ -115,6 +116,7 @@ def get_ui_settings(ui_config: dict[str, Any] | None = None) -> dict[str, Any]:
             "blur": bounded("blur", BLUR_MIN, BLUR_MAX, 16),
         },
         "fontScale": font_scale,
+        "speech_enabled": ui.get("speech_enabled", True) is not False,
     }
 
 

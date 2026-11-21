@@ -68,14 +68,19 @@ function MessageAttachments({ items }: { items?: import('../types').ChatAttachme
 /**
  * 消息下方的操作栏：时间、复制，分支挂在本轮的答案上（与桌面端 message-meta 一致）。
  * minimal：过渡回复只留分支按钮，不显示时间/复制（两端都不是给人看的两行字）。
+ * editBlocked：本轮已执行命令/改文件，编辑按钮置灰保留，点击给出提示。
  */
-function MessageMeta({ item, canEdit, onEdit, canFork, onFork, minimal }: {
+function MessageMeta({ item, canEdit, editBlocked, onEdit, onEditBlocked, canFork, onFork, minimal, speechEnabled, onSpeak }: {
   item: TimelineItem
   canEdit: boolean
+  editBlocked?: boolean
   onEdit: (id: number, text: string) => void
+  onEditBlocked?: () => void
   canFork?: boolean
   onFork?: (id: number) => void
   minimal?: boolean
+  speechEnabled?: boolean
+  onSpeak?: (text: string) => void
 }) {
   const [copied, setCopied] = useState(false)
   const copy = async () => {
@@ -94,6 +99,11 @@ function MessageMeta({ item, canEdit, onEdit, canFork, onFork, minimal }: {
           {copied && <span>已复制</span>}
         </button>
       )}
+      {speechEnabled && onSpeak && item.text && (
+        <button className="message-meta__btn" onClick={() => onSpeak(item.text)} title="朗读这条回复" aria-label="朗读这条回复">
+          <Icon name="volume" size={13} />
+        </button>
+      )}
       {canFork && item.messageId != null && (
         <button className="message-meta__btn" onClick={() => onFork?.(item.messageId!)} title="在新会话中分支" aria-label="在新会话中分支">
           <Icon name="fork" size={13} />
@@ -101,6 +111,11 @@ function MessageMeta({ item, canEdit, onEdit, canFork, onFork, minimal }: {
       )}
       {canEdit && item.messageId != null && !item.supplement && (
         <button className="message-meta__btn" onClick={() => onEdit(item.messageId!, item.text)} title="编辑并重新发送" aria-label="编辑并重新发送">
+          <Icon name="edit" size={13} />
+        </button>
+      )}
+      {!canEdit && editBlocked && item.messageId != null && !item.supplement && (
+        <button className="message-meta__btn message-meta__btn--disabled" onClick={() => onEditBlocked?.()} title="已执行命令或修改文件，不能编辑重发" aria-label="已执行命令或修改文件，不能编辑重发">
           <Icon name="edit" size={13} />
         </button>
       )}
@@ -326,9 +341,10 @@ function AgentStep({ item }: { item: TimelineItem }) {
 }
 
 /** 一轮过程：顶部一个状态头（状态 → 用时 → N 个步骤 → 摘要），下面按时间线列步骤。 */
-function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork }: {
+function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onEditBlocked, speechEnabled, onSpeak }: {
   turn: Turn; phase: string; canEdit: boolean; onEdit: (id: number, text: string) => void
-  isLast: boolean; onFork: (id: number) => void
+  isLast: boolean; onFork: (id: number) => void; onEditBlocked: () => void
+  speechEnabled?: boolean; onSpeak?: (text: string) => void
 }) {
   const activeStep = turn.body.some((it) => it.loading)
   const lastIsUser = turn.user && turn.body.length === 0
@@ -347,8 +363,10 @@ function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork }: {
   // 编辑条件与桌面端 ChatPanel 完全一致：最后一轮、非运行中、且整轮工具都在只读白名单内。
   // 否则“编辑重发”会把写文件/执行命令等已产生的副作用再跑一遍。
   const turnTools = turn.body.filter((it) => it.kind === 'tool')
-  const editable = canEdit && !running && isLast && !!turn.user?.messageId
-    && turnTools.every((it) => RETRYABLE_TOOLS.has(it.toolName || ''))
+  const hasSideEffect = turnTools.some((it) => !RETRYABLE_TOOLS.has(it.toolName || ''))
+  const editable = canEdit && !running && isLast && !!turn.user?.messageId && !hasSideEffect
+  // 最后一轮、任务已结束，但桌面端已执行命令/改文件 → 编辑按钮置灰保留，点击给提示。
+  const editBlocked = canEdit && !running && isLast && !!turn.user?.messageId && hasSideEffect
   // 分支只受本轮是否在运行影响：历史轮照常可分支（与桌面端 canFork=!active 一致）。
   const forkable = !running
   // 与桌面端 TurnProcess 一致：默认展开，用户可手动收起；补充跟随一起收起。
@@ -374,7 +392,7 @@ function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork }: {
             {turn.user.text && <div className="bubble__text">{turn.user.text}</div>}
             <MessageAttachments items={turn.user.attachments} />
           </div>
-          <MessageMeta item={turn.user} canEdit={editable} onEdit={onEdit} />
+          <MessageMeta item={turn.user} canEdit={editable} editBlocked={editBlocked} onEdit={onEdit} onEditBlocked={onEditBlocked} />
         </div>
       )}
 
@@ -425,6 +443,8 @@ function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork }: {
                     item={unit.answer}
                     canEdit={false}
                     onEdit={onEdit}
+                    speechEnabled={speechEnabled}
+                    onSpeak={onSpeak}
                     // 分支挂在模型回复下面（与桌面端 TurnProcess 把 canFork 传给 answer 一致）。
                     canFork={forkable}
                     onFork={onFork}
@@ -446,16 +466,20 @@ interface TimelineProps {
   phase: string
   busy: boolean
   onEdit?: (messageId: number, text: string) => void
+  onEditBlocked?: () => void
   onFork?: (messageId: number) => void
+  speechEnabled?: boolean
+  onSpeak?: (text: string) => void
 }
 
-export function Timeline({ items, phase, busy, onEdit, onFork }: TimelineProps) {
+export function Timeline({ items, phase, busy, onEdit, onEditBlocked, onFork, speechEnabled, onSpeak }: TimelineProps) {
   const turns = useMemo(() => groupTurns(items), [items])
   // 只有最后一轮的助手答复才带复制/时间，中间过渡正文只在展开区域按正文渲染。
   const canEdit = !busy && Boolean(onEdit)
   return <>{turns.map((turn, idx) => (
     <TurnBlock key={turn.key} turn={turn} phase={phase} canEdit={canEdit} onEdit={onEdit!}
-      isLast={idx === turns.length - 1} onFork={onFork!} />
+      isLast={idx === turns.length - 1} onFork={onFork!} onEditBlocked={onEditBlocked || (() => {})}
+      speechEnabled={speechEnabled} onSpeak={onSpeak} />
   ))}</>
 }
 

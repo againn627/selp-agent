@@ -8,11 +8,18 @@ IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 
 
-def image_data_url(path_text: str) -> str | None:
+def image_data_url(path_text: str, *, resize: bool = True) -> str | None:
     path = Path(path_text).expanduser()
     try:
         if path.suffix.lower() not in IMAGE_EXTENSIONS or not path.is_file() or path.stat().st_size > MAX_IMAGE_BYTES:
             return None
+        # 发模型前降分辨率：视觉 token 按像素计费，大图先缩到长边 <=1024。
+        # Pillow 不可用或缩略失败时 resize_image 回退原路径，不影响发送。
+        # resize=False 用于已经按单元格拼好的合并图，避免整张再被缩一次、每格变得过小。
+        if resize:
+            from .vision_image import available, resize_image
+            if available():
+                path = resize_image(str(path))
         mime = mimetypes.guess_type(path.name)[0] or "image/png"
         return f"data:{mime};base64,{base64.b64encode(path.read_bytes()).decode('ascii')}"
     except OSError:
@@ -21,11 +28,32 @@ def image_data_url(path_text: str) -> str | None:
 
 def render_content(text: str, parts: list[dict] | None = None) -> str | list[dict]:
     result = [{"type": "text", "text": text or "请查看附件。"}]
-    for part in parts or []:
-        path = part.get("path", "")
-        if part.get("type") == "image":
-            url = image_data_url(path)
-            result.append({"type": "image_url", "image_url": {"url": url}} if url else {"type": "text", "text": f"图片不可用：{path}"})
-        elif part.get("type") in {"file", "directory"}:
-            result.append({"type": "text", "text": f"{part['type']}：{path}"})
+    parts = parts or []
+
+    # 多张图片默认合成一张（降分辨率 + 序号），大幅降低发送张数与视觉 token。
+    # 合并只影响发送副本，不改 attachments 本身；Pillow 不可用/合并失败时回退逐张。
+    image_paths = [p.get("path", "") for p in parts if p.get("type") == "image" and p.get("path")]
+    # read_image 传 merge=false 时给附件打 no_merge 标记；模型明确要逐张看就别再合并。
+    no_merge = any(p.get("no_merge") for p in parts)
+    merged_url = None
+    if len(image_paths) >= 2 and not no_merge:
+        from .vision_image import available, merge_images
+        if available():
+            merged = merge_images(image_paths)
+            if merged is not None:
+                merged_url = image_data_url(str(merged), resize=False)
+
+    emitted_images = False
+    for part in parts:
+        kind = part.get("type")
+        if kind == "image":
+            if merged_url is not None:
+                if not emitted_images:
+                    result.append({"type": "image_url", "image_url": {"url": merged_url}})
+                    emitted_images = True
+                continue
+            url = image_data_url(part.get("path", ""))
+            result.append({"type": "image_url", "image_url": {"url": url}} if url else {"type": "text", "text": f"图片不可用：{part.get('path', '')}"})
+        elif kind in {"file", "directory"}:
+            result.append({"type": "text", "text": f"{kind}：{part['path']}"})
     return result if parts else text

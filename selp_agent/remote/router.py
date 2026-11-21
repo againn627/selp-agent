@@ -19,15 +19,17 @@ import time
 import urllib.request
 from typing import Any
 
-from fastapi import APIRouter, Header, Query, Request
+from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from . import auth
 from . import state as listen_state
+from . import ddns, caddy_manager
 from .event_hub import hub
 from .. import global_events
 from .._backend_ref import get_backend
+from ..config import USER_DATA_DIR
 
 remote_router = APIRouter(prefix="/remote", tags=["remote"])
 admin_router = APIRouter(prefix="/api/remote", tags=["remote-admin"])
@@ -54,6 +56,22 @@ class TtlReq(BaseModel):
 
 class PublicUrlReq(BaseModel):
     url: str
+
+
+class DdnsConfigReq(BaseModel):
+    domain: str
+    rr: str
+    access_key_id: str
+    access_key_secret: str
+
+
+class CaddyConfigReq(BaseModel):
+    domain: str
+    port: int = 443
+
+
+class CaddyStartReq(BaseModel):
+    backend_port: int | None = None
 
 
 # ── /remote/auth/* 唯一鉴权入口 ───────────────────
@@ -291,3 +309,93 @@ def admin_check_public_url() -> dict[str, Any]:
 def admin_set_ttl(req: TtlReq) -> dict[str, Any]:
     auth.set_ttl(req.hours)
     return auth.get_config()
+
+
+# ── IPv6 直连：DDNS + 内置 Caddy ───────────────────
+
+@admin_router.get("/ddns/config")
+def admin_ddns_config() -> dict[str, Any]:
+    """读取 DDNS 配置（Secret 不回传，只回传是否已设置）。"""
+    return ddns.get_config()
+
+
+@admin_router.put("/ddns/config")
+def admin_ddns_set_config(req: DdnsConfigReq) -> dict[str, Any]:
+    """保存 DDNS 配置（域名/主机记录/AccessKey）。Secret 以 secret 结尾自动 DPAPI 加密。"""
+    try:
+        ddns.set_config(req.domain, req.rr, req.access_key_id, req.access_key_secret)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return ddns.get_config()
+
+
+@admin_router.delete("/ddns/config")
+def admin_ddns_clear_config() -> dict[str, Any]:
+    ddns.clear_config()
+    return {"ok": True}
+
+
+@admin_router.get("/ddns/status")
+def admin_ddns_status() -> dict[str, Any]:
+    return ddns.get_state()
+
+
+@admin_router.post("/ddns/refresh")
+def admin_ddns_refresh() -> dict[str, Any]:
+    """立即检测公网 IPv6 并更新 DNS。失败信息返回给前端展示，不抛 500。"""
+    try:
+        return ddns.refresh_once()
+    except Exception as exc:
+        return {"enabled": True, "error": str(exc) or exc.__class__.__name__}
+
+
+@admin_router.get("/caddy/config")
+def admin_caddy_config() -> dict[str, Any]:
+    return caddy_manager.get_config()
+
+
+@admin_router.put("/caddy/config")
+def admin_caddy_set_config(req: CaddyConfigReq) -> dict[str, Any]:
+    try:
+        caddy_manager.set_config(req.domain, req.port)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return caddy_manager.get_config()
+
+
+@admin_router.get("/caddy/status")
+def admin_caddy_status() -> dict[str, Any]:
+    return caddy_manager.status()
+
+
+@admin_router.post("/caddy/start")
+def admin_caddy_start(req: CaddyStartReq) -> dict[str, Any]:
+    """启动内置 Caddy：用 DDNS 里保存的 AccessKey 走 DNS challenge 签证书。"""
+    cfg = ddns.get_config()
+    raw = ddns._config().get_module(ddns.MODULE).get(ddns.KEY_DDNS) or {}
+    backend_port = int(req.backend_port or 6790)
+    # 开发态监听 6791，安装态 6790；未显式传入时按运行时端口推断
+    if req.backend_port is None:
+        runtime = listen_state.get_runtime_listen()
+        backend_port = int(runtime.get("port") or os.environ.get("SELPA_BACKEND_PORT") or 6790)
+    try:
+        return caddy_manager.start(
+            backend_port, str(raw.get("access_key_id") or ""),
+            str(raw.get("access_key_secret") or ""),
+        )
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@admin_router.post("/caddy/stop")
+def admin_caddy_stop() -> dict[str, Any]:
+    return caddy_manager.stop()
+
+
+@admin_router.get("/ipv6")
+def admin_detect_ipv6() -> dict[str, Any]:
+    """检测本机是否有公网 IPv6（设置页引导用）。"""
+    try:
+        return {"ok": True, "ipv6": ddns.detect_public_ipv6()}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc) or exc.__class__.__name__}

@@ -203,8 +203,16 @@ async def lifespan(app: FastAPI):
     set_backend(backend)
     backend.memory_jobs.start()
     shared_runtime.start_background_install()
+    # IPv6 DDNS 后台刷新（未配置时线程会低频空转，不产生外部请求）
+    from .remote.ddns import start_loop as _start_ddns
+    from .remote.caddy_manager import stop as _stop_caddy
+    _start_ddns()
     get_logger("selp_agent.server").info("后端服务启动完成")
     yield
+    try:
+        _stop_caddy()
+    except Exception:
+        pass
     backend.services.shutdown()
     backend.run_manager.cancel_all()
     shared_background_processes.stop_all()

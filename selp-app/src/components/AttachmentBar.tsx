@@ -3,6 +3,7 @@ import type { ChatAttachment } from '../attachments'
 import { previewUrl, uploadFile } from '../attachments'
 import { DirectoryPicker } from './DirectoryPicker'
 import { ActionSheet } from './Sheet'
+import { ImageLightbox } from './ImageLightbox'
 import { Icon } from '../icons'
 import { startRecording, speechToText, type Recorder } from '../services/recorder'
 
@@ -14,6 +15,8 @@ export interface AttachmentToolsOptions {
   /** 上传/录音提示。 */
   onNotice?: (text: string, kind?: 'error' | 'info' | 'success') => void
   disabled?: boolean
+  /** 语音模块总开关：关闭时不渲染麦克风按钮。 */
+  speechEnabled?: boolean
 }
 
 export interface AttachmentTools {
@@ -32,12 +35,13 @@ export interface AttachmentTools {
  * 让「附件」排进工具栏最左、「语音」挨着发送，chips 留在输入框下方。
  */
 export function useAttachmentTools({
-  attachments, onChange, onTranscribe, onNotice, disabled,
+  attachments, onChange, onTranscribe, onNotice, disabled, speechEnabled = true,
 }: AttachmentToolsOptions): AttachmentTools {
   const [menuOpen, setMenuOpen] = useState(false)
   const [pcPickerOpen, setPcPickerOpen] = useState(false)
   const [recording, setRecording] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
+  const [preview, setPreview] = useState<ChatAttachment | null>(null)
   const recorderRef = useRef<Recorder | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const cameraRef = useRef<HTMLInputElement>(null)
@@ -95,9 +99,16 @@ export function useAttachmentTools({
       {attachments.map((item, index) => (
         <span className="attach-chip" key={`${item.path || item.name}-${index}`}>
           {item.type === 'image' && item.preview
-            ? <img src={item.preview} alt={item.name} className="attach-chip__thumb" />
+            ? <img
+                src={item.preview}
+                alt={item.name}
+                className="attach-chip__thumb"
+                onClick={() => setPreview(item)}
+              />
             : <Icon name={item.type === 'directory' ? 'folder' : 'file'} size={15} />}
-          <span className="attach-chip__name">{item.uploading ? '上传中…' : item.name}</span>
+          <span className="attach-chip__name" onClick={() => item.type === 'image' && item.preview && setPreview(item)}>
+            {item.uploading ? '上传中…' : item.name}
+          </span>
           {!item.uploading && (
             <button className="attach-chip__remove" onClick={() => remove(item)} aria-label="移除附件">
               <Icon name="x" size={12} />
@@ -120,7 +131,7 @@ export function useAttachmentTools({
     </button>
   )
 
-  const micButton: ReactNode = (
+  const micButton: ReactNode = !speechEnabled ? null : (
     <button
       className={`composer__tool composer__tool--mic ${recording ? 'composer__tool--recording' : ''} ${transcribing ? 'composer__tool--transcribing' : ''}`}
       onClick={() => void toggleRecord()}
@@ -134,6 +145,7 @@ export function useAttachmentTools({
 
   const overlays: ReactNode = (
     <>
+      {/* 手机文件入口：系统文件选择器里就能进相册，长按可多选。 */}
       <input ref={fileRef} type="file" multiple hidden onChange={(e) => { void addFiles(e.target.files); e.target.value = '' }} />
       <input ref={cameraRef} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { void addFiles(e.target.files); e.target.value = '' }} />
 
@@ -141,8 +153,8 @@ export function useAttachmentTools({
         open={menuOpen}
         title="添加附件"
         items={[
-          { key: 'file', label: '手机文件', icon: 'file' },
-          { key: 'camera', label: '拍照 / 相册', icon: 'eye' },
+          { key: 'file', label: '手机文件 / 相册', icon: 'file' },
+          { key: 'camera', label: '拍照', icon: 'eye' },
           { key: 'pc', label: '电脑上的文件', icon: 'database' },
         ]}
         onClose={() => setMenuOpen(false)}
@@ -162,6 +174,9 @@ export function useAttachmentTools({
           onChange((prev) => [...prev, { type: type === 'file' ? 'file' : 'directory', path, name }])
         }}
       />
+      {preview?.preview && (
+        <ImageLightbox src={preview.preview} name={preview.name} onClose={() => setPreview(null)} />
+      )}
     </>
   )
 

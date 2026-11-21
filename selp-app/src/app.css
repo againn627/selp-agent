@@ -238,6 +238,10 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .section-head__action:active { background: var(--bg-hover); color: var(--blue); }
 .section-head--sub { padding-top: 20px; }
 
+/* 最近：跨项目按最后对话时间倒序，行样式与项目列表共用 session-row；底部加一道分隔。 */
+.recent-block { border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+.recent-block__list { padding-top: 2px; }
+
 .empty-state { padding: 24px 16px 10px; }
 .empty-state__title { margin: 0; color: var(--text-sub); font-size: 16px; font-weight: 600; }
 .empty-state__text { margin: 6px 0 0; color: var(--text-placeholder); font-size: 14px; line-height: 1.65; }
@@ -519,6 +523,9 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   color: var(--text-placeholder);
 }
 .message-meta__btn:active { background: var(--bg-hover); color: var(--blue); }
+/* 已执行命令/改文件时，编辑按钮置灰保留，点击弹提示说明为何不能编辑重发。 */
+.message-meta__btn--disabled { opacity: .45; }
+.message-meta__btn--disabled:active { background: transparent; color: var(--text-placeholder); }
 
 /* 过程聚合：默认折叠成一行摘要，展开后是步骤列表（对齐桌面端 process-group）。 */
 .process-group { width: 100%; color: var(--text-dim); }
@@ -755,6 +762,8 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 /* 补充模式：这一排只留「取消 / 确认补充 / 语音 / 停止」，禁止按钮压缩换行，整体靠右。 */
 .composer__bar--supplement { gap: 8px; }
 .composer__bar--supplement .composer__ghost { flex: none; white-space: nowrap; padding: 0 14px; }
+/* 运行中右侧操作组（取消/确认补充 + 语音 + 停止）整体靠右，附件留在最左，避免按钮挤到中间。 */
+.composer__bar-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 /* 工具栏图标按钮（附件 + / 语音），与桌面端 Composer 一致：无底、纯图标。 */
 .composer__tool {
   display: grid;
@@ -836,8 +845,8 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   width: 100%;
   min-height: 46px;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  justify-content: flex-start;
+  gap: 12px;
   padding: 0 2px;
   color: var(--text-sub);
   text-align: left;
@@ -1174,21 +1183,47 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .request-field input:focus,
 .request-field textarea:focus,
 .request-field select:focus { border-color: var(--blue); }
-.request-choices { display: flex; flex-wrap: wrap; gap: 8px; }
-.request-choice { padding: 8px 12px; border: 1px solid var(--border-light); border-radius: 999px; background: var(--bg-surface1); color: var(--text-sub); font-size: 14px; }
-.request-choice.is-on { border-color: var(--blue); background: var(--blue-soft); color: var(--blue); }
+/* 选择项平铺成列表，手机上一点即选，替代原生 select 弹窗。 */
+.request-choices { display: flex; flex-direction: column; gap: 8px; }
+.request-choice {
+  display: flex;
+  min-height: 50px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--border-light);
+  border-radius: 12px;
+  background: var(--bg-input);
+  color: var(--text);
+  font-size: 16px;
+  text-align: left;
+}
+.request-choice:active { background: var(--bg-hover); }
+.request-choice.is-on { border-color: var(--blue); background: var(--blue-soft); color: var(--blue); font-weight: 600; }
+.request-choice.is-on::after { content: '✓'; flex: none; font-size: 16px; }
 .request-toggle { display: flex; align-items: center; gap: 10px; min-height: 44px; color: var(--text-sub); font-size: 14px; font-weight: 600; text-align: left; }
 .request-toggle__box { display: grid; width: 20px; height: 20px; flex: none; place-items: center; border: 1px solid var(--border-light); border-radius: 6px; color: #fff; font-size: 13px; }
 .request-toggle.is-on .request-toggle__box { border-color: var(--blue); background: var(--blue); }
 .request-error { margin: 0; color: var(--red); font-size: 13px; }
 
-/* 附件：已选文件 chip（输入框下方） */
+/* 附件：已选文件 chip（输入框上方，一行两个、紧凑） */
 .attach-notice { margin: 4px 2px 0; color: var(--red); font-size: 13px; }
-.attach-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
-.attach-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 4px 8px 4px 5px; border: 1px solid var(--border-light); border-radius: 10px; background: var(--bg-surface1); color: var(--text-sub); font-size: 12px; }
-.attach-chip__thumb { width: 22px; height: 22px; object-fit: cover; border-radius: 5px; }
-.attach-chip__name { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.attach-chip__remove { display: grid; flex: none; place-items: center; width: 16px; height: 16px; border-radius: 50%; color: var(--text-placeholder); }
+.attach-chips { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 8px; }
+.attach-chip { display: flex; min-width: 0; align-items: center; gap: 5px; padding: 4px 5px; border: 1px solid var(--border-light); border-radius: 9px; background: var(--bg-surface1); color: var(--text-sub); font-size: 12px; }
+.attach-chip__thumb { width: 28px; height: 28px; flex: none; object-fit: cover; border-radius: 6px; cursor: pointer; }
+.attach-chip__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attach-chip__name:active { color: var(--blue); }
+.attach-chip__remove { display: grid; flex: none; place-items: center; width: 18px; height: 18px; border-radius: 50%; color: var(--text-placeholder); }
+
+/* 全屏看大图 */
+.lightbox { position: fixed; inset: 0; z-index: 2000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 56px 16px 40px; background: rgba(0, 0, 0, .92); }
+.lightbox__bar { position: absolute; top: 0; left: 0; right: 0; display: flex; height: 56px; align-items: center; justify-content: space-between; gap: 12px; padding: 0 16px; color: #fff; }
+.lightbox__name { overflow: hidden; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
+.lightbox__close { display: grid; width: 40px; height: 40px; flex: none; place-items: center; border-radius: 50%; color: #fff; }
+.lightbox__close:active { background: rgba(255, 255, 255, .18); }
+.lightbox__img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.lightbox__hint { color: rgba(255, 255, 255, .55); font-size: 12px; }
 @keyframes rec-pulse {
   0%, 100% { box-shadow: 0 0 0 0 rgba(220, 53, 69, .45); }
   50% { box-shadow: 0 0 0 7px rgba(220, 53, 69, 0); }

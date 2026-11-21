@@ -60,7 +60,8 @@ export default function InputBar() {
   const createSession = useSessionStore((s) => s.createSession)
   const draftActive = useNewSessionDraftStore((s) => s.active)
   const draftProjectId = useNewSessionDraftStore((s) => s.projectId)
-  const { providers, activeModel, codeBuddyModels, status, projects, currentProjectHashId, switchModel, fetchCodeBuddyModels } = useAppStore()
+  const { providers, activeModel, codeBuddyModels, status, projects, currentProjectHashId, switchModel, fetchCodeBuddyModels, config } = useAppStore()
+  const speechEnabled = config?.ui?.speech_enabled !== false
   const { modelSelectorOpen, toggleModelSelector, closeModelSelector, openSettings, openProjectDialog, showNotice, clearNotice } = useUIStore()
   const composerKey = draftActive ? `draft:${draftProjectId}` : currentSessionId
   const cachedDraft = useComposerDraftStore(s => s.drafts[composerKey])
@@ -875,21 +876,23 @@ export default function InputBar() {
                 </button>
               </div>
             )}
-            <button
-              type="button"
-              className={`input-bar__speech-btn${recording ? ' is-recording' : ''}`}
-              onMouseDown={(event) => { event.preventDefault(); void handleSpeechStart() }}
-              onMouseLeave={() => { if (recording) void finishRecording(false) }}
-              disabled={disabled || transcribing}
-              title={transcribing ? '正在识别' : recording ? '松开结束' : '按住说话'}
-              aria-label={recording ? '松开结束' : '按住说话'}
-            >
-              {transcribing ? (
-                <LoaderCircle size={17} className="input-bar__speech-spin" />
-              ) : (
-                <Mic size={17} />
-              )}
-            </button>
+            {speechEnabled && (
+              <button
+                type="button"
+                className={`input-bar__speech-btn${recording ? ' is-recording' : ''}`}
+                onMouseDown={(event) => { event.preventDefault(); void handleSpeechStart() }}
+                onMouseLeave={() => { if (recording) void finishRecording(false) }}
+                disabled={disabled || transcribing}
+                title={transcribing ? '正在识别' : recording ? '松开结束' : '按住说话'}
+                aria-label={recording ? '松开结束' : '按住说话'}
+              >
+                {transcribing ? (
+                  <LoaderCircle size={17} className="input-bar__speech-spin" />
+                ) : (
+                  <Mic size={17} />
+                )}
+              </button>
+            )}
           </div>
 
           <div className="input-bar__actions">

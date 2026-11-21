@@ -90,6 +90,20 @@ export default function InteractionForm({ sessionId, enabled }: Props) {
         </div>
       </div>
     }
+    if (field.type === 'select') {
+      // 单选直接平铺成按钮组，避免手机上原生 select 弹出难看的滚轮/选择框。
+      return <div className="request-field" key={field.name}>
+        <span className="request-field__label">{label}</span>
+        <div className="request-choices">
+          {field.options?.map((option) => <button
+            type="button"
+            key={option}
+            className={`request-choice ${value === option ? 'is-on' : ''}`}
+            onClick={() => setValue(field.name, option)}
+          >{option}</button>)}
+        </div>
+      </div>
+    }
     if (field.type === 'boolean') {
       return <button type="button" key={field.name} className={`request-toggle ${value ? 'is-on' : ''}`} onClick={() => setValue(field.name, !value)}>
         <span className="request-toggle__box">{value ? '✓' : ''}</span>{label}
@@ -99,12 +113,7 @@ export default function InteractionForm({ sessionId, enabled }: Props) {
       <span className="request-field__label">{label}</span>
       {field.type === 'textarea'
         ? <textarea rows={3} value={String(value ?? '')} onChange={(e) => setValue(field.name, e.target.value)} />
-        : field.type === 'select'
-          ? <select value={String(value ?? '')} onChange={(e) => setValue(field.name, e.target.value)}>
-            <option value="">请选择</option>
-            {field.options?.map((option) => <option key={option} value={option}>{option}</option>)}
-          </select>
-          : <input
+        : <input
             type={field.type === 'number' ? 'number' : field.type === 'password' ? 'password' : 'text'}
             step={field.type === 'number' ? 'any' : undefined}
             autoComplete={field.type === 'password' ? 'off' : undefined}
@@ -133,8 +142,8 @@ export default function InteractionForm({ sessionId, enabled }: Props) {
       title={active?.title || '需要你填写'}
       onClose={() => setActive(null)}
       footer={active && <>
-        <button className="btn btn-ghost" disabled={busy} onClick={() => void respond('cancelled')}>取消请求</button>
-        <button className="btn btn-primary" disabled={busy} onClick={() => void respond('submitted')}>{busy ? '提交中…' : '提交并继续'}</button>
+        <button className="btn btn-ghost sheet__btn" disabled={busy} onClick={() => void respond('cancelled')}>取消请求</button>
+        <button className="btn btn-primary sheet__btn" disabled={busy} onClick={() => void respond('submitted')}>{busy ? '提交中…' : '提交并继续'}</button>
       </>}
     >
       {active && <div className="request-form">

@@ -273,7 +273,7 @@ export interface BackgroundConfig {
 
 export interface AppConfig {
   agent: Record<string, unknown>
-  ui?: { background?: BackgroundConfig; fontScale?: number }
+  ui?: { background?: BackgroundConfig; fontScale?: number; speech_enabled?: boolean }
   memory: {
     db_path?: string
     compact_threshold?: number

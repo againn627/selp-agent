@@ -18,7 +18,7 @@ from .status import CODE_OK
 
 MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 MAX_TEXT_CHARS = 40_000
-MAX_IMAGES = 100
+MAX_IMAGES = 10
 IMAGE_EXTENSIONS = re.compile(r"\.(?:jpe?g|png|webp|gif|svg|avif|bmp|ico|tiff?)$", re.I)
 MAX_ATTEMPTS = 3
 FETCH_DEADLINE = 60
@@ -336,7 +336,7 @@ def _web_fetch_sync(url: str, raw_html: bool = False) -> ToolResult:
 def register_web_tools(registry: ToolRegistry) -> None:
     registry.register(ToolDef(
         name="web_fetch",
-        description="通过 HTTP 抓取网页，返回 JSON：content 为正文（HTML 转 Markdown），images 为页面图片列表（每项含绝对地址 url 和说明 alt，同一张图的不同尺寸只保留一条，不下载图片）。仅在发生跳转时给 url（真实地址），非 Markdown 时给 format，被截断时给 truncated，图片超过 100 张时给 images_total。正文最多 40000 字符。支持文本、JSON、XML；不执行 JavaScript、不共享浏览器登录态。动态页面或 401/403 请使用浏览器；404 请检查地址。临时网络/服务器错误自动有限重试。",
+        description="通过 HTTP 抓取网页，返回 JSON：content 为正文（HTML 转 Markdown），images 为页面图片列表（每项含绝对地址 url 和说明 alt，同一张图的不同尺寸只保留一条，不下载图片）。仅在发生跳转时给 url（真实地址），非 Markdown 时给 format，被截断时给 truncated，图片超过 10 张时给 images_total。正文最多 40000 字符。支持文本、JSON、XML；不执行 JavaScript、不共享浏览器登录态。动态页面或 401/403 请使用浏览器；404 请检查地址。临时网络/服务器错误自动有限重试。",
         parameters={
             "type": "object",
             "properties": {

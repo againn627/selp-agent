@@ -8,6 +8,8 @@ import { ActionSheet, ConfirmSheet, Sheet, type ActionItem } from '../components
 import InteractionForm from '../components/InteractionForm'
 import { useAttachmentTools } from '../components/AttachmentBar'
 import type { ChatAttachment } from '../attachments'
+import { speakText as playSpeech } from '../speech'
+import { loadDraft, saveDraft, clearDraft } from '../sessionCache'
 
 export type TaskSessionAction = 'rename' | 'archive' | 'delete'
 
@@ -72,6 +74,8 @@ interface Props {
   providers: Provider[]
   activeModel: ActiveModel | null
   draftProjectLabel?: string
+  /** 语音模块总开关：关闭时隐藏麦克风与播报按钮。 */
+  speechEnabled: boolean
   task: ReturnType<typeof useTask>
   onBack: () => void
   onPickProject: (projectId: string) => void
@@ -83,9 +87,11 @@ interface Props {
 }
 
 export default function TaskScreen({
-  isDev, session, draft, projects, providers, activeModel, draftProjectLabel, task,
+  isDev, session, draft, projects, providers, activeModel, draftProjectLabel, speechEnabled, task,
   onBack, onPickProject, onCreateProject, onSessionAction, onSwitchModel, onSwitchEffort, onFork,
 }: Props) {
+  // 草稿缓存 key：已存在会话按 id，新会话按当前项目，切会话/切项目互不串。
+  const composerKey = draft ? `draft:${session.project_id || 'default'}` : session.id
   const [text, setText] = useState('')
   const [supplement, setSupplement] = useState('')
   const [attachments, setAttachments] = useState<ChatAttachment[]>([])
@@ -100,8 +106,34 @@ export default function TaskScreen({
   /** 分支前先确认（与桌面端 requestFork 的确认弹窗一致）。 */
   const [forkTarget, setForkTarget] = useState<number | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
+  const timelineRef = useRef<HTMLDivElement>(null)
+  /** 用户是否贴在底部：只有贴底时新步骤才自动跟随，往上翻看时不被拽下去。 */
+  const atBottomRef = useRef(true)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const supplementRef = useRef<HTMLTextAreaElement>(null)
+  /** 保存 effect 上次处理的 key：key 变化当轮跳过保存，避免用上一个会话的旧值覆盖新 key 的草稿。 */
+  const savedKeyRef = useRef<string | null>(null)
+
+  // 切换会话/项目时恢复对应草稿；附件只恢复路径，blob 预览已失效，需要重新添加。
+  useEffect(() => {
+    if (!composerKey) return
+    const cached = loadDraft(composerKey)
+    setText(cached?.text || '')
+    setAttachments((cached?.attachments || []).map((a) => ({ ...a, name: a.name || a.path.split(/[\\/]/).pop() || a.path })))
+    setEditingId(null)
+    setAttachNotice('')
+  }, [composerKey])
+
+  // 输入即存：文本和附件变化都落到本地草稿。
+  // key 刚变化那一轮：先把当前内容存到旧 key（切项目/会话不丢），新 key 等恢复值生效后再写。
+  useEffect(() => {
+    const prevKey = savedKeyRef.current
+    const toRef = (a: ChatAttachment) => ({ type: a.type, path: a.path, name: a.name })
+    if (prevKey && prevKey !== composerKey) saveDraft(prevKey, text, attachments.map(toRef))
+    savedKeyRef.current = composerKey
+    if (!composerKey || prevKey !== composerKey) return
+    saveDraft(composerKey, text, attachments.map(toRef))
+  }, [composerKey, text, attachments])
 
   // 左边缘右滑返回：记录起点，跟手平移整个页面，松手超过阈值就返回。
   const swipeRef = useRef<{ x: number; y: number; active: boolean } | null>(null)
@@ -173,9 +205,19 @@ export default function TaskScreen({
     <span className="sheet__project"><Icon name="folder" size={13} />{projectName}</span>
   )
 
+  // 只有用户本来就贴在底部时才随新步骤滚动；往上翻看历史时保持当前位置。
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+    if (atBottomRef.current) {
+      bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+    }
   }, [task.items.length, task.phase])
+
+  // 实时跟踪用户是否在底部附近（80px 容差），作为上面自动跟随的依据。
+  const onTimelineScroll = () => {
+    const el = timelineRef.current
+    if (!el) return
+    atBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 80
+  }
 
   // 任务结束后收起补充输入区，避免留着一个不会再用的输入框。
   useEffect(() => { if (!busy) setShowSupplement(false) }, [busy])
@@ -214,7 +256,8 @@ export default function TaskScreen({
       return
     }
     // 发不出去（建会话/建项目失败）时把文字与附件退回输入框，不让用户重来一遍。
-    void task.send(value, files).then((ok) => { if (!ok) { setText(value); setAttachments(files) } })
+    const sentKey = composerKey
+    void task.send(value, files).then((ok) => { if (ok) clearDraft(sentKey); else { setText(value); setAttachments(files) } })
   }
 
   const startEdit = (messageId: number, content: string) => {
@@ -244,6 +287,7 @@ export default function TaskScreen({
     setSupplement('')
     setAttachments([])
     setShowSupplement(false)
+    clearDraft(composerKey)
     void task.sendSupplement(value, files)
   }
 
@@ -260,8 +304,14 @@ export default function TaskScreen({
 
   const { chips: attachmentChips, attachButton, micButton, overlays: attachmentOverlays } = useAttachmentTools({
     attachments, onChange: setAttachments, onTranscribe, onNotice: showAttachNotice,
-    disabled: busy && !showSupplement,
+    disabled: busy && !showSupplement, speechEnabled,
   })
+
+  const handleSpeak = (text: string) => {
+    void playSpeech(text).catch((error) => {
+      showAttachNotice(error instanceof Error ? error.message : '语音播报失败')
+    })
+  }
 
   return (
     <div
@@ -284,7 +334,7 @@ export default function TaskScreen({
         </button>
       </header>
 
-      <div className="timeline">
+      <div className="timeline" ref={timelineRef} onScroll={onTimelineScroll}>
         {draft && task.items.length === 0 && (
           <div className="draft-hint">
             <p className="draft-hint__title">描述任务，selp-agent 会在电脑上执行</p>
@@ -294,7 +344,10 @@ export default function TaskScreen({
         {!draft && task.items.length === 0 && (
           <p className="empty-hint">在下面描述任务，selp-agent 会在电脑上执行。</p>
         )}
-        <Timeline items={task.items} phase={task.phase} busy={busy} onEdit={startEdit} onFork={(messageId) => setForkTarget(messageId)} />
+        <Timeline items={task.items} phase={task.phase} busy={busy} onEdit={startEdit}
+          onEditBlocked={() => showAttachNotice('本轮已执行命令或修改文件，不能编辑重发')}
+          onFork={(messageId) => setForkTarget(messageId)}
+          speechEnabled={speechEnabled} onSpeak={handleSpeak} />
         <div ref={bottomRef} />
       </div>
 
@@ -330,6 +383,8 @@ export default function TaskScreen({
           </div>
         )}
         <div className="composer">
+          {/* 附件放文字上方：选中后先看到附件，再看到输入内容。 */}
+          {attachmentChips}
           {busy ? (
             showSupplement ? (
               // 运行中：输入框原地变成「补充」，与桌面端一致，不再弹独立输入框。
@@ -368,7 +423,6 @@ export default function TaskScreen({
             />
           )}
           {attachNotice && <p className="attach-notice">{attachNotice}</p>}
-          {attachmentChips}
           <div className={`composer__bar ${showSupplement ? 'composer__bar--supplement' : ''}`}>
             {/* 附件：参考桌面端放最左；补充时也能带图片，所以补充模式保留。 */}
             {attachButton}
@@ -393,7 +447,8 @@ export default function TaskScreen({
               <button className="composer__ghost" onClick={cancelEdit}>取消编辑</button>
             )}
             {busy ? (
-              <>
+              // 运行中：右侧操作组（取消/确认补充 + 语音 + 停止）整体靠右，附件留在最左。
+              <div className="composer__bar-actions">
                 {showSupplement && (
                   <>
                     <button className="composer__ghost" onClick={() => closeSupplement(true)}>取消</button>
@@ -404,7 +459,7 @@ export default function TaskScreen({
                 <button className="composer__send composer__send--stop" onClick={() => void task.cancel()} aria-label="停止任务">
                   <span className="stop-square" />
                 </button>
-              </>
+              </div>
             ) : (
               <>
                 {micButton}

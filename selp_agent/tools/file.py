@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .base import ToolDef, ToolRegistry, ToolResult
 from .status import CODE_CANCELLED
-from ..attachments import AttachmentError, store_image
+from ..attachments import AttachmentError, fetch_image_url, store_image
 from ..config import resolve_project_path
 from ..memory.file_memory import RULES_PATH
 from ..path_guard import write_blocked
@@ -107,16 +107,53 @@ def _read_file(path: str, lines: int = 200, offset: int = 1, column: int = 1, co
         return ToolResult.error(f"读取失败: {e}")
 
 
-def _read_image(path: str, context=None) -> str | ToolResult:
-    try:
-        p = resolve_project_path(path, (context or {}).get("project"))
-    except ValueError as exc:
-        return ToolResult.error(str(exc))
-    try:
-        stored = store_image(p)
-    except AttachmentError as exc:
-        return ToolResult.error(str(exc))
-    return ToolResult(f"已读取图片：{p}", attachments=[{"type": "image", "path": str(stored), "name": p.name}])
+def _read_image(path: str = "", paths: list[str] | None = None, merge: bool = True, context=None) -> str | ToolResult:
+    """读一张或多张图片交给模型看。
+
+    - path / paths 里每项可以是本地路径，也可以是 http(s) 图片 URL；
+    - 一次最多 8 张；默认 merge=True 合并成一张（像素已降级），最省 token；
+    - 模型读不清时可传 merge=False 逐张看（各自降分辨率，不合并）。
+    """
+    from ..llm.vision_image import available as vision_available, merge_images, resize_image
+
+    sources = [s for s in ([path] if path else []) + list(paths or []) if s]
+    if not sources:
+        return ToolResult.error("请提供 path 或 paths")
+    if len(sources) > 8:
+        return ToolResult.error("一次最多读取 8 张图片；请分批读取")
+
+    resolved: list[Path] = []
+    for source in sources:
+        try:
+            if source.startswith(("http://", "https://")):
+                resolved.append(fetch_image_url(source))
+                continue
+            p = resolve_project_path(source, (context or {}).get("project"))
+            resolved.append(store_image(p))
+        except (ValueError, AttachmentError) as exc:
+            return ToolResult.error(f"读取图片失败 {source}: {exc}")
+
+    # 没有 Pillow 时无法合并/降分辨率，仍把原图逐张返回，功能不中断。
+    if vision_available() and len(resolved) > 1 and merge:
+        merged = merge_images([str(p) for p in resolved])
+        if merged is not None:
+            return ToolResult(
+                f"已读取 {len(resolved)} 张图片，合并为一张（序号对应原图顺序）；"
+                "如需看清某一张，请用 paths 传单张并设 merge=false 重读。",
+                attachments=[{"type": "image", "path": str(merged), "name": "合并图片"}],
+            )
+
+    # 单张或明确不合并：逐张降分辨率后返回。
+    parts = []
+    for p in resolved:
+        out = resize_image(str(p)) if vision_available() else p
+        part = {"type": "image", "path": str(out), "name": p.name}
+        # 模型显式要求不合并时打标记，render_content 会据此保留逐张发送。
+        if not merge:
+            part["no_merge"] = True
+        parts.append(part)
+    label = "已读取图片：" + "，".join(str(p) for p in resolved)
+    return ToolResult(label, attachments=parts)
 
 
 def _write_text(path: Path, content: str, recorder) -> None:
@@ -325,11 +362,20 @@ def register_file_tools(registry: ToolRegistry) -> None:
     ))
     registry.register(ToolDef(
         name="read_image",
-        description="读取本地图片并把图片内容交给模型查看。支持 PNG、JPEG、WebP、GIF，最大 20 MB。",
+        description=(
+            "读取一张或多张图片并把图片内容交给模型查看。path（单张）或 paths（数组，最多 8 张）"
+            "均可是本地路径或 http(s) 图片 URL；PNG/JPEG/WebP/GIF/BMP，单张最大 20 MB。"
+            "默认 merge=true：多张会降分辨率后合并成一张（带序号），最省 token；"
+            "若合并后看不清，可传 merge=false 或减少张数逐张重读。"
+        ),
         parameters={
             "type": "object",
-            "properties": {"path": {"type": "string", "description": "图片路径"}},
-            "required": ["path"],
+            "properties": {
+                "path": {"type": "string", "description": "单张图片路径或 URL（与 paths 二选一）"},
+                "paths": {"type": "array", "items": {"type": "string"}, "description": "多张图片路径或 URL，最多 8 张"},
+                "merge": {"type": "boolean", "description": "多张时是否合并为一张，默认 true；看不清时传 false 逐张读", "default": True},
+            },
+            "required": [],
             "additionalProperties": False,
         },
         handler=_read_image,
