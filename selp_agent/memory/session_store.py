@@ -201,6 +201,47 @@ class SessionStore:
         )
         return messages, bool(older)
 
+    def get_messages_after(
+        self,
+        session_id: str,
+        after_message_id: int,
+        limit: int = TURN_PAGE_MAX_MESSAGES,
+        result_preview: int = TOOL_RESULT_PREVIEW_CHARS,
+    ) -> list[dict[str, Any]]:
+        """增量拉取：取 id > after_message_id 的消息，按 id 升序，供前端只往尾部拼接。
+
+        与 get_messages_page（按轮往前翻页）正交：这里只按 id 从小到大取新消息，
+        不改分页语义。字段裁剪、tool_result 截断与 _row_to_message 保持一致，
+        因此返回结构与全量快照完全相同，前端可无差别复用 messagesToBubbles。
+        """
+        sql = """
+            SELECT id, role, kind, code, attachments, event_ids, tool_name, tool_args_json,
+                   tool_call_id, sub_session_id, created_at,
+                   LENGTH(content) AS content_chars,
+                   CASE WHEN kind = 'tool_result' THEN SUBSTR(content, 1, ?) ELSE content END AS content
+            FROM messages
+            WHERE session_id = ? AND id > ?
+            ORDER BY id ASC
+            LIMIT ?
+        """
+        rows = self.db.fetchall(sql, (result_preview, session_id, after_message_id, max(1, limit)))
+        messages = [self._row_to_message(row) for row in rows]
+        # 与 get_messages_page 一样，把 tool_result 的 sub_session_id 和完整长度回填到对应 tool_call。
+        tool_calls = {
+            message.get("tool_call_id"): message
+            for message in messages
+            if message.get("kind") == "tool_call" and message.get("tool_call_id")
+        }
+        for message in messages:
+            sub_session_id = message.get("sub_session_id")
+            if sub_session_id and message.get("kind") == "tool_result":
+                call = tool_calls.get(message.get("tool_call_id"))
+                if call is not None:
+                    call["sub_session_id"] = sub_session_id
+                    if message.get("content_chars"):
+                        call["tool_result_chars"] = message["content_chars"]
+        return messages
+
     def count_user_messages(self, session_id: str) -> int:
         row = self.db.fetchone(
             """

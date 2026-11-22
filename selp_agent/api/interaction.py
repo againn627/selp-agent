@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from jsonschema import ValidationError
 
 from .._backend_ref import get_backend
+from ..global_events import bus as events
 
 router = APIRouter()
 
@@ -32,6 +33,8 @@ def pending_interactions():
 def respond(session_id: str, request_id: str, body: FormResponse):
     try:
         get_backend().interactions.respond(request_id, session_id, body.status, body.values, body.note)
+        # 通知其它端“用户输入已填写”，让各端即时刷新待填状态；保留轮询作兜底。
+        events.publish("interaction.responded", session_id=session_id, request_id=request_id)
         return {"status": "ok"}
     except (ValueError, ValidationError) as exc:
         raise HTTPException(409, str(exc)) from exc

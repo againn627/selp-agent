@@ -127,8 +127,20 @@ def get_messages(
     turns: int = Query(TURN_PAGE_TURNS, ge=1, le=20),
     limit: int = Query(TURN_PAGE_MAX_MESSAGES, ge=1, le=500),
     before_id: int | None = Query(None, ge=1),
+    after_id: int | None = Query(None, ge=0),
 ) -> dict:
     b = get_backend()
+    # after_id 给定即走正向增量：只返回 id > after_id 的新消息，供前端尾部追加、不整屏刷新。
+    # 它与 before_id 的按轮翻页语义互斥，优先处理。
+    if after_id is not None:
+        messages = b.store.sessions.get_messages_after(session_id, after_id, limit)
+        if messages:
+            _enrich_sub_agent(messages, SubMemory(b.store))
+        return {
+            "session_id": session_id,
+            "messages": messages,
+            "has_more": len(messages) >= limit,
+        }
     messages, has_more = b.store.sessions.get_messages_page(
         session_id=session_id,
         turns=turns,

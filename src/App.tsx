@@ -92,10 +92,21 @@ export default function App() {
           // 完整消息、reuseBubbleIds 会复用原 id，替换是幂等的、不闪烁。
           const relevant = type === 'run.started' || type === 'message.created'
             || type === 'run.finished' || type === 'run.cancelled' || type === 'run.error'
+            || type === 'message.rewound' || type === 'message.supplemented'
+            || type === 'interaction.responded'
           if (!relevant) return
           const current = useSessionStore.getState().currentSessionId
           if (current && event.session_id === current) {
-            void useChatStore.getState().loadMessages(current)
+            // rewind 作废了历史，清增量游标后整轮重拉；其余事件用常规收敛。
+            if (type === 'message.rewound') {
+              void useChatStore.getState().reloadInvalidated(current)
+            } else {
+              void useChatStore.getState().loadMessages(current)
+            }
+          }
+          // 他端填写了用户输入请求：即时刷新待填角标（轮询仍作兜底）。
+          if (type === 'interaction.responded') {
+            window.dispatchEvent(new Event('selp-interactions'))
           }
         })
       }

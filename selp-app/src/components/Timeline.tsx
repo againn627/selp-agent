@@ -437,9 +437,10 @@ function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onRetry, sess
         </div>
       )}
 
-      {/* 展开内容：连续步骤折叠组、补充小气泡、过渡正文、最终答案，按时间顺序。 */}
-      {expanded && units.map((unit, unitIdx) => {
+      {/* 过程与补充跟随折叠；最终答复常驻显示（与桌面端一致：折叠只收起过程，不收起答复）。 */}
+      {units.map((unit, unitIdx) => {
         if (unit.supplement) {
+          if (!expanded) return null
           return (
             <div key={unit.key} className="turn-supplement">
               <div className="bubble bubble--user bubble--supplement">
@@ -455,10 +456,10 @@ function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onRetry, sess
         const timeline = groupTimeline(unit.process || [])
         return (
           <Fragment key={unit.key}>
-            {unit.afterSupplement && (unit.process || []).length > 0 && (
+            {expanded && unit.afterSupplement && (unit.process || []).length > 0 && (
               <div className="process-group__caption">补充后 · {unit.process!.filter((it) => isProcess(it.kind) && it.kind !== 'error' && it.kind !== 'status').length} 个步骤</div>
             )}
-            {timeline.map((seg) => seg.message
+            {expanded && timeline.map((seg) => seg.message
               ? <div key={seg.message.key} className="timeline-message"><MarkdownContent content={seg.message.text} /></div>
               : <StepGroup key={seg.key} items={seg.steps!} />)}
             {unit.answer && (

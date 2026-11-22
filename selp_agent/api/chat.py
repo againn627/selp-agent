@@ -350,6 +350,8 @@ def supplement_message(session_id: str, req: SupplementReq) -> dict[str, Any]:
     item = manager.supplement(session_id, text, attachments)
     if item is None:
         raise HTTPException(409, "当前没有正在运行的任务")
+    # 通知其它端“本会话提交了补充”，让多端及时刷新补充区/状态。
+    events.publish("message.supplemented", session_id=session_id, item_id=item["id"])
     return {"status": "queued", "id": item["id"]}
 
 

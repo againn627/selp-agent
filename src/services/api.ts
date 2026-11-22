@@ -205,8 +205,11 @@ export function loadChangeDetail(sessionId: string, runId: string): Promise<{ fi
   return get(`/api/sessions/${sessionId}/changes/${runId}`)
 }
 
-export function loadMessages(sessionId: string, beforeId?: number): Promise<MessagePage> {
-  const query = beforeId === undefined ? '' : `?before_id=${encodeURIComponent(beforeId)}`
+export function loadMessages(sessionId: string, beforeId?: number, afterId?: number): Promise<MessagePage> {
+  // afterId 给定走正向增量（只取 id > afterId），与 beforeId 的往前翻页互斥，优先 afterId。
+  const query = afterId !== undefined
+    ? `?after_id=${encodeURIComponent(afterId)}`
+    : (beforeId === undefined ? '' : `?before_id=${encodeURIComponent(beforeId)}`)
   return get(`/api/sessions/${sessionId}/messages${query}`)
 }
 export function cancelMessage(sessionId: string): Promise<{ status: string }> {

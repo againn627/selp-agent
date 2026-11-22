@@ -259,19 +259,26 @@ export default function App() {
     if (route.name === 'task' && event.session_id === route.sessionId && (
       type === 'message.created' || type === 'run.started'
       || type === 'run.finished' || type === 'run.cancelled' || type === 'run.error'
+      || type === 'message.rewound' || type === 'message.supplemented'
+      || type === 'interaction.responded'
     )) {
+      // message.rewound 是他端作废历史：refreshTimeline 拉全量快照重建，不残留旧气泡。
       void task.refreshTimeline()
     }
     // 桌面端在当前会话发起/结束任务：跟进该 run 的实时过程。
     if (route.name === 'task' && event.session_id === route.sessionId && type.startsWith('run.')) {
       void task.syncExternalRun(typeof event.run_id === 'string' ? event.run_id : undefined)
     }
+    // 他端填写了用户输入请求：即时清掉本端该会话的“待填写”标记（轮询仍作兜底）。
+    if (type === 'interaction.responded') {
+      window.dispatchEvent(new Event('selp-interactions'))
+    }
   }, [refreshSessions, refreshProjects, refreshProviders, refreshConfig, route, task, handleRunOutcome])
 
   useGlobalEvents(authed, handleGlobalEvent)
 
-  // 待填写请求：每 3 秒轮询（与桌面端一致），新请求发通知并在会话列表记黄色未读。
-  // 全局事件总线里没有 interaction 事件，只能轮询；seen 在 notifier 内部按 request_id 去重。
+  // 待填写请求：每 3 秒轮询兜底，新请求发通知并在会话列表记黄色未读。
+  // 他端填写会由 interaction.responded 事件即时清标记；seen 在 notifier 内部按 request_id 去重。
   useEffect(() => {
     if (!authed) return
     let alive = true

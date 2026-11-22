@@ -55,6 +55,12 @@ let bubbleId = 0
 const chats = new Map<string, SessionChat>()
 const recoveryTimers = new Map<string, ReturnType<typeof setInterval>>()
 const controllers = new Map<string, AbortController>()
+/** SSE 静默多久触发一次“查后端状态”核查。只核查状态，不据此结束任务。 */
+const SSE_QUIET_MS = 5000
+/** 静默核查定时器的轮询间隔：比 SSE_QUIET_MS 小，保证及时触发。 */
+const QUIET_CHECK_INTERVAL_MS = 2000
+/** 每条会话已确认落库的最大 message_id，用作 after_id 增量游标。 */
+const lastMessageIds = new Map<string, number>()
 const nextId = () => ++bubbleId
 
 function emptyChat(): SessionChat {
@@ -238,6 +244,8 @@ interface ChatState {
   paused: boolean
   editingMessage: { sessionId: string; messageId: number; content: string; attachments?: ContentPart[] } | null
   loadMessages: (sessionId: string) => Promise<void>
+  /** 历史被作废（如他端 rewind）时：清掉增量游标后整轮重拉。 */
+  reloadInvalidated: (sessionId: string) => Promise<void>
   refreshContextTokens: (sessionId: string) => Promise<void>
   loadOlderMessages: (sessionId: string) => Promise<boolean>
   loadUntilMessage: (sessionId: string, messageId: number) => Promise<void>
@@ -282,6 +290,101 @@ function view(chat: SessionChat, sessionId: string) {
 export const useChatStore = create<ChatState>((set, get) => {
   const sync = (sessionId: string) => {
     if (useSessionStore.getState().currentSessionId === sessionId) set(view(chatFor(sessionId), sessionId))
+  }
+
+  /**
+   * 落库气泡是否与某个流式临时气泡指向同一条内容。
+   * 临时气泡由 text_delta/thinking_delta 逐帧渲染，没有 message_id；
+   * 同一轮的文本会在模型轮次结束时才落库（带 message_id）。若只按 id 去重，
+   * 这条落库消息会被当成新消息再追加一次，界面出现两段一模一样的正文。
+   * - 工具气泡：tool_call_id 相同即视为同一条；
+   * - 文本/思考气泡：角色相同、去空白后内容相同即视为同一条。
+   * 只认“尚无 message_id”的临时气泡，避免把两条真实历史误合并。
+   */
+  const matchesTransient = (existing: ChatBubble, fresh: ChatBubble): boolean => {
+    if (existing.message_id != null) return false
+    if (existing.role !== fresh.role) return false
+    if (fresh.role === 'tool') {
+      return Boolean(fresh.tool_call_id) && existing.tool_call_id === fresh.tool_call_id
+    }
+    if (!(existing.role === 'assistant' || existing.role === 'thinking' || existing.role === 'user')) return false
+    const a = (existing.content || '').trim()
+    const b = (fresh.content || '').trim()
+    // 落库正文可能比临时气泡多/少一点尾部空白或收尾分片，用包含关系兜住。
+    return a.length > 0 && b.length > 0 && (a === b || a.includes(b) || b.includes(a))
+  }
+
+  /**
+   * 用 after_id 拉取已落库的新消息，只往时间线尾部拼接，绝不整体刷新旧消息。
+   * 先按 message_id 精确去重；再与尚无 id 的流式临时气泡对齐（回填 id 复用原气泡，
+   * 保住 React key 不闪烁），对齐不上的才是真正的新消息。游标只前进不后退。
+   */
+  const appendIncremental = async (sessionId: string, chat: SessionChat): Promise<boolean> => {
+    const afterId = lastMessageIds.get(sessionId) ?? 0
+    let appended = false
+    try {
+      const { messages } = await api.loadMessages(sessionId, undefined, afterId)
+      if (messages.length === 0) return false
+      // 游标推进到本批最大 id（只增不减）。
+      let maxId = afterId
+      for (const message of messages) if (message.id > maxId) maxId = message.id
+      lastMessageIds.set(sessionId, maxId)
+      const newBubbles = messagesToBubbles(messages)
+      for (const fresh of newBubbles) {
+        // 1) 已按 id 存在：跳过。
+        if (fresh.message_id != null && chat.bubbles.some(b => b.message_id === fresh.message_id)) continue
+        // 2) 与流式临时气泡对齐：把落库 id 回填给临时气泡，复用原气泡，不新建。
+        const transientIdx = fresh.message_id != null
+          ? chat.bubbles.findIndex(b => matchesTransient(b, fresh))
+          : -1
+        if (transientIdx >= 0) {
+          const old = chat.bubbles[transientIdx]
+          chat.bubbles[transientIdx] = {
+            ...old,
+            message_id: fresh.message_id,
+            created_at: fresh.created_at ?? old.created_at,
+            loading: false,
+          }
+          appended = true
+          continue
+        }
+        // 3) 真正的新消息：追加到尾部。
+        chat.bubbles.push(fresh)
+        appended = true
+      }
+      if (appended) sync(sessionId)
+    } catch {
+      // 网络抖动：本次不推进游标，下次核查再试。
+    }
+    return appended
+  }
+
+  /**
+   * SSE 静默核查：只查后端 running 状态，绝不因静默本身 abort 或宣布结束。
+   * - 后端仍在跑：本端流可能只是长任务静默，也可能已半开；两种都不必区分——
+   *   用 after_id 增量拉一次已落库消息（拉得到就只往尾部拼、拉不到幂等无害），
+   *   这样半开丢失的内容能被补回，长任务静默也不会被误判。
+   * - 后端已结束但本端流还挂着（半开残留）：abort 让读循环退出，并转入恢复轮询
+   *   拉最终快照收尾。
+   */
+  const checkQuiet = async (sessionId: string, chat: SessionChat) => {
+    let running = false
+    try {
+      const { sessions } = await api.listSessions()
+      running = sessions.some(s => s.id === sessionId && s.running)
+    } catch {
+      return // 查不到时保守不动，等下一次静默核查。
+    }
+    if (running) {
+      await appendIncremental(sessionId, chat)
+      return
+    }
+    // 后端已不 running：若本端流还挂着就收掉，并转入最终快照收敛。
+    if (controllers.has(sessionId)) {
+      controllers.get(sessionId)?.abort()
+      controllers.delete(sessionId)
+    }
+    if (!recoveryTimers.has(sessionId)) startRecoveryPoll(sessionId, chat)
   }
 
   /**
@@ -370,23 +473,41 @@ export const useChatStore = create<ChatState>((set, get) => {
       if (!reader) { startRecoveryPoll(sessionId, chat); return }
       const decoder = new TextDecoder()
       let buffer = ''
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-        const lines = buffer.split('\n')
-        buffer = lines.pop() || ''
-        for (const line of lines) {
-          const trimmed = line.trim()
-          if (!trimmed.startsWith('data: ')) continue
-          try {
-            const event = JSON.parse(trimmed.slice(6)) as SSEEvent
-            if (event.type === 'finished' || event.type === 'error' || event.type === 'cancelled') terminal = true
-            get().handleSSEEvent(sessionId, event)
-          } catch (error) {
-            window.electronAPI?.logError(`SSE event parse failed: session=${sessionId} error=${String(error)}`)
+      // SSE 静默核查：收到任意事件就重置计时；超过 SSE_QUIET_MS 没事件才查一次后端。
+      // 长任务静默（如 180s git clone）只会定期查状态+增量拉库，绝不 abort、不误判结束。
+      let lastEventAt = Date.now()
+      const quietTimer = setInterval(() => {
+        if (terminal || controller.signal.aborted) return
+        if (Date.now() - lastEventAt >= SSE_QUIET_MS) {
+          lastEventAt = Date.now()
+          void checkQuiet(sessionId, chat)
+        }
+      }, QUIET_CHECK_INTERVAL_MS)
+      try {
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          buffer += decoder.decode(value, { stream: true })
+          const lines = buffer.split('\n')
+          buffer = lines.pop() || ''
+          for (const line of lines) {
+            const trimmed = line.trim()
+            if (!trimmed.startsWith('data: ')) continue
+            try {
+              const event = JSON.parse(trimmed.slice(6)) as SSEEvent
+              lastEventAt = Date.now()
+              if (event.type === 'user_message' && event.message_id) {
+                lastMessageIds.set(sessionId, event.message_id)
+              }
+              if (event.type === 'finished' || event.type === 'error' || event.type === 'cancelled') terminal = true
+              get().handleSSEEvent(sessionId, event)
+            } catch (error) {
+              window.electronAPI?.logError(`SSE event parse failed: session=${sessionId} error=${String(error)}`)
+            }
           }
         }
+      } finally {
+        clearInterval(quietTimer)
       }
       if (!terminal && !controller.signal.aborted) {
         // 流关闭却没收到终态：可能后端仍在跑（daemon），不能宣布结束。
@@ -440,6 +561,9 @@ export const useChatStore = create<ChatState>((set, get) => {
           backendRunning = sessions.some(s => s.id === sessionId && s.running)
         } catch { /* 查不到时保守认为还在跑，绝不误打断正在逐帧渲染的气泡 */ }
         if (backendRunning) {
+          // 后端仍在跑：本端流可能半开，别用 DB 快照整屏覆盖（会冲掉未落库的临时气泡），
+          // 但要用 after_id 把已落库的新消息只往尾部拼接，修复“切走切回也不显示”。
+          await appendIncremental(sessionId, cached)
           set(view(cached, sessionId))
           return
         }
@@ -458,6 +582,11 @@ export const useChatStore = create<ChatState>((set, get) => {
         api.loadTurns(sessionId),
       ])
       cached.bubbles = reuseBubbleIds(messagesToBubbles(messages), cached.bubbles)
+      // 全量快照已含最新落库消息，把增量游标对齐到最大 id，避免之后重复拼接。
+      if (messages.length > 0) {
+        const maxId = Math.max(...messages.map(m => m.id))
+        lastMessageIds.set(sessionId, Math.max(maxId, lastMessageIds.get(sessionId) ?? 0))
+      }
       cached.turnSummaries = turns
       cached.hasMoreMessages = has_more
       cached.oldestMessageId = messages[0]?.id ?? null
@@ -693,6 +822,15 @@ export const useChatStore = create<ChatState>((set, get) => {
     rewindMessage: async (sessionId, messageId) => {
       await api.rewindMessage(sessionId, messageId)
       set({ editingMessage: null })
+      // 重新编辑作废了这一轮之后的消息，游标需回退让全量快照重建，
+      // 否则增量游标停在旧的高 id，后续新消息会被误判为已存在。
+      lastMessageIds.delete(sessionId)
+      await get().loadMessages(sessionId)
+    },
+
+    reloadInvalidated: async (sessionId) => {
+      // 历史被作废：游标必须回退，让全量快照重建时间线，否则增量游标停在旧高 id。
+      lastMessageIds.delete(sessionId)
       await get().loadMessages(sessionId)
     },
 
@@ -951,6 +1089,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       }
       const chat = emptyChat()
       chats.set(sessionId, chat)
+      lastMessageIds.delete(sessionId)
       set({ ...view(chat, sessionId), editingMessage: null })
     },
 
