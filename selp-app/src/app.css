@@ -585,6 +585,12 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   font-size: 13px;
 }
 .turn-error__retry:active { background: color-mix(in srgb, var(--red) 10%, var(--bg-surface1)); }
+/* 他端运行中的信息提示：中性蓝色，区别于红色错误框，且没有重试按钮。 */
+.turn-error--info {
+  border-color: var(--border);
+  background: var(--bg-surface1);
+  color: var(--text-dim);
+}
 .process-group__title { flex: 1; min-width: 0; overflow: hidden; color: var(--text-dim); text-overflow: ellipsis; white-space: nowrap; }
 .process-group__chevron { flex: none; color: var(--text-placeholder); transition: transform .15s; }
 .process-group__chevron--open { transform: rotate(180deg); }
@@ -1001,7 +1007,20 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 
 /* 电脑目录：输入框 + 浏览按钮 + 逐层选择器 */
 .dir-field { display: flex; align-items: center; gap: 8px; }
-.dir-field input { flex: 1; min-width: 0; }
+/* 目录输入框不在 .field 内，吃不到 .field input 的样式；这里单独补全，
+   与项目名称输入框、浏览按钮统一为 50px 高、12px 圆角、同色边框。 */
+.dir-field input {
+  flex: 1;
+  min-width: 0;
+  height: 50px;
+  padding: 0 14px;
+  border: 1px solid var(--border-light);
+  border-radius: 12px;
+  background: var(--bg-input);
+  color: var(--text);
+  outline: none;
+}
+.dir-field input:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(75, 117, 216, .08); }
 .dir-field__browse { flex: none; height: 50px; padding: 0 16px; border: 1px solid var(--border-light); border-radius: 12px; background: var(--bg-input); color: var(--blue); font-size: 14px; font-weight: 600; }
 
 /* 项目多目录：第一个为主目录，其余为辅助目录（与桌面端一致）。 */

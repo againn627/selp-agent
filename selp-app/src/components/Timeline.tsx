@@ -349,9 +349,13 @@ function AgentStep({ item }: { item: TimelineItem }) {
 }
 
 /** 一轮过程：顶部一个状态头（状态 → 用时 → N 个步骤 → 摘要），下面按时间线列步骤。 */
-function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onRetry, speechEnabled, onSpeak }: {
+function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onRetry, sessionRunning, hasPendingInput, speechEnabled, onSpeak }: {
   turn: Turn; phase: string; canEdit: boolean; onEdit: (id: number, text: string) => void
   isLast: boolean; onFork: (id: number) => void; onRetry: () => void
+  /** 服务端报告该会话正在他端（电脑端）运行；最后一轮只是运行中的快照。 */
+  sessionRunning?: boolean
+  /** 当前会话有等待填写的表单：任务正常暂停在 request_user_input，不是异常中断。 */
+  hasPendingInput?: boolean
   speechEnabled?: boolean; onSpeak?: (text: string, key: string) => void
 }) {
   const activeStep = turn.body.some((it) => it.loading)
@@ -373,8 +377,15 @@ function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onRetry, spee
   // 失败、停止或半截文本的轮次都算未正常结束（与桌面端 endsWithAnswer 同一口径）。
   const bodyLast = turn.body[turn.body.length - 1]
   const endsWithAnswer = Boolean(bodyLast && bodyLast.kind === 'assistant' && !bodyLast.loading && bodyLast.text?.trim())
-  // 只有最后一轮、非运行中、且没以答复结尾时才能重试。
-  const canRetry = !running && isLast && !endsWithAnswer
+  // 他端正在跑而我们没接上实时流时，本地 phase=idle、步骤都已落库（没有 loading），
+  // 会被静态判定误当"未正常结束"而显示重试；实际点下去会被后端以 409 拒绝。
+  // 用服务端 running 把这类快照拦下，改显"正在电脑端运行"。
+  const remoteRunning = Boolean(sessionRunning) && !running && isLast && !hasPendingInput
+  // 等待填写是正常暂停（任务停在 request_user_input 等表单），不是失败；最后一轮停留在
+  // 工具调用上、没以答复结尾会被静态判定误判，用 hasPendingInput 抑制重试并给准确文案。
+  const waitingInput = Boolean(hasPendingInput) && isLast && !endsWithAnswer
+  // 只有最后一轮、非运行（含他端运行/等待填写）、且没以答复结尾时才能重试。
+  const canRetry = !remoteRunning && !waitingInput && !running && isLast && !endsWithAnswer
 
   const state = running ? '处理中' : failures || errorText ? '执行失败' : !endsWithAnswer ? '已中断' : totalSteps ? '已完成' : ''
   // 编辑条件与桌面端 ChatPanel 完全一致：最后一轮、非运行中、且整轮工具都在只读白名单内。
@@ -473,11 +484,20 @@ function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onRetry, spee
         )
       })}
 
-      {/* 未正常结束的最后一轮：重试放在本轮末尾（步骤与答复之后）。 */}
-      {canRetry && (
-        <div className="turn-error" role="status">
-          <span className="turn-error__text">{errorText || '这一轮没有正常结束，可以重试继续。'}</span>
-          <button type="button" className="turn-error__retry" onClick={onRetry}>重试</button>
+      {/* 未正常结束的最后一轮：重试放在本轮末尾（步骤与答复之后）。
+          他端运行 / 等待填写都是正常态，改显信息提示，不给重试。 */}
+      {(canRetry || ((remoteRunning || waitingInput) && !endsWithAnswer)) && (
+        <div className={`turn-error ${(remoteRunning || waitingInput) ? 'turn-error--info' : ''}`} role="status">
+          <span className="turn-error__text">
+            {waitingInput
+              ? '等待填写表单，完成后任务会继续'
+              : remoteRunning
+                ? '会话正在电脑端运行，可实时查看进度'
+                : errorText || '这一轮没有正常结束，可以重试继续。'}
+          </span>
+          {canRetry && (
+            <button type="button" className="turn-error__retry" onClick={onRetry}>重试</button>
+          )}
         </div>
       )}
     </div>
@@ -488,6 +508,10 @@ interface TimelineProps {
   items: TimelineItem[]
   phase: string
   busy: boolean
+  /** 会话在他端运行（电脑端发起的任务），用于避免把运行中快照误判成可重试。 */
+  sessionRunning?: boolean
+  /** 当前会话有等待填写的表单：正常暂停，不是失败。 */
+  hasPendingInput?: boolean
   onEdit?: (messageId: number, text: string) => void
   onFork?: (messageId: number) => void
   onRetry?: () => void
@@ -495,13 +519,14 @@ interface TimelineProps {
   onSpeak?: (text: string, key: string) => void
 }
 
-export function Timeline({ items, phase, busy, onEdit, onFork, onRetry, speechEnabled, onSpeak }: TimelineProps) {
+export function Timeline({ items, phase, busy, sessionRunning, hasPendingInput, onEdit, onFork, onRetry, speechEnabled, onSpeak }: TimelineProps) {
   const turns = useMemo(() => groupTurns(items), [items])
   // 只有最后一轮的助手答复才带复制/时间，中间过渡正文只在展开区域按正文渲染。
   const canEdit = !busy && Boolean(onEdit)
   return <>{turns.map((turn, idx) => (
     <TurnBlock key={turn.key} turn={turn} phase={phase} canEdit={canEdit} onEdit={onEdit!}
       isLast={idx === turns.length - 1} onFork={onFork!} onRetry={onRetry || (() => {})}
+      sessionRunning={sessionRunning} hasPendingInput={hasPendingInput}
       speechEnabled={speechEnabled} onSpeak={onSpeak} />
   ))}</>
 }

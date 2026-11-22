@@ -7,10 +7,12 @@ interface Props {
   sessionId: string
   /** 无 sessionId（草稿态）时不渲染。 */
   enabled: boolean
+  /** 上报当前会话是否有等待填写的请求，供时间线区分“正常暂停”与“异常中断”。 */
+  onPendingChange?: (pending: boolean) => void
 }
 
 /** 当前会话的“需要填写”请求：列表卡片 + 底部抽屉表单，对齐桌面端 InteractionForms。 */
-export default function InteractionForm({ sessionId, enabled }: Props) {
+export default function InteractionForm({ sessionId, enabled, onPendingChange }: Props) {
   const [requests, setRequests] = useState<InteractionRequest[]>([])
   const [active, setActive] = useState<InteractionRequest | null>(null)
   const [values, setValues] = useState<Record<string, unknown>>({})
@@ -18,6 +20,9 @@ export default function InteractionForm({ sessionId, enabled }: Props) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const busyRef = useRef(false)
+
+  // 待填写状态变化时上报父级：时间线据此抑制“重试”（等待填写是正常暂停，不是失败）。
+  useEffect(() => { onPendingChange?.(requests.length > 0) }, [requests, onPendingChange])
 
   useEffect(() => {
     if (!enabled || !sessionId) { setRequests([]); return }

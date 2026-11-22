@@ -105,6 +105,8 @@ export default function TaskScreen({
   const [editingId, setEditingId] = useState<number | null>(null)
   /** 分支前先确认（与桌面端 requestFork 的确认弹窗一致）。 */
   const [forkTarget, setForkTarget] = useState<number | null>(null)
+  /** 当前会话有等待填写的表单：正常暂停，不是异常中断，时间线据此不显示重试。 */
+  const [hasPendingInput, setHasPendingInput] = useState(false)
   const bottomRef = useRef<HTMLDivElement>(null)
   const timelineRef = useRef<HTMLDivElement>(null)
   /** 用户是否贴在底部：只有贴底时新步骤才自动跟随，往上翻看时不被拽下去。 */
@@ -344,7 +346,9 @@ export default function TaskScreen({
         {!draft && task.items.length === 0 && (
           <p className="empty-hint">在下面描述任务，selp-agent 会在电脑上执行。</p>
         )}
-        <Timeline items={task.items} phase={task.phase} busy={busy} onEdit={startEdit}
+        <Timeline items={task.items} phase={task.phase} busy={busy} sessionRunning={session.running}
+          hasPendingInput={hasPendingInput}
+          onEdit={startEdit}
           onFork={(messageId) => setForkTarget(messageId)}
           onRetry={() => void task.retry()}
           speechEnabled={speechEnabled} onSpeak={handleSpeak} />
@@ -369,7 +373,7 @@ export default function TaskScreen({
       )}
 
       {/* Agent 请求用户填写时，在输入框上方显示待处理卡片（与桌面端一致）。 */}
-      <InteractionForm sessionId={session.id} enabled={!draft} />
+      <InteractionForm sessionId={session.id} enabled={!draft} onPendingChange={setHasPendingInput} />
 
       <div className="composer-wrap">
         {/* 新会话才需要选项目；会话开始后项目名收进顶部“…”弹窗，输入区不再占一行。 */}
