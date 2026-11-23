@@ -178,11 +178,26 @@ def generate_session_title(session_id: str, req: GenerateTitleReq) -> dict[str, 
     title = fallback
     if len(source) > TITLE_GENERATION_THRESHOLD:
         try:
-            llm, _ = backend.create_llm()
+            # 标题是简单任务：显式关思考，避免慢/费 token，也避免思考内容干扰输出。
+            llm, _ = backend.create_llm(reasoning_effort="none")
             generated = llm.complete_text(
                 messages=[
-                    {"role": "system", "content": "你是会话标题生成器，只返回不超过20个字符的标题。"},
-                    {"role": "user", "content": source[:TITLE_INPUT_MAX_CHARS]},
+                    {
+                        "role": "system",
+                        "content": (
+                            "你是会话标题生成器，根据用户的一条消息生成一个简短标题。"
+                            "规则：只输出标题本身，绝不回答或解释用户的问题；"
+                            "标题用名词性短语，不超过20个汉字；"
+                            "不要加引号、标点、「标题：」前缀或换行。"
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": (
+                            "请为下面这条用户消息生成标题，只输出标题本身：\n"
+                            f"<user_message>\n{source[:TITLE_INPUT_MAX_CHARS]}\n</user_message>"
+                        ),
+                    },
                 ],
                 temperature=0.2,
                 max_tokens=None,

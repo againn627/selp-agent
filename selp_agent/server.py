@@ -95,16 +95,23 @@ class BackendApp:
             max_tokens=provider.get("max_tokens", DEFAULT_MAX_TOKENS),
         )
 
-    def create_llm_factory(self) -> tuple[Callable[[], ModelProvider], str]:
+    def create_llm_factory(
+        self, reasoning_effort: str | None = None
+    ) -> tuple[Callable[[], ModelProvider], str]:
         selected = get_active_model()
         if not selected:
             raise ValueError("尚未选择模型，请先添加提供商")
         provider, model_id = selected
-        effort = (load_config_dict().get("llm", {}).get("active") or {}).get("reasoning_effort", "high")
-        return lambda: self._llm_from_config(provider, model_id, effort), f"{provider['id']}:{model_id}"
+        if reasoning_effort is None:
+            reasoning_effort = (load_config_dict().get("llm", {}).get("active") or {}).get("reasoning_effort", "high")
+        return lambda: self._llm_from_config(provider, model_id, reasoning_effort), f"{provider['id']}:{model_id}"
 
-    def create_llm(self) -> tuple[ModelProvider, str]:
-        factory, model_id = self.create_llm_factory()
+    def create_llm(self, reasoning_effort: str | None = None) -> tuple[ModelProvider, str]:
+        """构造一次轻量模型调用；传 reasoning_effort 可覆盖全局思考强度。
+
+        标题生成这类简单任务传 "none" 关思考，更快更省且避免思考干扰输出。
+        """
+        factory, model_id = self.create_llm_factory(reasoning_effort)
         return factory(), model_id
 
     def get_project_context(self, project_id: str) -> ProjectContext:
