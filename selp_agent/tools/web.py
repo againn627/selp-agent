@@ -5,6 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from html import escape as _html_escape
+
+# 图标链接（<a><svg/></a>）在图片被忽略后会变成 [](url)，是纯噪音。
+EMPTY_MARKDOWN_LINK = re.compile(r"\[\s*\]\([^)\s]*\)")
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
 
@@ -25,6 +29,48 @@ FETCH_DEADLINE = 60
 RETRY_STATUSES = {408, 429, 500, 502, 503, 504}
 RETRY_ERRORS = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError, httpx.ProxyError)
 logger = get_logger("selp_agent.tools.web")
+
+# --- 正文去噪（借鉴 Firecrawl onlyMainContent，零第三方依赖） ---
+# 这些标签本身几乎从不承载正文，整块丢弃。语义噪音标签（nav/header/footer/aside）
+# 也在这里，但受白名单保护（见 _Element.contains_main）。
+NOISE_TAGS = frozenset({
+    "script", "style", "noscript", "head", "template", "svg",
+    "iframe", "canvas", "nav", "header", "footer", "aside",
+})
+# class/id 噪音判定词表（对齐 Firecrawl selector 清单），分三层避免误伤：
+# 1) 强词：连字符分量命中即删（sidebar-nav、advertisement-block）。
+# 2) 精确词：仅完整 token 命中才删（cookie、social、navigation）。
+#    这样 navigation-guide / cookie-recipe 这类可能是正文的 class 不会被误杀。
+# 3) 组合词：弱词本身不删，但和“伙伴词”一起出现时删（cookie-banner、
+#    related-posts、social-links）。
+NOISE_ATTR_STRONG = frozenset({
+    "navbar", "sidebar", "aside", "modal",
+    "popup", "overlay", "advert", "advertisement", "grecaptcha",
+    "breadcrumbs", "breadcrumb", "lang-selector", "language-selector",
+})
+# header/footer 特殊：作为分量且不是 token 首段时（asset-header、entry-header）
+# 是“文章头部/尾部”，属于正文，不能删；仅完整 token 或作为首段（header-nav）才删。
+NOISE_ATTR_LEADING = frozenset({"header", "footer"})
+NOISE_ATTR_EXACT = frozenset({
+    "ad", "ads", "nav", "menu", "widget", "share", "banner",
+    "top", "bottom", "side", "cookie", "social", "language",
+    "navigation", "comment", "comments", "related", "recommend",
+    "recommended", "recommendation", "grecaptcha-badge",
+})
+NOISE_COMPANIONS = frozenset({
+    "banner", "posts", "post", "links", "list", "items", "bar",
+    "selector", "media", "buttons", "icons", "wrapper", "container",
+})
+# 白名单：块内含这些标记时视为正文容器，即使命中噪音也不删（对齐 Firecrawl
+# FORCE_INCLUDE_MAIN_TAGS 的防误伤思路）。
+MAIN_ATTR_TOKENS = frozenset({
+    "main", "main-content", "article-body", "article-content",
+    "post-content", "entry-content",
+})
+VOID_TAGS = frozenset({
+    "area", "base", "br", "col", "embed", "hr", "img", "input",
+    "link", "meta", "param", "source", "track", "wbr",
+})
 
 
 def _srcset_urls(value: str):
@@ -152,13 +198,195 @@ class _PageImages(HTMLParser):
         return list(images.values())
 
 
+class _Element:
+    """正文去噪用的最小 DOM 节点。只保留序列化所需的字段。"""
+    __slots__ = ("tag", "attrs", "children", "parent")
+
+    def __init__(self, tag: str, attrs: dict[str, str], parent: "_Element | None"):
+        self.tag = tag
+        self.attrs = attrs
+        self.children: list["_Element | str"] = []
+        self.parent = parent
+
+    def attr_tokens(self, name: str) -> set[str]:
+        """把 class/id 拆成小写 token 集合，兼容空格与常见分隔符。"""
+        raw = self.attrs.get(name, "")
+        return {t for t in re.split(r"[\s]+", raw.strip().lower()) if t}
+
+    def noise_match(self) -> bool:
+        """强词看分量、精确词看完整 token、header/footer 看首段、弱词看组合。"""
+        full: set[str] = set()
+        parts: set[str] = set()
+        leading: set[str] = set()  # 每个连字符 token 的首段
+        for attr in ("class", "id"):
+            for token in self.attr_tokens(attr):
+                full.add(token)
+                segments = [p for p in re.split(r"[_\-]", token) if p]
+                parts.update(segments)
+                if segments:
+                    leading.add(segments[0])
+        if parts & NOISE_ATTR_STRONG or full & NOISE_ATTR_STRONG:
+            return True
+        if full & NOISE_ATTR_EXACT:
+            # 完整 class token 就是噪音词（class="cookie" / class="ad ads"）。
+            return True
+        # header/footer：完整 token，或作为组合 token 的首段才算噪音；
+        # 作为后缀（asset-header / entry-footer）是文章头尾，保留。
+        if full & NOISE_ATTR_LEADING or leading & NOISE_ATTR_LEADING:
+            return True
+        # 组合：含精确词分量，且同时含一个伙伴分量（cookie-banner / related-posts），
+        # 或含两个精确词分量（nav-menu / comment-list）。
+        exact_parts = parts & NOISE_ATTR_EXACT
+        if exact_parts and parts & NOISE_COMPANIONS:
+            return True
+        if len(exact_parts) >= 2:
+            return True
+        return False
+
+    def is_noise(self) -> bool:
+        # 所有噪音判定（语义标签、class/id 关键词、ARIA 地标）统一受白名单保护：
+        # 块内若含正文容器标记则不删。这对齐 Firecrawl 把 FORCE_INCLUDE_MAIN_TAGS
+        # 应用于全部 EXCLUDE selector 的做法，避免误删正文。
+        role = self.attrs.get("role", "").strip().lower()
+        tag_noise = self.tag in NOISE_TAGS
+        # 位于 main/article 内的语义块多为章节结构与标题，是正文的一部分，保留；
+        # 页面级（body 直属）的 header/nav/footer/aside 才当作噪音删。
+        if tag_noise and self._inside_content_root():
+            tag_noise = False
+        semantic_noise = (
+            tag_noise
+            or self.noise_match()
+            or role in {"navigation", "banner", "complementary", "contentinfo"}
+        )
+        return semantic_noise and not self.contains_main()
+
+    def _inside_content_root(self) -> bool:
+        """祖先链里是否有 <main>/<article> 元素标签。"""
+        cur = self.parent
+        while cur is not None:
+            if cur.tag in {"main", "article"}:
+                return True
+            cur = cur.parent
+        return False
+
+    def contains_main(self) -> bool:
+        """块内是否含正文容器标记；嵌套节点有限，遍历成本可忽略。"""
+        stack = [self]
+        while stack:
+            node = stack.pop()
+            if node is not self:
+                if (node.attr_tokens("id") & {"main", "main-content"}
+                        or node.attr_tokens("class") & MAIN_ATTR_TOKENS
+                        or node.attrs.get("role", "").strip().lower() == "main"):
+                    return True
+            stack.extend(c for c in node.children if isinstance(c, _Element))
+        return False
+
+
+def _build_dom(html: str) -> _Element:
+    """用标准库把 HTML 解析成最小树。容忍标签失配：闭合标签只弹到最近同名祖先。"""
+    root = _Element("#root", {}, None)
+    stack = [root]
+
+    class _TreeBuilder(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            node = _Element(tag, {k: (v or "") for k, v in attrs}, stack[-1])
+            stack[-1].children.append(node)
+            if tag not in VOID_TAGS:
+                stack.append(node)
+
+        def handle_startendtag(self, tag, attrs):
+            stack[-1].children.append(_Element(tag, {k: (v or "") for k, v in attrs}, stack[-1]))
+
+        def handle_endtag(self, tag):
+            for i in range(len(stack) - 1, 0, -1):
+                if stack[i].tag == tag:
+                    del stack[i:]
+                    return
+
+        def handle_data(self, data):
+            if data:
+                stack[-1].children.append(data)
+
+    builder = _TreeBuilder(convert_charrefs=True)
+    builder.feed(html)
+    builder.close()
+    return root
+
+
+def _serialize(node: _Element) -> str:
+    """把去噪后的 DOM 重新序列化成 HTML，交给 html2text 转 Markdown。"""
+    parts: list[str] = []
+
+    def visit(element: _Element) -> None:
+        if element.tag == "#root":
+            for child in element.children:
+                if isinstance(child, str):
+                    parts.append(_html_escape(child, quote=False))
+                else:
+                    visit(child)
+            return
+        if element.is_noise():
+            return
+        attrs = "".join(
+            f' {k}="{_html_escape(v, quote=True)}"'
+            for k, v in element.attrs.items()
+        )
+        parts.append(f"<{element.tag}{attrs}>")
+        for child in element.children:
+            if isinstance(child, str):
+                parts.append(_html_escape(child, quote=False))
+            else:
+                visit(child)
+        if element.tag not in VOID_TAGS:
+            parts.append(f"</{element.tag}>")
+
+    visit(node)
+    return "".join(parts)
+
+
+def _has_visible_text(html: str) -> bool:
+    """流式判断 HTML 是否还有非空文本，用于去噪后的空结果兜底。"""
+    class _TextProbe(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.found = False
+
+        def handle_data(self, data):
+            if data.strip():
+                self.found = True
+
+    probe = _TextProbe()
+    try:
+        probe.feed(html)
+    except Exception:
+        return True  # 探测失败时宁可不兜底，也不丢正文
+    return probe.found
+
+
+def _extract_main_html(html: str) -> str:
+    """去噪后重序列化；若把正文删空则回退原 HTML（对齐 Firecrawl 的空结果兜底）。"""
+    try:
+        cleaned = _serialize(_build_dom(html))
+    except Exception as error:  # 解析异常绝不破坏抓取结果
+        logger.warning("html main-content extraction failed: %s", error)
+        return html
+    if not _has_visible_text(cleaned):
+        return html
+    return cleaned
+
+
 def _strip_html(html: str) -> str:
     parser = html2text.HTML2Text()
-    parser.ignore_links = True
+    # 保留行内链接 [文字](url)（inline_links 默认 True），文档/参考类页面的链接
+    # 本身是信息；脚注式会把 URL 堆到正文末尾浪费 token，故不用。
+    parser.ignore_links = False
     parser.ignore_images = True  # Image references are returned separately.
     parser.ignore_emphasis = True
     parser.body_width = 0
-    return "\n".join(line.rstrip() for line in parser.handle(html).splitlines() if line.strip())
+    text = parser.handle(html)
+    text = EMPTY_MARKDOWN_LINK.sub("", text)  # 去掉图片被忽略后留下的空链接
+    return "\n".join(line.rstrip() for line in text.splitlines() if line.strip())
 
 
 def _decode_response(response: httpx.Response) -> str:
@@ -211,7 +439,7 @@ def _render_response(response: httpx.Response, raw_html: bool, requested_url: st
         parser.close()
         images = parser.images()
         if not raw_html:
-            text = _strip_html(text)
+            text = _strip_html(_extract_main_html(text))
     truncated = len(text) > MAX_TEXT_CHARS
     if truncated:
         text = text[:MAX_TEXT_CHARS]
@@ -336,7 +564,7 @@ def _web_fetch_sync(url: str, raw_html: bool = False) -> ToolResult:
 def register_web_tools(registry: ToolRegistry) -> None:
     registry.register(ToolDef(
         name="web_fetch",
-        description="通过 HTTP 抓取网页，返回 JSON：content 为正文（HTML 转 Markdown），images 为页面图片列表（每项含绝对地址 url 和说明 alt，同一张图的不同尺寸只保留一条，不下载图片）。仅在发生跳转时给 url（真实地址），非 Markdown 时给 format，被截断时给 truncated，图片超过 10 张时给 images_total。正文最多 40000 字符。支持文本、JSON、XML；不执行 JavaScript、不共享浏览器登录态。动态页面或 401/403 请使用浏览器；404 请检查地址。临时网络/服务器错误自动有限重试。",
+        description="通过 HTTP 抓取网页，返回 JSON：content 为正文（HTML 转 Markdown，保留行内链接 [文字](url)，已去噪导航/页脚/广告等），images 为页面图片列表（每项含绝对地址 url 和说明 alt，同一张图的不同尺寸只保留一条，不下载图片）。仅在发生跳转时给 url（真实地址），非 Markdown 时给 format，被截断时给 truncated，图片超过 10 张时给 images_total。正文最多 40000 字符。支持文本、JSON、XML；不执行 JavaScript、不共享浏览器登录态。动态页面或 401/403 请使用浏览器；404 请检查地址。临时网络/服务器错误自动有限重试。",
         parameters={
             "type": "object",
             "properties": {

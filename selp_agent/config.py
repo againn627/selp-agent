@@ -41,6 +41,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "blur": 16,
         },
         "speech_enabled": True,
+        "closeAction": "ask",
     },
     "memory": {
         "db_path": str(DATABASE_PATH),
@@ -82,6 +83,10 @@ FONT_SCALE_MIN = 1.0
 FONT_SCALE_MAX = 1.45
 FONT_SCALE_DEFAULT = 1.08
 
+# 关闭窗口时的行为：ask=每次询问，quit=直接退出，tray=隐藏到托盘继续运行。
+CLOSE_ACTIONS = ("ask", "quit", "tray")
+CLOSE_ACTION_DEFAULT = "ask"
+
 
 def get_ui_settings(ui_config: dict[str, Any] | None = None) -> dict[str, Any]:
     """读取并约束界面配置，返回可直接下发给渲染进程的对象。"""
@@ -109,6 +114,10 @@ def get_ui_settings(ui_config: dict[str, Any] | None = None) -> dict[str, Any]:
         font_scale = FONT_SCALE_DEFAULT
     font_scale = max(FONT_SCALE_MIN, min(FONT_SCALE_MAX, font_scale))
 
+    close_action = ui.get("closeAction", CLOSE_ACTION_DEFAULT)
+    if close_action not in CLOSE_ACTIONS:
+        close_action = CLOSE_ACTION_DEFAULT
+
     return {
         "background": {
             "name": name,
@@ -117,6 +126,7 @@ def get_ui_settings(ui_config: dict[str, Any] | None = None) -> dict[str, Any]:
         },
         "fontScale": font_scale,
         "speech_enabled": ui.get("speech_enabled", True) is not False,
+        "closeAction": close_action,
     }
 
 

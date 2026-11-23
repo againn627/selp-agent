@@ -64,7 +64,9 @@ def list_sessions(
 ) -> dict[str, Any]:
     backend = get_backend()
     sessions = backend.store.sessions.list_sessions(limit=limit, project_id=project_id)
-    active = backend.run_manager.active_session_ids()
+    # 内存活跃 run 与库里 status='running' 取并集：内存是即时态，库是持久化态，
+    # 任一为真都算运行中，避免重启/事件时序差导致一端显示另一端不显示。
+    active = backend.run_manager.active_session_ids() | backend.store.sessions.running_session_ids()
     for session in sessions:
         session["running"] = session["id"] in active
     return {"sessions": sessions}

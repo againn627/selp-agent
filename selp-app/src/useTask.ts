@@ -1,12 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import * as api from './api'
-import type { AgentEvent, HistoryMessage, Session, TimelineItem } from './types'
+import type { AgentEvent, HistoryMessage, Session, TimelineItem, RunInfo } from './types'
 import { normalizeToolName, argsPreview, toolDisplay, toolSummary, isToolFailed } from './tools'
 import { loadTimelineCache, saveTimelineCache } from './sessionCache'
 
 type Phase = 'idle' | 'loading' | 'streaming' | 'reconnecting' | 'done'
 
 const DEFAULT_TITLES = ['默认会话', '新会话', '']
+
+/** 取用户消息所属 run 的权威终态；无 run 关联的历史数据返回 null。 */
+function runStatusOfLocal(runs: RunInfo[], runId: string | null | undefined): RunInfo | null {
+  if (!runId) return null
+  return runs.find((r) => r.id === runId) ?? null
+}
 
 /** 结果正文超过这个长度就折叠，手机上不要一次渲染几万字。 */
 const RESULT_PREVIEW_LIMIT = 4000
@@ -50,7 +56,7 @@ function historyToItems(messages: HistoryMessage[]): TimelineItem[] {
       const supplement = m.kind === 'supplement'
       items.push({
         key, kind: 'user', label: supplement ? '补充' : '你',
-        text: m.content, messageId: m.id, supplement, createdAt: m.created_at,
+        text: m.content, messageId: m.id, supplement, createdAt: m.created_at, runId: m.run_id,
         attachments: m.attachments as TimelineItem['attachments'],
       })
       continue
@@ -154,6 +160,11 @@ export function useTask({
   const phaseRef = useRef<Phase>('idle')
   phaseRef.current = phase
   const [items, setItems] = useState<TimelineItem[]>([])
+  /** 会话下所有 run 的权威终态；轮次状态据此渲染，不再靠末尾消息形态猜。 */
+  const [runs, setRuns] = useState<RunInfo[]>([])
+  /** 同步读最新 run 终态：retry 判定用，避免闭包拿到旧值。 */
+  const runsRef = useRef<RunInfo[]>(runs)
+  runsRef.current = runs
   /** 同步读最新时间线：retry 判定末尾项用，避免闭包拿到旧 items。 */
   const itemsRef = useRef<TimelineItem[]>(items)
   itemsRef.current = items
@@ -216,6 +227,12 @@ export function useTask({
   /** 合并一条 SSE 事件到时间线：参数和结果分开存，工具卡才能真正展示两者。 */
   const mergeEvent = useCallback((event: AgentEvent) => {
     if (!aliveRef.current) return
+    // 会话隔离：旧会话的流若还有一帧已读出的事件晚到（abort 之前读出、回调排队执行），
+    // 不能写进新会话的时间线。后端 SSE 每帧都带 session_id；会话级流理论上不会串，
+    // 但切换会话时同一 hook 被复用，必须按当前会话再兜一道，避免新会话收到别的会话消息。
+    const sid = sessionRef.current
+    if (!sid) return
+    if (typeof event.session_id === 'string' && event.session_id && event.session_id !== sid) return
 
     if (typeof event.run_id === 'string' && event.run_id) localRunIdRef.current = event.run_id
 
@@ -224,6 +241,10 @@ export function useTask({
     if (terminal) {
       setPhase('done')
       streamingRef.current = false
+      // 立刻拉一次权威终态，避免表格状态停留在旧值。
+      if (sid) void api.getRuns(sid).then(({ runs: fresh }) => {
+        if (aliveRef.current && sessionRef.current === sid) setRuns(fresh)
+      }).catch(() => undefined)
     } else {
       // 接管外部任务后收到活的事件，说明流已经在跑：把“重连中”换成“处理中”。
       setPhase((prev) => (prev === 'reconnecting' ? 'streaming' : prev))
@@ -319,6 +340,7 @@ export function useTask({
           return [...prev, {
             key: `u-${mid ?? Date.now()}`, kind: 'user', label: '你',
             text: String(event.text ?? ''), messageId: mid ?? undefined,
+            runId: event.run_id,
             createdAt: eventCreatedAt(event), attachments: event.attachments as TimelineItem['attachments'],
           }]
         case 'supplement_received':
@@ -449,8 +471,10 @@ export function useTask({
   }, [])
 
   const loadHistory = useCallback(async (sid: string) => {
-    const { messages } = await api.getMessages(sid)
+    const { messages, runs: loadedRuns } = await api.getMessages(sid)
+    // 结果回来时会话可能已经切走/新建：绝不能用旧会话的历史覆盖新会话时间线。
     if (!aliveRef.current || sessionRef.current !== sid) return
+    if (loadedRuns) setRuns(loadedRuns)
     const historyItems = historyToItems(messages)
     for (const item of historyItems) if (item.messageId != null) seenMsgIds.current.add(item.messageId)
     setItems(historyItems)
@@ -458,6 +482,17 @@ export function useTask({
     saveTimelineCache(sid, historyItems)
     void loadContext(sid)
   }, [loadContext])
+
+  /** 只刷新 run 权威终态，不受 streamingRef 早退限制：
+   *  本机 SSE 的 run.finished 全局事件可能先于本地流清理到达，若走 refreshTimeline
+   *  会被 streamingRef 挡掉，导致终态一直不刷新。run 终态与推流气泡互不冲突，可独立拉。 */
+  const refreshRuns = useCallback((sid?: string) => {
+    const target = sid || sessionRef.current
+    if (!target || !aliveRef.current) return
+    void api.getRuns(target).then(({ runs: fresh }) => {
+      if (aliveRef.current && sessionRef.current === target) setRuns(fresh)
+    }).catch(() => undefined)
+  }, [])
 
   /** 供全局事件调用：他端落库消息/补充、任务起止时刷新当前会话时间线。
    *  本机推流期间早退：气泡由 SSE 逐帧渲染、此刻多未落库，DB 快照会冲掉它们；
@@ -520,6 +555,7 @@ export function useTask({
     abortRef.current?.abort()
     abortRef.current = null
     streamingRef.current = false
+    setRuns([])
     seenMsgIds.current.clear()
     seenCallIds.current.clear()
     localRunIdRef.current = null
@@ -577,10 +613,15 @@ export function useTask({
     return created.id
   }, [])
 
-  /** 打开会话时发现服务端在跑（例如任务是在桌面端发起的）：直接接上实时过程。 */
+  /** 打开会话时发现服务端在跑（例如任务是在桌面端发起的）：直接接上实时过程。
+   *  判据以 run 权威终态为准（文档：run 终态唯一权威）：列表 running 可能滞后，
+   *  重进会话后尤其如此；loadHistory 拉到的 runs 才是权威。缺了它就会出现
+   *  「时间线显示处理中、补充输入区却消失」的状态分叉。 */
   useEffect(() => {
     const sid = resolvedId
-    if (!sid || !running) return
+    if (!sid) return
+    const serverRunning = running || runs.some(r => r.status === 'running')
+    if (!serverRunning) return
     if (autoAttachedRef.current === sid) return
     // 等历史拉完再接管，避免两个请求同时改时间线。
     if (phase !== 'idle' && phase !== 'done') return
@@ -588,7 +629,7 @@ export function useTask({
     if (localRunIdRef.current) { autoAttachedRef.current = sid; return }
     autoAttachedRef.current = sid
     void reconnect(sid)
-  }, [resolvedId, running, phase, reconnect])
+  }, [resolvedId, running, runs, phase, reconnect])
 
   /** 发任务：POST messages 的 SSE；断线自动进入重连（不重发任务）。返回是否成功发出。 */
   const send = useCallback(async (text: string, attachments?: { type: string; path: string; name: string }[]): Promise<boolean> => {
@@ -631,8 +672,8 @@ export function useTask({
       )
       streamingRef.current = false
       if (aliveRef.current && !controller.signal.aborted) setPhase('done')
-      // 一轮结束后刷新统计：轮数、tokens、缓存命中都会变。
-      if (aliveRef.current) void loadContext(sid)
+      // 一轮结束后刷新统计与 run 终态：终态决定这一轮显示“已完成/已停止/失败”。
+      if (aliveRef.current) { void loadContext(sid); refreshRuns(sid) }
       return true
     } catch (e) {
       if (controller.signal.aborted || !aliveRef.current) return true
@@ -655,9 +696,10 @@ export function useTask({
       void reconnect(sid)
       return true
     }
-  }, [mergeEvent, reconnect, ensureSession, loadContext])
+  }, [mergeEvent, reconnect, ensureSession, loadContext, refreshRuns])
 
-  /** 外部端（桌面）在当前会话启动/结束了任务：建订阅 + 拉历史，实时跟进该 run。 */  const syncExternalRun = useCallback(async (runId?: string) => {
+  /** 外部端（桌面）在当前会话启动/结束了任务：建订阅 + 拉历史，实时跟进该 run。 */
+  const syncExternalRun = useCallback(async (runId?: string) => {
     const sid = sessionRef.current
     if (!sid) return
     // 只有当前不在本机推流时才接管，避免打断正在进行的本地发送。
@@ -683,10 +725,15 @@ export function useTask({
     const sid = sessionRef.current
     if (!sid || phaseRef.current === 'streaming' || phaseRef.current === 'reconnecting') return false
     setError('')
-    // 末尾是一条有内容、非错误的助手正文 = 正常结束，不能重试。
+    // 权威终态优先：completed/running 不给重试；历史数据无 run 时回退末尾消息形态。
     const last = itemsRef.current[itemsRef.current.length - 1]
     const endsWithAnswer = Boolean(last && last.kind === 'assistant' && !last.loading && last.text?.trim())
-    if (endsWithAnswer) return false
+    const lastUser = [...itemsRef.current].reverse().find((it) => it.kind === 'user' && !it.supplement)
+    const runStatus = runStatusOfLocal(runsRef.current, lastUser?.runId)
+    const blockedByRun = runStatus
+      ? (runStatus.status === 'completed' || runStatus.status === 'running')
+      : endsWithAnswer
+    if (blockedByRun) return false
     // 后端重试前会撤掉末尾的失败记录；本地先摘掉错误/取消这类提示气泡，
     // 否则重试成功后这一轮仍挂着旧提示。
     setItems((prev) => {
@@ -790,8 +837,12 @@ export function useTask({
   }, [])
 
   return {
-    phase, items, error, reconnectAttempt, resolvedId, context, compacting,
-    send, cancel, retry, sendSupplement, syncExternalRun, refreshTimeline, pause, resume, editMessage, forkMessage,
+    phase, items, runs, error, reconnectAttempt, resolvedId, context, compacting,
+    /** 后端权威 run 是否仍在跑：输入区的处理中判据要与时间线统一走 run 终态，
+     *  不能只看本地 phase。重进会话 phase 回到 idle 但 run 仍 running 时，
+     *  否则会出现「时间线处理中、补充输入区却消失」的分叉。 */
+    runRunning: runs.some(r => r.status === 'running'),
+    send, cancel, retry, sendSupplement, syncExternalRun, refreshTimeline, refreshRuns, pause, resume, editMessage, forkMessage,
   }
 }
 

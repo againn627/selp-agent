@@ -31,6 +31,14 @@ const BLUR_OPTIONS = [
   { label: '重', value: 24 },
 ] as const
 
+export type CloseAction = 'ask' | 'quit' | 'tray'
+
+const CLOSE_ACTION_OPTIONS: readonly { label: string; value: CloseAction }[] = [
+  { label: '每次询问', value: 'ask' },
+  { label: '直接退出', value: 'quit' },
+  { label: '最小化到托盘', value: 'tray' },
+]
+
 // 字体大小滑块的 5 个档位。滑块按 index 0-4 移动，默认落在第 2 档（index 1 = 1.08）。
 export const FONT_SCALE_STEPS = [1.0, 1.08, 1.15, 1.3, 1.45] as const
 export const DEFAULT_FONT_SCALE = FONT_SCALE_STEPS[1]
@@ -44,16 +52,18 @@ export interface GeneralSettingsProps {
   background: BackgroundConfig
   backgroundBusy: boolean
   fontScale: number
+  closeAction: CloseAction
   onSaveCompaction: (threshold: number, keep: number) => void
   onSelectBackground: () => void
   onRemoveBackground: () => void
   onBackgroundChange: (patch: Partial<BackgroundConfig>) => void
   onFontScaleChange: (scale: number) => void
+  onCloseActionChange: (action: CloseAction) => void
 }
 
 export default function GeneralSettings({
-  compactThreshold, keepTokens, generalLoading, error, background, backgroundBusy, fontScale,
-  onSaveCompaction, onSelectBackground, onRemoveBackground, onBackgroundChange, onFontScaleChange,
+  compactThreshold, keepTokens, generalLoading, error, background, backgroundBusy, fontScale, closeAction,
+  onSaveCompaction, onSelectBackground, onRemoveBackground, onBackgroundChange, onFontScaleChange, onCloseActionChange,
 }: GeneralSettingsProps) {
   return (
     <div className="settings-section general-settings">
@@ -73,6 +83,18 @@ export default function GeneralSettings({
         disabled={generalLoading}
         onCommit={onSaveCompaction}
       />
+      <section className="settings-group">
+        <div className="settings-group__header">
+          <span className="settings-group__title">窗口行为</span>
+        </div>
+        <ChoiceRow
+          label="关闭窗口时"
+          hint="点右上角关闭按钮后的默认行为；询问时也可在弹窗里记住选择"
+          options={CLOSE_ACTION_OPTIONS}
+          value={closeAction}
+          onChange={onCloseActionChange}
+        />
+      </section>
     </div>
   )
 }
@@ -147,12 +169,12 @@ function AppearanceSection({ background, busy, fontScale, onSelect, onRemove, on
   )
 }
 
-function ChoiceRow({ label, hint, options, value, onChange }: {
+function ChoiceRow<T extends string | number>({ label, hint, options, value, onChange }: {
   label: string
   hint: string
-  options: readonly { label: string; value: number }[]
-  value: number
-  onChange: (value: number) => void
+  options: readonly { label: string; value: T }[]
+  value: T
+  onChange: (value: T) => void
 }) {
   return (
     <div className="choice-row">

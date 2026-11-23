@@ -217,3 +217,33 @@
   color: var(--text);
   line-height: 1.5;
 }
+
+/* ─── 关闭窗口确认弹窗 ─── */
+.close-choice-dialog { min-width: 400px; }
+.close-choice__message {
+  font-size: var(--font-base);
+  color: var(--text);
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.close-choice__hint {
+  font-size: var(--font-sm);
+  color: var(--text-sub);
+  line-height: 1.6;
+  margin-bottom: 18px;
+}
+.close-choice__remember {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--font-sm);
+  color: var(--text-sub);
+  cursor: pointer;
+  user-select: none;
+}
+.close-choice__remember input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--blue);
+  cursor: pointer;
+}

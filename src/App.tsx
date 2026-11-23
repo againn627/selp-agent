@@ -11,6 +11,7 @@ import SettingsPanel from '@/components/SettingsPanel'
 import ProviderDialog from '@/components/ProviderDialog'
 import ProjectDialog from '@/components/ProjectDialog'
 import ConfirmDialog from '@/components/ConfirmDialog'
+import CloseChoiceDialog from '@/components/CloseChoiceDialog'
 import Toast from '@/components/Toast'
 import CopyContextMenu from '@/components/CopyContextMenu'
 import SessionSwitcher from '@/components/SessionSwitcher'
@@ -97,8 +98,13 @@ export default function App() {
           if (!relevant) return
           const current = useSessionStore.getState().currentSessionId
           if (current && event.session_id === current) {
-            // rewind 作废了历史，清增量游标后整轮重拉；其余事件用常规收敛。
-            if (type === 'message.rewound') {
+            // message.created / run.started 是他端刚落库消息或刚起任务：必须清掉增量游标
+            // 后整轮重拉。否则本端 controller 残留 + 后端 running 时 loadMessages 只走
+            // after_id 增量，而游标可能已超前（本机发送/快照提前推进），新落库的消息
+            // 会因 id <= after_id 被跳过，界面就一直刷不出手机端发的消息。
+            // reloadInvalidated 会 delete 游标再全量快照，reuseBubbleIds 复用原 key，
+            // 不会冲掉未落库的临时气泡、也不闪烁，符合“DB 快照收敛内容”的设计。
+            if (type === 'message.rewound' || type === 'message.created' || type === 'run.started') {
               void useChatStore.getState().reloadInvalidated(current)
             } else {
               void useChatStore.getState().loadMessages(current)
@@ -182,6 +188,7 @@ export default function App() {
       <ProviderDialog />
       <ProjectDialog />
       <ConfirmDialog />
+      <CloseChoiceDialog />
       <Toast />
       <CopyContextMenu />
       <SessionSwitcher />

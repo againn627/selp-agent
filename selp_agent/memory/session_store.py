@@ -125,6 +125,7 @@ class SessionStore:
         attachments: list[dict[str, Any]] | None = None,
         event_ids: list[str] | None = None,
         created_at: float | None = None,
+        run_id: str | None = None,
     ) -> int:
         now = time.time() if created_at is None else float(created_at)
         args_json = json.dumps(tool_args or {}, ensure_ascii=False)
@@ -132,11 +133,11 @@ class SessionStore:
             """
             INSERT INTO messages (
                 session_id, role, kind, content, code, attachments, event_ids,
-                tool_name, tool_args_json, tool_call_id, sub_session_id, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                tool_name, tool_args_json, tool_call_id, sub_session_id, created_at, run_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (session_id, role, kind, content, code, json.dumps(attachments or [], ensure_ascii=False),
-             json.dumps(event_ids or [], ensure_ascii=False), tool_name, args_json, tool_call_id, sub_session_id, now),
+             json.dumps(event_ids or [], ensure_ascii=False), tool_name, args_json, tool_call_id, sub_session_id, now, run_id),
         )
         self.touch_session(session_id)
         message_id = int(cursor.lastrowid)
@@ -176,7 +177,7 @@ class SessionStore:
         start_id = int(turn_rows[-1]["id"]) if turn_rows else None
         sql = """
             SELECT id, role, kind, code, attachments, event_ids, tool_name, tool_args_json,
-                   tool_call_id, sub_session_id, created_at,
+                   tool_call_id, sub_session_id, created_at, run_id,
                    LENGTH(content) AS content_chars,
                    CASE WHEN kind = 'tool_result' THEN SUBSTR(content, 1, ?) ELSE content END AS content
             FROM messages
@@ -216,7 +217,7 @@ class SessionStore:
         """
         sql = """
             SELECT id, role, kind, code, attachments, event_ids, tool_name, tool_args_json,
-                   tool_call_id, sub_session_id, created_at,
+                   tool_call_id, sub_session_id, created_at, run_id,
                    LENGTH(content) AS content_chars,
                    CASE WHEN kind = 'tool_result' THEN SUBSTR(content, 1, ?) ELSE content END AS content
             FROM messages
@@ -297,7 +298,7 @@ class SessionStore:
     def get_first_user_message(self, session_id: str) -> dict[str, Any] | None:
         row = self.db.fetchone(
             """
-            SELECT id, role, kind, content, code, attachments, event_ids, tool_name, tool_args_json, tool_call_id, sub_session_id, created_at
+            SELECT id, role, kind, content, code, attachments, event_ids, tool_name, tool_args_json, tool_call_id, sub_session_id, created_at, run_id
             FROM messages
             WHERE session_id = ? AND role = 'user' AND kind = 'user'
             ORDER BY id ASC
@@ -311,7 +312,7 @@ class SessionStore:
         """取最近一条用户消息：重试要沿用它作为这一轮的起点。"""
         row = self.db.fetchone(
             """
-            SELECT id, role, kind, content, code, attachments, event_ids, tool_name, tool_args_json, tool_call_id, sub_session_id, created_at
+            SELECT id, role, kind, content, code, attachments, event_ids, tool_name, tool_args_json, tool_call_id, sub_session_id, created_at, run_id
             FROM messages
             WHERE session_id = ? AND role = 'user' AND kind = 'user'
             ORDER BY id DESC
@@ -320,6 +321,39 @@ class SessionStore:
             (session_id,),
         )
         return self._row_to_message(row) if row else None
+
+    def set_message_run_id(self, message_id: int, run_id: str) -> None:
+        """把一条消息绑定到 run。重试时把这一轮的用户消息改绑到最新的 run。"""
+        self.db.execute("UPDATE messages SET run_id = ? WHERE id = ?", (run_id, message_id))
+
+    def get_runs(self, session_id: str) -> list[dict[str, Any]]:
+        """取会话下所有 run 的权威终态，按开始时间升序。数据来自 runs 表，重启后仍在。"""
+        rows = self.db.fetchall(
+            """
+            SELECT id, status, error, started_at, finished_at
+            FROM runs
+            WHERE session_id = ?
+            ORDER BY started_at ASC
+            """,
+            (session_id,),
+        )
+        return [
+            {
+                "id": row["id"],
+                "status": row["status"],
+                "error": row["error"],
+                "started_at": row["started_at"],
+                "finished_at": row["finished_at"],
+            }
+            for row in rows
+        ]
+
+    def running_session_ids(self) -> set[str]:
+        """库里仍处于 running 的会话集合（与内存 active 取并集，防时序差/残留）。"""
+        rows = self.db.fetchall(
+            "SELECT DISTINCT session_id FROM runs WHERE status = 'running'"
+        )
+        return {row["session_id"] for row in rows}
 
     def get_last_message_kind(self, session_id: str) -> str | None:
         """最后一条消息的 kind：kind='error' 表示这轮以执行失败结束，可以重试。"""
@@ -806,6 +840,7 @@ class SessionStore:
             "tool_call_id": row["tool_call_id"],
             "sub_session_id": row["sub_session_id"],
             "created_at": row["created_at"],
+            "run_id": row["run_id"] if "run_id" in row.keys() else None,
         }
         # content_chars 是库里的完整字符数；正文被截断时它大于实际返回长度，
         # 前端凭这一个字段判断“要不要给查看完整内容的入口”，不自己再截一次。

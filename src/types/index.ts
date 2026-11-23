@@ -40,9 +40,13 @@ interface ElectronAPI {
   notifyTaskFailed: (sessionId: string, title: string, currentTaskVisible: boolean) => void
   notifyInputRequired: (sessionId: string, title: string, sessionTitle: string) => void
   onTaskNotificationClick: (callback: (sessionId: string) => void) => () => void
+  trayShowWindow: () => void
+  trayQuit: () => void
   minimizeWindow: () => Promise<void>
   maximizeWindow: () => Promise<void>
   closeWindow: () => Promise<void>
+  onCloseRequest: (callback: () => void) => () => void
+  submitCloseChoice: (action: 'ask' | 'quit' | 'tray', remember: boolean) => void
   setTaskBadge: (payload: { count: number; image: string } | null) => Promise<void>
   selectDirectory: () => Promise<string | null>
   selectAttachments: (kind: 'file' | 'directory' | 'image', defaultPath?: string) => Promise<string[]>
@@ -74,6 +78,16 @@ export interface Session {
   preview?: string
 }
 
+// ─── Run（一次发消息/重试的执行，权威终态以后端 runs 表为准） ───
+export interface RunInfo {
+  id: string
+  /** running / completed / cancelled / error；历史数据可能是其他字符串。 */
+  status: string
+  error?: string | null
+  started_at: number
+  finished_at?: number | null
+}
+
 // ─── Message ──────────────────────────────────
 export type MessageRole = 'user' | 'assistant' | 'tool' | 'tool_result' | 'thinking' | 'sub_agent'
 export interface Message {
@@ -98,6 +112,8 @@ export interface Message {
   content_chars?: number
   /** 子 Agent 的工具结果被后端合到 tool_call 消息上，长度标记也挂在这条上。 */
   tool_result_chars?: number
+  /** 该消息所属 run（只有每轮的用户消息会绑定），用于查权威终态。 */
+  run_id?: string | null
 }
 
 // ─── SSE 事件 ─────────────────────────────────
@@ -172,6 +188,8 @@ export interface ChatBubble {
   supplement?: boolean
   /** 这一轮执行失败的原因气泡（持久化在 messages.kind='error'）。 */
   error?: boolean
+  /** 用户气泡所属 run：据此查后端权威终态渲染这一轮状态。 */
+  run_id?: string | null
 }
 
 // ─── 模型提供商 ───────────────────────────────
@@ -273,7 +291,7 @@ export interface BackgroundConfig {
 
 export interface AppConfig {
   agent: Record<string, unknown>
-  ui?: { background?: BackgroundConfig; fontScale?: number; speech_enabled?: boolean }
+  ui?: { background?: BackgroundConfig; fontScale?: number; speech_enabled?: boolean; closeAction?: 'ask' | 'quit' | 'tray' }
   memory: {
     db_path?: string
     compact_threshold?: number

@@ -111,6 +111,8 @@ export interface MessagePage {
   session_id: string
   messages: Message[]
   has_more: boolean
+  /** 会话下所有 run 的权威终态，与消息同响应返回，前端据此渲染轮次状态。 */
+  runs?: import('@/types').RunInfo[]
 }
 
 export interface TurnSummary {

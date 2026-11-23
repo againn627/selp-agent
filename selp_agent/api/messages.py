@@ -121,6 +121,18 @@ def get_turns(session_id: str) -> dict:
     return {"session_id": session_id, "turns": b.store.sessions.get_user_turns(session_id)}
 
 
+@router.get("/api/sessions/{session_id}/runs")
+def get_runs(session_id: str) -> dict:
+    """会话下所有 run 的权威终态（来自 runs 表，重启后仍在）。
+
+    供前端在只刷新会话列表、尚未拉消息时也能判断该会话是否有活跃任务。
+    """
+    b = get_backend()
+    if not b.store.sessions.get_session(session_id):
+        raise HTTPException(404, "会话不存在")
+    return {"session_id": session_id, "runs": b.store.sessions.get_runs(session_id)}
+
+
 @router.get("/api/sessions/{session_id}/messages")
 def get_messages(
     session_id: str,
@@ -140,6 +152,9 @@ def get_messages(
             "session_id": session_id,
             "messages": messages,
             "has_more": len(messages) >= limit,
+            # 权威 run 终态随消息一起返回：前端按 run 状态渲染轮次，
+            # 拉一次消息即可得到一致状态，无需额外请求、不引入轮询。
+            "runs": b.store.sessions.get_runs(session_id),
         }
     messages, has_more = b.store.sessions.get_messages_page(
         session_id=session_id,
@@ -166,6 +181,7 @@ def get_messages(
         "session_id": session_id,
         "messages": messages,
         "has_more": has_more,
+        "runs": b.store.sessions.get_runs(session_id),
     }
 
 

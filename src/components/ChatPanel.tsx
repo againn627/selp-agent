@@ -10,6 +10,7 @@ import ChangeReview from './ChangeReview'
 import InteractionForms from './InteractionForms'
 import InputBar from './InputBar'
 import * as api from '@/services/api'
+import { runStatusForMessage, type RunInfo } from '@/stores/chatStore'
 
 const RETRYABLE_TOOLS = new Set([
   'read_file',
@@ -267,13 +268,15 @@ function buildTurnUnits(segments: TurnSegment[], active: boolean): TurnUnit[] {
  * 一轮对话只有一个状态标题：状态、用时、总步骤都按整轮算，
  * 补充只把这一轮切成几段过程，不再各自冒出第二个“已完成”。
  */
-function TurnProcess({ segments, active, paused, stopped, failed, endsWithAnswer, startedAt, completedAt, canFork, onFork, canRetry, onRetry }: {
+function TurnProcess({ segments, active, paused, stopped, failed, endsWithAnswer, runStatus, startedAt, completedAt, canFork, onFork, canRetry, onRetry }: {
   segments: TurnSegment[]
   active: boolean
   paused: boolean
   stopped: boolean
   failed: boolean
   endsWithAnswer: boolean
+  /** 该轮 run 的权威终态；有值时优先于按消息形态推断的 endsWithAnswer。 */
+  runStatus: RunInfo | null
   startedAt?: number
   completedAt?: number
   canFork: boolean
@@ -307,10 +310,22 @@ function TurnProcess({ segments, active, paused, stopped, failed, endsWithAnswer
   const elapsed = startedAt && (active || completedAt)
     ? formatElapsed((active ? now : completedAt!) - startedAt)
     : null
-  // 暂停只等用户给方向，整轮仍在运行；停止才是真的结束，两者都不该显示“处理中”。
-  const stateLabel = active ? (paused ? '已暂停' : '处理中')
+  // 权威状态优先：有 run 终态时完全按后端结果渲染（两端一致），
+  // 只有历史数据没有 run 关联时才回退到旧的按末尾消息形态推断。
+  // paused/stopped/failed 这些本地即时信号仍优先，保证停止当下立刻反馈。
+  const terminalState = runStatus
+    ? (runStatus.status === 'completed' ? '已完成'
+      : runStatus.status === 'cancelled' ? '已停止'
+      : runStatus.status === 'error' ? '执行失败'
+      : null)
+    : null
+  // run 仍 running：后端权威地认为任务在跑，即使本端没在推流也不能判“已中断”。
+  const runRunning = runStatus?.status === 'running'
+  const stateLabel = active || runRunning ? (paused ? '已暂停' : '处理中')
     : stopped ? '已停止'
-    : failed || errorText ? '执行失败'
+    : failed || errorText || terminalState === '执行失败' ? '执行失败'
+    : terminalState === '已停止' ? '已停止'
+    : terminalState === '已完成' ? '已完成'
     : !endsWithAnswer ? '已中断'
     : '已完成'
 
@@ -380,6 +395,8 @@ interface TurnSectionProps {
   paused: boolean
   stopped: boolean
   failed: boolean
+  /** 该轮 run 的权威终态（由用户消息的 run_id 查得）；历史数据可能为空。 */
+  runStatus: RunInfo | null
   canEdit: boolean
   flash: boolean
   /** 最后一轮：只有它才能重试（接着本轮上下文继续请求）。 */
@@ -397,7 +414,7 @@ interface TurnSectionProps {
  * 不去重建几百个轮次的 DOM 与派生数据。
  */
 const TurnSection = memo(function TurnSection({
-  turn, active, paused, stopped, failed, canEdit, flash, isLastTurn, change, sessionId, registerTurn, onFork, onEdit, onRetry,
+  turn, active, paused, stopped, failed, runStatus, canEdit, flash, isLastTurn, change, sessionId, registerTurn, onFork, onEdit, onRetry,
 }: TurnSectionProps) {
   const segments = useMemo(() => segmentTurn(turn.items), [turn.items])
   const lastItem = turn.items[turn.items.length - 1]
@@ -413,6 +430,13 @@ const TurnSection = memo(function TurnSection({
     && !lastItem.error
     && !lastItem.loading
     && lastItem.content?.trim(),
+  )
+  // 重试只认权威状态：有 run 终态时，仅 cancelled/error 可重试；completed 一律不给，
+  // 避免“正常完成但停在工具上”被 endsWithAnswer 误判成可重试。历史数据无 run 时回退旧判据。
+  const canRetry = !active && isLastTurn && (
+    runStatus
+      ? (runStatus.status === 'cancelled' || runStatus.status === 'error')
+      : !endsWithAnswer
   )
   return (
     <section
@@ -434,13 +458,13 @@ const TurnSection = memo(function TurnSection({
         stopped={stopped}
         failed={failed}
         endsWithAnswer={endsWithAnswer}
+        runStatus={runStatus}
         startedAt={turn.user?.created_at}
         completedAt={lastAnswer?.created_at || lastItem?.created_at}
         // 分支只受这一轮是否还在跑影响：历史轮次即使整会话仍在运行也照常给按钮。
         canFork={!active}
         onFork={onFork}
-        // 只有最后一轮、且没以最终答复结尾时才能重试（接着本轮上下文继续请求）。
-        canRetry={!active && isLastTurn && !endsWithAnswer}
+        canRetry={canRetry}
         onRetry={onRetry}
       />
       {turn.user?.message_id && change && <ChangeReview sessionId={sessionId} summary={change} />}
@@ -450,6 +474,7 @@ const TurnSection = memo(function TurnSection({
 
 export default function ChatPanel() {
   const bubbles = useChatStore((state) => state.bubbles)
+  const runs = useChatStore((state) => state.runs)
   const changesVersion = useChatStore((state) => state.changesVersion)
   const loading = useChatStore((state) => state.loading)
   const statusText = useChatStore((state) => state.statusText)
@@ -933,6 +958,8 @@ export default function ChatPanel() {
                 && ((lastTurn && statusText === '已停止')
                   || (noAnswer && turn.items.some((item) => item.role === 'tool' && item.code === 'CANCELLED')))
               const failed = !active && !stopped && lastTurn && statusText === '错误'
+              // 权威 run 终态：本轮用户消息绑定的 run。历史消息没绑定时返回 null，回退旧判据。
+              const runStatus = runStatusForMessage(runs, turn.user?.run_id)
               return (
                 <TurnSection
                   key={turn.id}
@@ -941,6 +968,7 @@ export default function ChatPanel() {
                   paused={paused}
                   stopped={stopped}
                   failed={failed}
+                  runStatus={runStatus}
                   canEdit={canEdit}
                   flash={flashTurnId === turn.id}
                   isLastTurn={lastTurn}

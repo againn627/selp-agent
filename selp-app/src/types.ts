@@ -48,12 +48,23 @@ export interface AgentEvent {
   [key: string]: unknown
 }
 
+/** 一次发消息/重试的执行；权威终态以后端 runs 表为准。 */
+export interface RunInfo {
+  id: string
+  status: string
+  error?: string | null
+  started_at: number
+  finished_at?: number | null
+}
+
 /** 历史消息（GET /api/sessions/{id}/messages 返回项）。 */
 export interface HistoryMessage {
   id: number
   role: string
   kind: string
   content: string
+  /** 该消息所属 run（每轮的用户消息绑定），用于查权威终态。 */
+  run_id?: string | null
   tool_name?: string
   /** 后端已解析成对象；子 Agent 里是 JSON 字符串。 */
   tool_args?: unknown
@@ -100,6 +111,8 @@ export interface TimelineItem {
   /** 用户消息携带的附件（图片/文件/目录），后端已存到电脑上的绝对路径。 */
   attachments?: ChatAttachmentRef[]
   messageId?: number
+  /** 用户气泡所属 run：据此查后端权威终态渲染这一轮状态。 */
+  runId?: string | null
   /** 秒级时间戳：历史消息用后端值，实时事件用当前时间。 */
   createdAt?: number
   loading?: boolean

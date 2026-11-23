@@ -67,9 +67,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
   notifyInputRequired: (sessionId: string, title: string, sessionTitle: string) => (
     ipcRenderer.send('notification:input-required', { sessionId, title, sessionTitle })
   ),
+  trayShowWindow: () => ipcRenderer.send('tray-menu:show-window'),
+  trayQuit: () => ipcRenderer.send('tray-menu:quit'),
   minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
   maximizeWindow: () => ipcRenderer.invoke('window:maximize'),
-  closeWindow: () => ipcRenderer.invoke('window:close'),
+  closeWindow: () => ipcRenderer.invoke('window:request-close'),
+  onCloseRequest: (callback: () => void) => {
+    const listener = () => callback()
+    ipcRenderer.on('window:close-request', listener)
+    return () => ipcRenderer.removeListener('window:close-request', listener)
+  },
+  submitCloseChoice: (action: 'ask' | 'quit' | 'tray', remember: boolean) => {
+    ipcRenderer.send('window:close-choice', { action, remember })
+  },
   setTaskBadge: (payload: { count: number; image: string } | null) => ipcRenderer.invoke('window:set-badge', payload),
   selectDirectory: () => ipcRenderer.invoke('dialog:select-directory'),
   selectAttachments: (kind: 'file' | 'directory' | 'image', defaultPath?: string) => (

@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
-import type { TimelineItem } from '../types'
+import type { TimelineItem, RunInfo } from '../types'
 import { argsPreview, exitCodeOf, isToolFailed, toolDisplay, toolStatus } from '../tools'
 import { Icon, toolIcon } from '../icons'
 import { MarkdownContent } from '../Markdown'
@@ -9,6 +9,12 @@ import { onSpeakingChange, stopSpeaking, type SpeakState } from '../speech'
 
 const isProcess = (kind: TimelineItem['kind']) =>
   kind === 'thinking' || kind === 'tool' || kind === 'agent' || kind === 'error' || kind === 'status'
+
+/** 取这一轮用户消息所属 run 的权威终态；历史数据无 run_id 时返回 null，回退旧判据。 */
+function runStatusOf(runs: RunInfo[] | undefined, runId: string | null | undefined): RunInfo | null {
+  if (!runId || !runs) return null
+  return runs.find((r) => r.id === runId) ?? null
+}
 
 /**
  * 一轮 = 一条用户消息（或补充） + 其后直到下一条用户消息之间的过程项与助手回复。
@@ -349,11 +355,11 @@ function AgentStep({ item }: { item: TimelineItem }) {
 }
 
 /** 一轮过程：顶部一个状态头（状态 → 用时 → N 个步骤 → 摘要），下面按时间线列步骤。 */
-function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onRetry, sessionRunning, hasPendingInput, speechEnabled, onSpeak }: {
+function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onRetry, runs, hasPendingInput, speechEnabled, onSpeak }: {
   turn: Turn; phase: string; canEdit: boolean; onEdit: (id: number, text: string) => void
   isLast: boolean; onFork: (id: number) => void; onRetry: () => void
-  /** 服务端报告该会话正在他端（电脑端）运行；最后一轮只是运行中的快照。 */
-  sessionRunning?: boolean
+  /** 会话下所有 run 的权威终态；轮次状态据此渲染（与桌面端同一套口径）。 */
+  runs?: RunInfo[]
   /** 当前会话有等待填写的表单：任务正常暂停在 request_user_input，不是异常中断。 */
   hasPendingInput?: boolean
   speechEnabled?: boolean; onSpeak?: (text: string, key: string) => void
@@ -377,17 +383,33 @@ function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onRetry, sess
   // 失败、停止或半截文本的轮次都算未正常结束（与桌面端 endsWithAnswer 同一口径）。
   const bodyLast = turn.body[turn.body.length - 1]
   const endsWithAnswer = Boolean(bodyLast && bodyLast.kind === 'assistant' && !bodyLast.loading && bodyLast.text?.trim())
-  // 他端正在跑而我们没接上实时流时，本地 phase=idle、步骤都已落库（没有 loading），
-  // 会被静态判定误当"未正常结束"而显示重试；实际点下去会被后端以 409 拒绝。
-  // 用服务端 running 把这类快照拦下，改显"正在电脑端运行"。
-  const remoteRunning = Boolean(sessionRunning) && !running && isLast && !hasPendingInput
-  // 等待填写是正常暂停（任务停在 request_user_input 等表单），不是失败；最后一轮停留在
-  // 工具调用上、没以答复结尾会被静态判定误判，用 hasPendingInput 抑制重试并给准确文案。
+  // 权威 run 终态优先：有值时完全按后端结果渲染（两端一致），
+  // 仅历史数据无 run 关联时才回退到旧的按末尾消息形态推断。
+  const runStatus = runStatusOf(runs, turn.user?.runId)
+  const terminalState = runStatus
+    ? (runStatus.status === 'completed' ? '已完成'
+      : runStatus.status === 'cancelled' ? '已停止'
+      : runStatus.status === 'error' ? '执行失败'
+      : null)
+    : null
+  // 等待填写是正常暂停（任务停在 request_user_input 等表单），不是失败。
   const waitingInput = Boolean(hasPendingInput) && isLast && !endsWithAnswer
-  // 只有最后一轮、非运行（含他端运行/等待填写）、且没以答复结尾时才能重试。
-  const canRetry = !remoteRunning && !waitingInput && !running && isLast && !endsWithAnswer
+  // 重试只认权威状态：仅 cancelled/error 可重试；completed 一律不给。
+  // 历史数据无 run 时回退旧判据（末尾不是答复即可重试）。
+  const canRetry = !running && isLast && !waitingInput && (
+    runStatus
+      ? (runStatus.status === 'cancelled' || runStatus.status === 'error')
+      : !endsWithAnswer
+  )
 
-  const state = running ? '处理中' : failures || errorText ? '执行失败' : !endsWithAnswer ? '已中断' : totalSteps ? '已完成' : ''
+  // run 仍 running：后端权威地认为任务在跑，即使本端没接上实时流也不能判“已中断”。
+  const runRunning = runStatus?.status === 'running'
+  const state = running || runRunning ? '处理中'
+    : terminalState === '已停止' ? '已停止'
+    : failures || errorText || terminalState === '执行失败' ? '执行失败'
+    : terminalState === '已完成' ? '已完成'
+    : !endsWithAnswer ? '已中断'
+    : totalSteps ? '已完成' : ''
   // 编辑条件与桌面端 ChatPanel 完全一致：最后一轮、非运行中、且整轮工具都在只读白名单内。
   // 否则“编辑重发”会把写文件/执行命令等已产生的副作用再跑一遍。
   const turnTools = turn.body.filter((it) => it.kind === 'tool')
@@ -486,15 +508,13 @@ function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onRetry, sess
       })}
 
       {/* 未正常结束的最后一轮：重试放在本轮末尾（步骤与答复之后）。
-          他端运行 / 等待填写都是正常态，改显信息提示，不给重试。 */}
-      {(canRetry || ((remoteRunning || waitingInput) && !endsWithAnswer)) && (
-        <div className={`turn-error ${(remoteRunning || waitingInput) ? 'turn-error--info' : ''}`} role="status">
+          等待填写是正常态，只给信息提示；不再显示“会话正在电脑端运行”。 */}
+      {(canRetry || (waitingInput && !endsWithAnswer)) && (
+        <div className={`turn-error ${waitingInput ? 'turn-error--info' : ''}`} role="status">
           <span className="turn-error__text">
             {waitingInput
               ? '等待填写表单，完成后任务会继续'
-              : remoteRunning
-                ? '会话正在电脑端运行，可实时查看进度'
-                : errorText || '这一轮没有正常结束，可以重试继续。'}
+              : errorText || '这一轮没有正常结束，可以重试继续。'}
           </span>
           {canRetry && (
             <button type="button" className="turn-error__retry" onClick={onRetry}>重试</button>
@@ -509,8 +529,8 @@ interface TimelineProps {
   items: TimelineItem[]
   phase: string
   busy: boolean
-  /** 会话在他端运行（电脑端发起的任务），用于避免把运行中快照误判成可重试。 */
-  sessionRunning?: boolean
+  /** 会话下所有 run 的权威终态，轮次状态据此渲染。 */
+  runs?: RunInfo[]
   /** 当前会话有等待填写的表单：正常暂停，不是失败。 */
   hasPendingInput?: boolean
   onEdit?: (messageId: number, text: string) => void
@@ -520,14 +540,14 @@ interface TimelineProps {
   onSpeak?: (text: string, key: string) => void
 }
 
-export function Timeline({ items, phase, busy, sessionRunning, hasPendingInput, onEdit, onFork, onRetry, speechEnabled, onSpeak }: TimelineProps) {
+export function Timeline({ items, phase, busy, runs, hasPendingInput, onEdit, onFork, onRetry, speechEnabled, onSpeak }: TimelineProps) {
   const turns = useMemo(() => groupTurns(items), [items])
   // 只有最后一轮的助手答复才带复制/时间，中间过渡正文只在展开区域按正文渲染。
   const canEdit = !busy && Boolean(onEdit)
   return <>{turns.map((turn, idx) => (
     <TurnBlock key={turn.key} turn={turn} phase={phase} canEdit={canEdit} onEdit={onEdit!}
       isLast={idx === turns.length - 1} onFork={onFork!} onRetry={onRetry || (() => {})}
-      sessionRunning={sessionRunning} hasPendingInput={hasPendingInput}
+      runs={runs} hasPendingInput={hasPendingInput}
       speechEnabled={speechEnabled} onSpeak={onSpeak} />
   ))}</>
 }

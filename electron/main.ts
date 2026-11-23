@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, shell, Notification, nativeImage, clipboard } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, shell, Notification, nativeImage, clipboard, Tray, screen } from 'electron'
 import path from 'path'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs'
 import { execFileSync, spawn, ChildProcess } from 'child_process'
@@ -22,6 +22,12 @@ if (isDev) {
 
 let browserService: BrowserService | null = null
 let mainWindow: BrowserWindow | null = null
+let tray: Tray | null = null
+let trayMenuWindow: BrowserWindow | null = null
+let isQuitting = false
+let closePromptOpen = false
+type CloseAction = 'ask' | 'quit' | 'tray'
+let closeAction: CloseAction = 'ask' // 本地缓存：点关闭直接读它，避免每次都请求后端造成延迟
 let copyContext: { id: string; x: number; y: number; text: string; image: boolean } | null = null
 const browserTokenPath = path.join(runtime.dataDir, 'browser-token')
 mkdirSync(path.dirname(browserTokenPath), { recursive: true })
@@ -206,6 +212,132 @@ function stopBackend(): void {
   }
 }
 
+// ─── 关闭行为 / 托盘 ──────────────────────────
+
+async function backendRequest(endpoint: string, init?: RequestInit): Promise<any> {
+  const res = await fetch(`${BACKEND_URL}${endpoint}`, {
+    ...init,
+    headers: { ...init?.headers, Authorization: `Bearer ${browserToken}` },
+  })
+  const body = await res.json().catch(() => null)
+  if (!res.ok) throw new Error(body?.detail || `后端请求失败（HTTP ${res.status}）`)
+  return body
+}
+
+async function loadCloseAction(): Promise<CloseAction> {
+  try {
+    const config = await backendRequest('/api/config')
+    const action = config?.ui?.closeAction
+    if (action === 'ask' || action === 'quit' || action === 'tray') return action
+  } catch (error) {
+    writeElectronLog(`[close] 读取关闭行为配置失败: ${String(error)}`)
+  }
+  return 'ask'
+}
+
+async function saveCloseAction(action: CloseAction): Promise<void> {
+  await backendRequest('/api/config', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ui: { closeAction: action } }),
+  })
+}
+
+function quitApp(): void {
+  isQuitting = true
+  // app.quit() 会先触发 before-quit（停后端、销毁托盘），再关闭各窗口；
+  // 窗口 close 事件看到 isQuitting 会放行，不会误弹询问框。
+  app.quit()
+}
+
+function restoreWindow(): void {
+  const window = mainWindow
+  if (!window || window.isDestroyed()) {
+    if (!isQuitting) createWindow()
+    return
+  }
+  if (window.isMinimized()) window.restore()
+  window.show()
+  window.focus()
+}
+
+function handleCloseRequest(): void {
+  if (isQuitting || closePromptOpen) return
+  // 直接用本地缓存，点关闭零延迟。缓存由启动加载、配置修改、弹窗“记住选择”三处维护。
+  if (closeAction === 'tray') {
+    mainWindow?.hide()
+    return
+  }
+  if (closeAction === 'quit') {
+    quitApp()
+    return
+  }
+  const window = mainWindow
+  if (!window || window.isDestroyed()) { quitApp(); return }
+  closePromptOpen = true
+  // 交给渲染进程弹项目自绘的确认框，选择结果通过 window:close-choice 回传。
+  window.webContents.send('window:close-request')
+}
+
+function createTray(): void {
+  const candidates = isDev
+    ? [path.join(__dirname, '../public/icon.ico'), path.join(__dirname, '../public/icon.png')]
+    : [path.join(__dirname, '../dist/icon.ico'), path.join(__dirname, '../dist/icon.png')]
+  let image = nativeImage.createEmpty()
+  for (const candidate of candidates) {
+    if (!existsSync(candidate)) continue
+    image = nativeImage.createFromPath(candidate)
+    if (!image.isEmpty()) break
+  }
+  if (image.isEmpty()) {
+    writeElectronLog('[tray] 找不到托盘图标，跳过托盘初始化')
+    return
+  }
+  // 源图是 256/512 大图，托盘只显示 16~32px，先缩小避免 Windows 缩放后发虚。
+  const trayImage = image.resize({ width: 32, height: 32 })
+  tray = new Tray(trayImage.isEmpty() ? image : trayImage)
+  tray.setToolTip(isDev ? 'Selp Agent · 开发版' : 'Selp Agent')
+  // 用自绘小窗口代替系统原生右键菜单，风格与应用一致且更紧凑。
+  tray.on('right-click', () => showTrayMenu())
+  tray.on('double-click', () => restoreWindow())
+}
+
+const TRAY_MENU_W = 132
+const TRAY_MENU_H = 76
+
+function showTrayMenu(): void {
+  if (!trayMenuWindow || trayMenuWindow.isDestroyed()) {
+    trayMenuWindow = new BrowserWindow({
+      width: TRAY_MENU_W, height: TRAY_MENU_H,
+      frame: false, resizable: false, movable: false, minimizable: false,
+      maximizable: false, fullscreenable: false, skipTaskbar: true,
+      transparent: true, alwaysOnTop: true, show: false,
+      webPreferences: {
+        preload: path.resolve(__dirname, 'preload.js'),
+        contextIsolation: true, nodeIntegration: false,
+      },
+    })
+    trayMenuWindow.on('blur', () => { trayMenuWindow?.hide() })
+    if (isDev) trayMenuWindow.loadURL('http://localhost:5174/?tray-menu=1')
+    else trayMenuWindow.loadFile(path.resolve(__dirname, '../dist/index.html'), { query: { 'tray-menu': '1' } })
+  }
+  const bounds = tray?.getBounds()
+  if (!bounds) return
+  const display = screen.getDisplayNearestPoint({ x: bounds.x, y: bounds.y })
+  // 贴着托盘图标上方、右边缘对齐；越界时收回工作区内。
+  let x = bounds.x + Math.round(bounds.width / 2) - TRAY_MENU_W / 2
+  let y = bounds.y - TRAY_MENU_H - 4
+  x = Math.max(display.workArea.x, Math.min(x, display.workArea.x + display.workArea.width - TRAY_MENU_W))
+  y = Math.max(display.workArea.y, Math.min(y, display.workArea.y + display.workArea.height - TRAY_MENU_H))
+  trayMenuWindow.setPosition(x, y)
+  trayMenuWindow.show()
+  trayMenuWindow.focus()
+}
+
+function hideTrayMenu(): void {
+  trayMenuWindow?.hide()
+}
+
 // ─── 窗口 ────────────────────────────────────
 
 function createWindow(): void {
@@ -248,6 +380,11 @@ function createWindow(): void {
   } else {
     mainWindow.loadFile(path.resolve(__dirname, '../dist/index.html'))
   }
+  mainWindow.on('close', (event) => {
+    if (isQuitting) return
+    event.preventDefault()
+    void handleCloseRequest()
+  })
   mainWindow.on('closed', () => { mainWindow = null })
 }
 
@@ -269,12 +406,6 @@ function setupIPC(): void {
   })
   ipcMain.handle('get:backendToken', () => browserToken)
   ipcMain.handle('get:appInfo', () => ({ isDevelopment: isDev }))
-  const backendRequest = async (endpoint: string, init?: RequestInit) => {
-    const res = await fetch(`${BACKEND_URL}${endpoint}`, { ...init, headers: { ...init?.headers, Authorization: `Bearer ${browserToken}` } })
-    const body = await res.json().catch(() => null)
-    if (!res.ok) throw new Error(body?.detail || `后端请求失败（HTTP ${res.status}）`)
-    return body
-  }
   ipcMain.handle('api:get', async (_e, endpoint: string) => {
     return backendRequest(endpoint)
   })
@@ -284,6 +415,11 @@ function setupIPC(): void {
     })
   })
   ipcMain.handle('api:put', async (_e, endpoint: string, body: unknown) => {
+    // 通用配置页改了关闭行为时，同步本地缓存，下次点关闭立即生效。
+    if (endpoint === '/api/config') {
+      const action = (body as { ui?: { closeAction?: unknown } } | null)?.ui?.closeAction
+      if (action === 'ask' || action === 'quit' || action === 'tray') closeAction = action
+    }
     return backendRequest(endpoint, {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     })
@@ -456,7 +592,6 @@ function setupIPC(): void {
     if (mainWindow?.isMaximized()) mainWindow.unmaximize()
     else mainWindow?.maximize()
   })
-  ipcMain.handle('window:close', () => mainWindow?.close())
   ipcMain.handle('dialog:select-directory', async () => {
     const result = await dialog.showOpenDialog({ properties: ['openDirectory'], title: '选择项目目录' })
     return result.canceled ? null : result.filePaths[0]
@@ -527,6 +662,21 @@ function setupIPC(): void {
   )
   ipcMain.handle('dev:open-tools', () => mainWindow?.webContents.openDevTools())
   ipcMain.handle('dev:reload', () => mainWindow?.webContents.reload())
+  ipcMain.handle('window:request-close', () => { handleCloseRequest() })
+  ipcMain.on('tray-menu:show-window', () => { hideTrayMenu(); restoreWindow() })
+  ipcMain.on('tray-menu:quit', () => { hideTrayMenu(); quitApp() })
+  ipcMain.on('window:close-choice', (_e, choice: { action: CloseAction; remember: boolean }) => {
+    if (isQuitting) return
+    const action = choice?.action
+    if (choice?.remember && (action === 'tray' || action === 'quit')) {
+      closeAction = action
+      void saveCloseAction(action).catch((error) => writeElectronLog(`[close] 保存关闭行为配置失败: ${String(error)}`))
+    }
+    closePromptOpen = false
+    if (action === 'tray') mainWindow?.hide()
+    else if (action === 'quit') quitApp()
+    // cancel：什么都不做，窗口保持打开
+  })
 }
 
 // ─── 生命周期 ─────────────────────────────────
@@ -545,12 +695,21 @@ if (!app.requestSingleInstanceLock()) {
       dialog.showErrorBox('后端启动失败', String(err))
       app.quit(); return
     }
+    closeAction = await loadCloseAction()
     setupIPC()
     registerBackground(path.join(runtime.dataDir, 'backgrounds'), () => mainWindow)
+    createTray()
     createWindow()
-    app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow() })
+    // 托盘菜单小窗口常驻（隐藏状态），不能用 getAllWindows() 判断，直接看主窗口。
+    app.on('activate', () => { if (!mainWindow || mainWindow.isDestroyed()) restoreWindow() })
   })
 }
 
+// 隐藏到托盘不会触发 window-all-closed（hide 不发 close），所以这里只在真正关闭全部窗口时退出。
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit() })
-app.on('before-quit', () => stopBackend())
+app.on('before-quit', () => {
+  isQuitting = true
+  stopBackend()
+  if (trayMenuWindow && !trayMenuWindow.isDestroyed()) trayMenuWindow.destroy()
+  if (tray && !tray.isDestroyed()) tray.destroy()
+})

@@ -12,7 +12,7 @@ import SpeechSetup from './SpeechSetup'
 import ProviderSettings from './ProviderSettings'
 import EventMemoryEditor from './EventMemoryEditor'
 import MemoryActivity from './MemoryActivity'
-import GeneralSettings from './GeneralSettings'
+import GeneralSettings, { type CloseAction } from './GeneralSettings'
 import { useBackgroundStore } from '@/stores/backgroundStore'
 import type { BackgroundConfig } from '@/types'
 
@@ -91,6 +91,7 @@ export default function SettingsPanel() {
   const [runtimeAction, setRuntimeAction] = useState<RuntimeComponentId | null>(null)
   const [compactThreshold, setCompactThreshold] = useState(150_000)
   const [fontScale, setFontScale] = useState(1.08)
+  const [closeAction, setCloseAction] = useState<CloseAction>('ask')
   const [keepTokens, setKeepTokens] = useState(70_000)
   const [generalLoading, setGeneralLoading] = useState(false)
   const [generalSaving, setGeneralSaving] = useState(false)
@@ -147,6 +148,8 @@ export default function SettingsPanel() {
     if (Number.isFinite(threshold)) setCompactThreshold(threshold)
     if (Number.isFinite(keep)) setKeepTokens(keep)
     if (Number.isFinite(scale)) setFontScale(scale)
+    const action = config.ui?.closeAction
+    if (action === 'ask' || action === 'quit' || action === 'tray') setCloseAction(action)
   }, [config, settingsTab])
 
   useEffect(() => {
@@ -378,6 +381,14 @@ export default function SettingsPanel() {
     })
   }
 
+  /** 关闭窗口时点一下立即生效并写盘。 */
+  const handleCloseActionChange = (action: CloseAction) => {
+    setCloseAction(action)
+    void saveAppConfig({ ui: { closeAction: action } }).catch((error) => {
+      setGeneralError(error instanceof Error ? error.message : '无法保存关闭行为')
+    })
+  }
+
   /** 遮罩浓度、面板模糊都是档位选择，点一下立即生效并写盘。 */
   const handleBackgroundChange = (patch: Partial<BackgroundConfig>) => {
     const next = { ...background, ...patch }
@@ -600,7 +611,9 @@ export default function SettingsPanel() {
               background={background}
               backgroundBusy={backgroundBusy}
               fontScale={fontScale}
+              closeAction={closeAction}
               onFontScaleChange={handleFontScaleChange}
+              onCloseActionChange={handleCloseActionChange}
               onSaveCompaction={(threshold, keep) => { void handleSaveCompaction(threshold, keep) }}
               onSelectBackground={() => { void handleSelectBackground() }}
               onRemoveBackground={() => { void handleRemoveBackground() }}

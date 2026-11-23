@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
@@ -250,11 +251,20 @@ class MemoryStore:
             # 旧库补列：表已存在时 CREATE 不会加列。加不上说明已有该列，忽略。
             for statement in (
                 "ALTER TABLE memory_extraction_state ADD COLUMN event_extracted_message_id INTEGER NOT NULL DEFAULT 0",
+                # 每条消息归属的 run：用于按 run 权威终态渲染轮次状态。
+                "ALTER TABLE messages ADD COLUMN run_id TEXT",
             ):
                 try:
                     self._conn.execute(statement)
                 except sqlite3.OperationalError:
                     pass
+            # 进程重启后，上次遗留的 running 已是孤儿（无 daemon 继续执行），
+            # 统一收口为 cancelled，避免列表 running 残留、前端误判“他端仍在运行”。
+            now = time.time()
+            self._conn.execute(
+                "UPDATE runs SET status = 'cancelled', error = ?, finished_at = ? WHERE status = 'running'",
+                ("进程重启，任务中断", now),
+            )
             self._conn.commit()
 
     @contextmanager

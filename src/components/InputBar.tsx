@@ -229,7 +229,6 @@ export default function InputBar() {
       setCreating(true)
       try {
         sessionId = await createSession(draftProjectId)
-        useComposerDraftStore.getState().save(sessionId, { text, attachments })
         useComposerDraftStore.getState().clear(composerKey)
       } catch (error) {
         showNotice(error instanceof Error ? error.message : '创建会话失败', 'error')
@@ -240,6 +239,15 @@ export default function InputBar() {
       }
     }
     cancelEditing()
+    // 发送成功后清空输入框与草稿缓存（含附件），否则图片/文字会残留在输入框。
+    // 与 handleSupplement 保持一致。createSession 会把 currentSessionId 切到新会话，
+    // 故两个 key 都清：草稿态的旧 key 与切换后的新会话 key。
+    if (textareaRef.current) textareaRef.current.value = ''
+    setHasText(false)
+    setAttachments([])
+    useComposerDraftStore.getState().clear(composerKey)
+    useComposerDraftStore.getState().clear(sessionId)
+    autoResize()
     void sendMessage(sessionId, message, parts)
   }
 

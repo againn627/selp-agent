@@ -1,6 +1,6 @@
 import { useComposerDraftStore } from './composerDraftStore'
 import { create } from 'zustand'
-import type { ChatBubble, Message, SSEEvent, ContentPart } from '@/types'
+import type { ChatBubble, Message, SSEEvent, ContentPart, RunInfo } from '@/types'
 import * as api from '@/services/api'
 import { isSessionWatched, useSessionStore } from '@/stores/sessionStore'
 import { useUIStore } from '@/stores/uiStore'
@@ -29,6 +29,8 @@ export interface PendingSupplement {
 
 interface SessionChat {
   bubbles: ChatBubble[]
+  /** 会话下所有 run 的权威终态；轮次状态据此渲染，不再靠末尾消息形态猜。 */
+  runs: RunInfo[]
   changesVersion: number
   turnSummaries: api.TurnSummary[]
   contextTokens: number | null
@@ -65,7 +67,7 @@ const nextId = () => ++bubbleId
 
 function emptyChat(): SessionChat {
   return {
-    bubbles: [], changesVersion: 0, turnSummaries: [], contextTokens: null, contextLimit: 150000, contextEstimated: true, cacheHitRate: null, loading: false, loadingOlderMessages: false,
+    bubbles: [], runs: [], changesVersion: 0, turnSummaries: [], contextTokens: null, contextLimit: 150000, contextEstimated: true, cacheHitRate: null, loading: false, loadingOlderMessages: false,
     olderMessagesError: null, hasMoreMessages: false, oldestMessageId: null, statusText: '就绪',
     thinkingId: null, assistantId: null, toolIds: new Map(),
     subAgents: new Map(), pendingSupplements: [], rejectedSupplement: null, paused: false,
@@ -134,6 +136,7 @@ function messagesToBubbles(messages: Message[]): ChatBubble[] {
         event_ids: message.event_ids,
         message_id: message.id,
         created_at: message.created_at,
+        run_id: message.run_id,
         error: kind === 'error' ? true : undefined,
       })
       continue
@@ -186,6 +189,16 @@ function messagesToBubbles(messages: Message[]): ChatBubble[] {
 }
 
 /** 给气泡算一个跨 DB 快照重建仍稳定的身份，用于复用 React key。 */
+/**
+ * 取一条用户消息所属 run 的权威终态。重试会把用户消息改绑到最新 run，
+ * 所以同一个 run_id 只对应一个终态；历史消息没有 run_id 时返回 null，
+ * 由界面回退到旧的“末尾消息形态”推断，保证老会话照常显示。
+ */
+export function runStatusForMessage(runs: RunInfo[] | undefined, runId: string | null | undefined): RunInfo | null {
+  if (!runId || !runs) return null
+  return runs.find((run) => run.id === runId) ?? null
+}
+
 function bubbleIdentity(bubble: ChatBubble): string | null {
   if (bubble.sub_session_id) return `sub:${bubble.sub_session_id}`
   if (bubble.tool_call_id) return `tool:${bubble.tool_call_id}`
@@ -225,6 +238,7 @@ function reuseBubbleIds(fresh: ChatBubble[], current: ChatBubble[]): ChatBubble[
 
 interface ChatState {
   bubbles: ChatBubble[]
+  runs: RunInfo[]
   changesVersion: number
   turnSummaries: api.TurnSummary[]
   contextTokens: number | null
@@ -268,6 +282,7 @@ interface ChatState {
 function view(chat: SessionChat, sessionId: string) {
   return {
     bubbles: [...chat.bubbles],
+    runs: [...chat.runs],
     changesVersion: chat.changesVersion,
     turnSummaries: [...chat.turnSummaries],
     contextTokens: chat.contextTokens,
@@ -323,7 +338,9 @@ export const useChatStore = create<ChatState>((set, get) => {
     const afterId = lastMessageIds.get(sessionId) ?? 0
     let appended = false
     try {
-      const { messages } = await api.loadMessages(sessionId, undefined, afterId)
+      const { messages, runs } = await api.loadMessages(sessionId, undefined, afterId)
+      // run 终态随增量响应一起刷新，供轮次状态渲染。
+      if (runs) chat.runs = runs
       if (messages.length === 0) return false
       // 游标推进到本批最大 id（只增不减）。
       let maxId = afterId
@@ -404,6 +421,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       fetching = true
       try {
         const [history, sessions] = await Promise.all([api.loadMessages(sessionId), api.listSessions()])
+        if (history.runs) chat.runs = history.runs
         // 只刷新最新一页，已经翻出来的更早历史必须保留，否则轮询会把用户上滑加载的记录冲掉。
         chat.bubbles = reconcileHistory(reuseBubbleIds(messagesToBubbles(history.messages), chat.bubbles), chat.bubbles)
         const running = sessions.sessions.some(s => s.id === sessionId && s.running)
@@ -577,10 +595,11 @@ export const useChatStore = create<ChatState>((set, get) => {
       }
       // 没有残留 controller 时一律用 DB 快照刷新：消息已落库、会话列表时间也更新了，
       // 若还只投影旧缓存，就会表现为对话区始终不显示那条新消息。
-      const [{ messages, has_more }, { turns }] = await Promise.all([
+      const [{ messages, has_more, runs }, { turns }] = await Promise.all([
         api.loadMessages(sessionId),
         api.loadTurns(sessionId),
       ])
+      if (runs) cached.runs = runs
       cached.bubbles = reuseBubbleIds(messagesToBubbles(messages), cached.bubbles)
       // 全量快照已含最新落库消息，把增量游标对齐到最大 id，避免之后重复拼接。
       if (messages.length > 0) {
@@ -671,7 +690,14 @@ export const useChatStore = create<ChatState>((set, get) => {
       const endsWithAnswer = Boolean(
         last && last.role === 'assistant' && !last.error && !last.loading && last.content?.trim(),
       )
-      if (!last || endsWithAnswer) {
+      // 权威终态：completed/running 一律不给重试；cancelled/error 可重试；
+      // 历史数据无 run 关联时回退到末尾消息形态判断。
+      const lastUser = [...chat.bubbles].reverse().find((b) => b.role === 'user' && !b.supplement)
+      const runStatus = runStatusForMessage(chat.runs, lastUser?.run_id)
+      const blockedByRun = runStatus
+        ? (runStatus.status === 'completed' || runStatus.status === 'running')
+        : endsWithAnswer
+      if (!last || blockedByRun) {
         useUIStore.getState().showNotice('只有未正常结束的轮次可以重试', 'error')
         return
       }
@@ -906,7 +932,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           useComposerDraftStore.getState().clear(sessionId)
           // 一开始对话就把它顶到“最近”最前面（列表的 last_message_at 要等请求结束才刷新）。
           useSessionStore.getState().markSessionTalked(sessionId)
-          chat.bubbles.push({ id: nextId(), role: 'user', content: event.text || '', attachments: event.attachments, message_id: event.message_id, created_at: Date.now() / 1000 })
+          chat.bubbles.push({ id: nextId(), role: 'user', content: event.text || '', attachments: event.attachments, message_id: event.message_id, run_id: event.run_id, created_at: Date.now() / 1000 })
           if (event.message_id) {
             chat.turnSummaries = [...chat.turnSummaries, {
               id: event.message_id,

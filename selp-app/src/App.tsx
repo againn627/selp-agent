@@ -256,7 +256,12 @@ export default function App() {
     // 当前会话内容变了（他端落库消息/补充、任务起止）：用 DB 快照收敛时间线，
     // 与桌面端 App.tsx 的 relevant 分支对齐。message.created 现在也覆盖补充落库。
     // 本机正在推流时 useTask.loadHistory 会早退，不会冲掉逐帧渲染的临时气泡。
-    if (route.name === 'task' && event.session_id === route.sessionId && (
+    // 会话隔离：只有「路由当前会话」与「useTask 内部会话」一致时才处理，
+    // 且事件的 session_id 必须等于它。新建会话时 resolvedId 会先于路由更新，
+    // 若只用 route.sessionId 过滤，旧会话的事件可能让新会话误接管旧流、串入消息。
+    const currentSid = route.name === 'task' ? route.sessionId : null
+    const activeSid = currentSid && currentSid === task.resolvedId ? currentSid : null
+    if (activeSid && event.session_id === activeSid && (
       type === 'message.created' || type === 'run.started'
       || type === 'run.finished' || type === 'run.cancelled' || type === 'run.error'
       || type === 'message.rewound' || type === 'message.supplemented'
@@ -265,8 +270,14 @@ export default function App() {
       // message.rewound 是他端作废历史：refreshTimeline 拉全量快照重建，不残留旧气泡。
       void task.refreshTimeline()
     }
+    // run 终态单独刷新：不受本机推流的早退限制，确保两端状态一致（哪怕本机 SSE 仍在收尾）。
+    if (activeSid && event.session_id === activeSid && (
+      type === 'run.started' || type === 'run.finished' || type === 'run.cancelled' || type === 'run.error'
+    )) {
+      task.refreshRuns(activeSid)
+    }
     // 桌面端在当前会话发起/结束任务：跟进该 run 的实时过程。
-    if (route.name === 'task' && event.session_id === route.sessionId && type.startsWith('run.')) {
+    if (activeSid && event.session_id === activeSid && type.startsWith('run.')) {
       void task.syncExternalRun(typeof event.run_id === 'string' ? event.run_id : undefined)
     }
     // 他端填写了用户输入请求：即时清掉本端该会话的“待填写”标记（轮询仍作兜底）。

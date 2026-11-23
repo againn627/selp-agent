@@ -21,8 +21,10 @@
 .remote-settings__badge--warn { border-color: #f4d9b8; color: #b95e0b; background: #fdf5ea; }
 .remote-settings__badge--ok { border-color: #d3e9dd; color: #2e9262; background: #f2f9f5; }
 
-.remote-settings__row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 0; border-bottom: 1px solid var(--border); }
-.remote-settings__row:last-of-type { border-bottom: 0; }
+.remote-settings__row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 0; }
+/* 只在相邻两个 row 之间画分隔线；原先靠 :last-of-type 去掉最后一行边框，
+   但下方扫码卡片/引导区同为 div，导致公网地址行仍带边框，多出一条线。 */
+.remote-settings__row + .remote-settings__row { border-top: 1px solid var(--border); }
 .remote-settings__row--stack { flex-direction: column; align-items: stretch; gap: 12px; }
 
 .remote-settings__info { display: flex; flex-direction: column; gap: 4px; min-width: 0; }

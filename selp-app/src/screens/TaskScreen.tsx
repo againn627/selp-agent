@@ -177,7 +177,10 @@ export default function TaskScreen({
     if (t.clientX - start.x > 80) onBack()
   }
 
-  const busy = task.phase === 'streaming' || task.phase === 'reconnecting'
+  // 处理中判据与 Timeline 统一：本地 phase 为主，后端权威 run 终态兜底。
+  // 重进会话时 phase 回到 idle，但 run 仍 running（后端还在跑），此时必须保持
+  // 补充输入/停止按钮，否则出现「时间线处理中、输入区却是普通框」的分叉。
+  const busy = task.phase === 'streaming' || task.phase === 'reconnecting' || task.runRunning
 
   // 思考程度：档位与桌面端同一套，切换走通用 /api/providers/active。
   const currentEffort = !activeModel?.reasoning_effort || ['default', 'none', 'off'].includes(activeModel.reasoning_effort)
@@ -346,8 +349,8 @@ export default function TaskScreen({
         {!draft && task.items.length === 0 && (
           <p className="empty-hint">在下面描述任务，selp-agent 会在电脑上执行。</p>
         )}
-        <Timeline items={task.items} phase={task.phase} busy={busy} sessionRunning={session.running}
-          hasPendingInput={hasPendingInput}
+        <Timeline items={task.items} phase={task.phase} busy={busy}
+          runs={task.runs} hasPendingInput={hasPendingInput}
           onEdit={startEdit}
           onFork={(messageId) => setForkTarget(messageId)}
           onRetry={() => void task.retry()}

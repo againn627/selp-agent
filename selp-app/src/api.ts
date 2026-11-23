@@ -1,6 +1,6 @@
 import type {
   Project, Session, HistoryMessage, AgentEvent, Provider, ProviderModel, ActiveModel, SearchSession,
-  InteractionRequest,
+  InteractionRequest, RunInfo,
 } from './types'
 
 /**
@@ -180,8 +180,13 @@ export function generateSessionTitle(sessionId: string, text: string): Promise<{
   return req('POST', `/api/sessions/${encodeURIComponent(sessionId)}/title/generate`, { text })
 }
 
-export function getMessages(sessionId: string): Promise<{ session_id: string; messages: HistoryMessage[]; has_more: boolean }> {
+export function getMessages(sessionId: string): Promise<{ session_id: string; messages: HistoryMessage[]; has_more: boolean; runs?: RunInfo[] }> {
   return req('GET', `/api/sessions/${encodeURIComponent(sessionId)}/messages`)
+}
+
+/** 会话下所有 run 的权威终态（单独端点，供只刷会话列表/终态事件时用）。 */
+export function getRuns(sessionId: string): Promise<{ session_id: string; runs: RunInfo[] }> {
+  return req('GET', `/api/sessions/${encodeURIComponent(sessionId)}/runs`)
 }
 
 export function cancel(sessionId: string): Promise<{ status: string }> {

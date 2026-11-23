@@ -296,7 +296,7 @@ async def send_message(session_id: str, req: SendMessageReq) -> StreamingRespons
         raise HTTPException(409 if "正在运行" in str(exc) else 400, str(exc)) from exc
 
     try:
-        message_id = run.memory.record_user_message(session_id, text, attachments)
+        message_id = run.memory.record_user_message(session_id, text, attachments, run_id=run.run_id)
         # 新一轮请求开始后，旧上下文值只保留在前端暂时展示；完成后由实际 usage 或估算值覆盖。
         run.memory.store.sessions.invalidate_context_tokens(session_id)
     except Exception:
@@ -329,6 +329,9 @@ async def retry_session(session_id: str) -> StreamingResponse:
     try:
         # 重试成功后不应继续挂着旧的失败提示；重试再失败会重新落一条。
         sessions.drop_last_error_message(session_id)
+        # 重试沿用这一轮的用户消息，把它改绑到最新 run：前端按该 run 的权威终态
+        # 渲染这一轮，重试成功即显示 completed，不再挂旧的失败状态。
+        sessions.set_message_run_id(last_user["id"], run.run_id)
         # 重试复用这一轮，上下文 token 同样需要重新估算。
         run.memory.store.sessions.invalidate_context_tokens(session_id)
     except Exception:
