@@ -345,6 +345,48 @@ def _serialize(node: _Element) -> str:
     return "".join(parts)
 
 
+def _iter_elements(node: _Element):
+    """深度优先遍历 DOM 里所有元素节点。"""
+    stack = [node]
+    while stack:
+        cur = stack.pop()
+        yield cur
+        stack.extend(c for c in reversed(cur.children) if isinstance(c, _Element))
+
+
+def _absolutize_links(root: _Element, page_url: str) -> None:
+    """把 DOM 里 <a href> 的相对链接转成绝对地址（对齐 Firecrawl）。
+
+    <base href> 优先作为基准；mailto:/javascript:/tel:/data: 等非 http(s)
+    scheme 与纯锚点保持原样；已是绝对地址的不再处理。
+    """
+    if not page_url:
+        return
+    base_url = page_url
+    for node in _iter_elements(root):
+        if node.tag == "base" and node.attrs.get("href"):
+            try:
+                candidate = urljoin(page_url, node.attrs["href"].strip())
+                if urlsplit(candidate).scheme in {"http", "https"}:
+                    base_url = candidate
+                break
+            except ValueError:
+                break
+    for node in _iter_elements(root):
+        if node.tag != "a":
+            continue
+        href = node.attrs.get("href", "").strip()
+        if not href or href.startswith("#"):
+            continue
+        parsed = urlsplit(href)
+        if parsed.scheme:
+            continue  # 绝对地址或非 http scheme（mailto: 等）都保持原样
+        try:
+            node.attrs["href"] = urljoin(base_url, href)
+        except ValueError:
+            pass
+
+
 def _has_visible_text(html: str) -> bool:
     """流式判断 HTML 是否还有非空文本，用于去噪后的空结果兜底。"""
     class _TextProbe(HTMLParser):
@@ -364,14 +406,28 @@ def _has_visible_text(html: str) -> bool:
     return probe.found
 
 
-def _extract_main_html(html: str) -> str:
-    """去噪后重序列化；若把正文删空则回退原 HTML（对齐 Firecrawl 的空结果兜底）。"""
+def _extract_main_html(html: str, page_url: str = "") -> str:
+    """去噪后重序列化；若把正文删空则回退原 HTML（对齐 Firecrawl 的空结果兜底）。
+
+    提供 page_url 时，正文里的相对链接会转成绝对地址。
+    """
     try:
-        cleaned = _serialize(_build_dom(html))
+        dom = _build_dom(html)
+        if page_url:
+            _absolutize_links(dom, page_url)
+        cleaned = _serialize(dom)
     except Exception as error:  # 解析异常绝不破坏抓取结果
         logger.warning("html main-content extraction failed: %s", error)
         return html
     if not _has_visible_text(cleaned):
+        # 兜底回原文时也要把相对链接绝对化，保持输出一致。
+        if page_url:
+            try:
+                original_dom = _build_dom(html)
+                _absolutize_links(original_dom, page_url)
+                return _serialize(original_dom)
+            except Exception:
+                pass
         return html
     return cleaned
 
@@ -439,7 +495,7 @@ def _render_response(response: httpx.Response, raw_html: bool, requested_url: st
         parser.close()
         images = parser.images()
         if not raw_html:
-            text = _strip_html(_extract_main_html(text))
+            text = _strip_html(_extract_main_html(text, str(response.url)))
     truncated = len(text) > MAX_TEXT_CHARS
     if truncated:
         text = text[:MAX_TEXT_CHARS]
