@@ -36,6 +36,7 @@ export interface AgentEvent {
   error?: string
   prompt_tokens?: number
   cached_tokens?: number | null
+  completion_tokens?: number | null
   /** 子 agent 事件字段。 */
   sub_session_id?: string
   parent_tool_call_id?: string

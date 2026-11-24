@@ -300,7 +300,7 @@ def status() -> dict[str, Any]:
     }
 
 
-from .api import interaction, chat, codebuddy, memories, messages, providers, projects, runtime, search, sessions, settings, skills, speech, uploads  # noqa: E402
+from .api import interaction, chat, codebuddy, memories, messages, providers, projects, runtime, search, sessions, settings, skills, speech, uploads, usage  # noqa: E402
 from .api import services as services_api  # noqa: E402
 from .remote.router import admin_router, events_router, remote_router  # noqa: E402
 from .remote.pwa import mount_pwa  # noqa: E402
@@ -324,6 +324,7 @@ app.include_router(skills.router)
 app.include_router(services_api.router)
 app.include_router(speech.router)
 app.include_router(uploads.router)
+app.include_router(usage.router)
 
 # PWA 通配路由必须最后注册，避免吞掉 /remote/* 与 /api/* 接口。
 mount_pwa(app)

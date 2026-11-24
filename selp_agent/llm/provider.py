@@ -2,21 +2,31 @@
 
 from __future__ import annotations
 
-from typing import Iterator, Protocol
+from typing import Callable, Iterator, Protocol
 
 
 DEFAULT_MAX_TOKENS = 24_576
 
 
+def _usage_field(value, name):
+    return value.get(name) if isinstance(value, dict) else getattr(value, name, None)
+
+
+def _nonneg_int(value) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
 def cached_prompt_tokens(usage) -> int | None:
     """Read OpenAI/DeepSeek cache usage without treating missing data as zero."""
-    def field(value, name):
-        return value.get(name) if isinstance(value, dict) else getattr(value, name, None)
-
-    cached = field(field(usage, "prompt_tokens_details"), "cached_tokens")
+    cached = _usage_field(_usage_field(usage, "prompt_tokens_details"), "cached_tokens")
     if cached is None:
-        cached = field(usage, "prompt_cache_hit_tokens")
-    return cached if isinstance(cached, int) and not isinstance(cached, bool) and cached >= 0 else None
+        cached = _usage_field(usage, "prompt_cache_hit_tokens")
+    return _nonneg_int(cached)
+
+
+def completion_tokens(usage) -> int | None:
+    """输出 token；缺失返回 None（不当作 0，便于上层区分未知）。"""
+    return _nonneg_int(_usage_field(usage, "completion_tokens"))
 
 
 class ModelProvider(Protocol):
@@ -31,6 +41,7 @@ class ModelProvider(Protocol):
         temperature: float = 0.2,
         max_tokens: int | None = None,
         response_format: dict | None = None,
+        on_usage: Callable[[dict], None] | None = None,
     ) -> str: ...
 
     def cancel_current(self) -> None: ...

@@ -116,6 +116,74 @@ export interface Message {
   run_id?: string | null
 }
 
+// ─── Token 用量统计（纯 token，无价格） ─────────────────
+export type UsageScene = 'chat' | 'sub_agent' | 'title' | 'compact' | 'memory'
+
+export interface UsageRecord {
+  id: number
+  scene: UsageScene
+  owner_key: string
+  run_id: string | null
+  session_id: string | null
+  project_id: string | null
+  provider_id: string | null
+  model_id: string | null
+  created_at: number
+  prompt_tokens: number
+  completion_tokens: number
+  cached_tokens: number
+  request_count: number
+  system_prompt_tokens: number
+  history_tokens: number
+  tools_tokens: number
+  input_user_tokens: number
+  breakdown_estimated: number
+  status: string
+  extra: Record<string, unknown>
+  /** 联表带出：会话标题与这一轮用户输入（仅 records 接口） */
+  session_title?: string | null
+  user_input?: string | null
+}
+
+export interface UsageSummary {
+  prompt_tokens: number
+  completion_tokens: number
+  cached_tokens: number
+  rounds: number
+  latest: UsageRecord | null
+}
+
+export interface UsageDaily {
+  day: string
+  prompt_tokens: number
+  completion_tokens: number
+  cached_tokens: number
+  rounds: number
+}
+
+export interface UsageSceneStat {
+  scene: UsageScene
+  prompt_tokens: number
+  completion_tokens: number
+  cached_tokens: number
+  count: number
+}
+
+export interface UsageSessionStat {
+  session_id: string
+  session_title: string | null
+  prompt_tokens: number
+  completion_tokens: number
+  cached_tokens: number
+  rounds: number
+  last_at: number
+}
+
+export interface UsageRunScenes {
+  records: UsageRecord[]
+  total: { prompt_tokens: number; completion_tokens: number; cached_tokens: number }
+}
+
 // ─── SSE 事件 ─────────────────────────────────
 export type SSEEventType =
   | 'user_message' | 'thinking_start' | 'thinking_delta' | 'thinking_end'
@@ -134,6 +202,7 @@ export interface SSEEvent {
   event_ids?: string[]
   prompt_tokens?: number
   cached_tokens?: number | null
+  completion_tokens?: number | null
   code?: string
   attachments?: ContentPart[]
   request_id?: string

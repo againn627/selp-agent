@@ -5,7 +5,7 @@ import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import * as api from '@/services/api'
 import type { MemoryOverview, MemoryScope, ProjectConfig, RuntimeComponentId, RuntimeComponentStatus, RuntimeStatus, Session, Skill } from '@/types'
-import { Archive, ArchiveRestore, Brain, FolderKanban, KeyRound, LoaderCircle, Mic, Server, Settings, Smartphone, Sparkles, Wrench } from 'lucide-react'
+import { Archive, ArchiveRestore, Brain, Coins, FolderKanban, KeyRound, LoaderCircle, Mic, Server, Settings, Smartphone, Sparkles, Wrench } from 'lucide-react'
 import CredentialSettings from './CredentialSettings'
 import RemoteSettings from './RemoteSettings'
 import SpeechSetup from './SpeechSetup'
@@ -13,6 +13,7 @@ import ProviderSettings from './ProviderSettings'
 import EventMemoryEditor from './EventMemoryEditor'
 import MemoryActivity from './MemoryActivity'
 import GeneralSettings, { type CloseAction } from './GeneralSettings'
+import UsagePanel from './UsagePanel'
 import { useBackgroundStore } from '@/stores/backgroundStore'
 import type { BackgroundConfig } from '@/types'
 
@@ -23,12 +24,13 @@ const TABS: { key: SettingsTab; label: string }[] = [
   { key: 'general', label: '通用' },
   { key: 'memory', label: '记忆' },
   { key: 'skills', label: '技能' },
-  { key: 'providers', label: '提供商' },
+  { key: 'providers', label: '模型' },
   { key: 'credentials', label: '密码' },
   { key: 'speech', label: '语音' },
   { key: 'remote', label: '远程访问' },
   { key: 'runtime', label: '运行环境' },
   { key: 'archived', label: '已归档会话' },
+  { key: 'usage', label: '用量统计' },
 ]
 
 const TAB_ICONS = {
@@ -42,6 +44,7 @@ const TAB_ICONS = {
   remote: Smartphone,
   runtime: Wrench,
   speech: Mic,
+  usage: Coins,
 } as const
 
 const RUNTIME_PHASE_LABELS: Record<NonNullable<RuntimeComponentStatus['phase']>, string> = {
@@ -474,6 +477,7 @@ export default function SettingsPanel() {
           {settingsTab === 'credentials' && <CredentialSettings />}
           {settingsTab === 'remote' && <RemoteSettings />}
           {settingsTab === 'providers' && <ProviderSettings />}
+          {settingsTab === 'usage' && <UsagePanel />}
 
           {settingsTab === 'projects' && (
             <SettingsSection title="项目" count={projects.length} onAdd={() => openProjectDialog()}>

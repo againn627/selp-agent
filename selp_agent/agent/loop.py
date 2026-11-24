@@ -13,6 +13,7 @@
   compact_start()
   compact_end()
   usage(prompt_tokens: int, cached_tokens: int | None)
+  usage_detail(info: dict)  # {prompt_tokens, cached_tokens, completion_tokens}
   finished(final_text: str)
   error(err: str)
 """
@@ -345,6 +346,12 @@ def _execute_turn(
                 if callable(recorder):
                     recorder(prompt_tokens)
                 _emit(cb.get("usage"), prompt_tokens, event.get("cached_tokens"))
+                # 完整用量信息单独派发，供用量账本记账（不影响旧 usage 调用方）。
+                _emit(cb.get("usage_detail"), {
+                    "prompt_tokens": prompt_tokens,
+                    "cached_tokens": event.get("cached_tokens"),
+                    "completion_tokens": event.get("completion_tokens"),
+                })
 
         elif etype == "thinking_delta":
             if not thinking_started:
@@ -527,6 +534,9 @@ def _execute_turn(
                             "plan_store": memory.store.plans,
                             "is_sub_agent": is_sub_agent,
                             "change_recorder": getattr(memory, "change_recorder", None),
+                            # 子 Agent 用量：单独记账到 sub_agent 场景，归属父 run。
+                            "_record_usage": cb.get("_record_usage"),
+                            "_parent_run_id": cb.get("_parent_run_id"),
                         }
                         project = getattr(memory, "project_context", None)
                         if project is not None:

@@ -61,7 +61,8 @@ def render_content(text: str, parts: list[dict] | None = None, user_upload: bool
                     result.extend({"type": "image_url", "image_url": {"url": u}} for u in merged_urls)
                     emitted_images = True
                 continue
-            url = image_data_url(part.get("path", ""))
+            # no_resize：read_image merge=false 的重读原图，未经压缩，直接发原始字节。
+            url = image_data_url(part.get("path", ""), resize=not part.get("no_resize"))
             result.append({"type": "image_url", "image_url": {"url": url}} if url else {"type": "text", "text": f"图片不可用：{part.get('path', '')}"})
         elif kind in {"file", "directory"}:
             result.append({"type": "text", "text": f"{kind}：{part['path']}"})

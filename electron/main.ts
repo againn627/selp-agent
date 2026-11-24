@@ -2,7 +2,7 @@ import { app, BrowserWindow, ipcMain, dialog, shell, Notification, nativeImage, 
 import path from 'path'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs'
 import { execFileSync, spawn, ChildProcess } from 'child_process'
-import { randomUUID } from 'crypto'
+import { randomUUID, createHash } from 'crypto'
 
 import { BrowserService, registerBrowserIPC } from './browser'
 import { registerBackground } from './background'
@@ -604,10 +604,16 @@ function setupIPC(): void {
       : Buffer.from(data.buffer, data.byteOffset, data.byteLength)
     if (bytes.byteLength > 20 * 1024 * 1024) throw new Error('图片不能超过 20 MB')
     const extension = mimeType === 'image/jpeg' ? '.jpg' : `.${mimeType.slice('image/'.length)}`
+    // 直接按内容 sha256 命名落到最终附件目录，与后端 store_image 的命名规则一致：
+    // 同一张图无论粘贴几次都只有一个文件，发送时后端 store_image 命中同名文件直接复用，
+    // 不再复制成第二份，也不再产生 pasted-<时间戳> 临时文件。
     const dir = path.join(runtime.dataDir, 'attachments')
     mkdirSync(dir, { recursive: true })
-    const filePath = path.join(dir, `pasted-${Date.now()}-${randomUUID().slice(0, 8)}${extension}`)
-    writeFileSync(filePath, bytes)
+    // 文件名只取 sha256 前 16 位：足够唯一（64 bit），又比完整 64 位短，省模型 token。
+    // 必须与后端 store_image_bytes 的截断长度一致，否则发送时命中不了同名文件。
+    const digest = createHash('sha256').update(bytes).digest('hex').slice(0, 16)
+    const filePath = path.join(dir, `${digest}${extension}`)
+    if (!existsSync(filePath)) writeFileSync(filePath, bytes)
     return filePath
   })
   ipcMain.handle('dialog:save-clipboard-file', async (_event, data: ArrayBuffer | Uint8Array, name: string) => {
@@ -617,11 +623,14 @@ function setupIPC(): void {
     if (bytes.byteLength > 50 * 1024 * 1024) throw new Error('文件不能超过 50 MB')
     // 只取文件名，防止剪贴板里的名字带路径把内容写到别处。
     const base = path.basename(String(name || 'pasted-file')).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(-120) || 'pasted-file'
-    // 落盘到用户目录：开发模式下数据目录在项目里（模型被禁止访问），放这里两个模式都能读。
-    const dir = path.join(app.getPath('home'), '.selp-agent', 'pasted')
+    // 与图片一致：直接落到最终附件目录，名字带 sha256 前 16 位，同内容只存一份。
+    const dir = path.join(runtime.dataDir, 'attachments')
     mkdirSync(dir, { recursive: true })
-    const filePath = path.join(dir, `pasted-${Date.now()}-${randomUUID().slice(0, 8)}-${base}`)
-    writeFileSync(filePath, bytes)
+    const digest = createHash('sha256').update(bytes).digest('hex').slice(0, 16)
+    const extension = path.extname(base)
+    const stem = extension ? base.slice(0, -extension.length) : base
+    const filePath = path.join(dir, `${stem}-${digest}${extension}`)
+    if (!existsSync(filePath)) writeFileSync(filePath, bytes)
     return filePath
   })
   ipcMain.handle('dialog:path-kind', async (_event, filePath: string) => {

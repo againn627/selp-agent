@@ -201,7 +201,7 @@
   margin-top: 5px;
 }
 
-/* 左侧按钮组：附件与麦克风同一行，避免麦克风单独掉到下一行 */
+/* 左侧按钮组：附件入口 */
 .input-bar__attachment-control {
   position: relative;
   flex-shrink: 0;
@@ -442,6 +442,7 @@
   font-variant-numeric: tabular-nums;
   line-height: 16px;
 }
+.composer-stats > .usage-hover-anchor { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 4px clamp(22px, 3vw, 32px); width: 100%; }
 .composer-stats__item { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; cursor: default; }
 .composer-stats__item > svg { flex-shrink: 0; opacity: 0.75; }
 .composer-stats__cache { color: var(--text-sub); }
@@ -564,3 +565,30 @@
   0%, 100% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.35; transform: scale(0.8); }
 }
+
+/* ─── Token 用量 hover 卡片（底部统计与每轮图标共用） ─── */
+.usage-hover-anchor { display: inline-flex; align-items: center; }
+.usage-card {
+  position: fixed;
+  z-index: 9000;
+  width: 268px;
+  padding: 10px 13px 12px;
+  background: var(--bg-surface, #fff);
+  border: 1px solid var(--border, #e2e2e2);
+  border-radius: 10px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.14);
+  color: var(--text);
+  font-size: var(--font-xs, 12px);
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.usage-card__title { font-weight: 600; margin-bottom: 6px; }
+.usage-card__row { display: flex; justify-content: space-between; gap: 16px; }
+.usage-card__row > span:first-child { color: var(--text-sub, #888); }
+.usage-card__row--total { font-weight: 600; }
+.usage-card__divider { height: 1px; margin: 7px 0; background: var(--border, #e6e6e6); }
+.usage-card__row--context > span:first-child { color: var(--text); }
+.usage-card__row--est > span:first-child { padding-left: 8px; }
+.usage-card__row--est > span:last-child { color: var(--text-dim, #aaa); }
+.usage-card__note { margin-top: 6px; color: var(--text-dim, #aaa); font-size: 11px; }

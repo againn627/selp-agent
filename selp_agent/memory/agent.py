@@ -632,7 +632,7 @@ class MemoryAgent:
         if cancelled is not None and cancelled.get("value"):
             raise CancelledError("记忆查询已取消")
         # summary_snapshot 由调用方按「边界 <= 任务边界」从 session_summaries 版本历史预先选好
-        llm, _ = self.backend.create_llm()
+        llm, model_ref = self.backend.create_llm()
         project = self.backend.get_project_context(project_id)
         memory = _TaskMemory(self.backend.store, project, job_id)
         if source:
@@ -675,6 +675,39 @@ class MemoryAgent:
 
         register_llm = caller_context.get("register_sub_agent_llm")
         unregister_llm = caller_context.get("unregister_sub_agent_llm")
+        parent_sink = caller_context.get("_record_usage")
+        parent_run_id = caller_context.get("_parent_run_id")
+        import time as _time
+
+        def on_usage_detail(info: dict) -> None:
+            # 记忆查询（recall）是主轮内同步调用，归到父 run 算当前轮消耗；
+            # 其余记忆任务是后台模型，单独记 memory 场景。
+            prompt = info.get("prompt_tokens")
+            if not isinstance(prompt, int) or prompt <= 0:
+                return
+            model_id = model_ref.split(":", 1)[1] if isinstance(model_ref, str) and ":" in model_ref else getattr(llm, "model", None)
+            if kind == "recall" and callable(parent_sink) and parent_run_id:
+                parent_sink(info, scene="sub_agent", owner_key=f"recall:{job_id or _time.time():.0f}",
+                            run_id=parent_run_id, push_sse=False, model_ref=model_ref)
+                return
+            try:
+                memory.store.usage.record(
+                    run_id=None,
+                    session_id=caller_session_id or None,
+                    project_id=project_id,
+                    provider_id=None,
+                    model_id=model_id,
+                    started_at=_time.time(),
+                    prompt_tokens=prompt,
+                    cached_tokens=info.get("cached_tokens"),
+                    completion_tokens=info.get("completion_tokens") or 0,
+                    scene="memory",
+                    owner_key=f"memory:{kind}:{job_id or _time.time():.0f}",
+                    extra={"kind": kind},
+                )
+            except Exception:
+                self.backend.logger.exception("记录记忆任务用量失败: kind=%s", kind)
+
         try:
             if register_llm:
                 register_llm(llm)
@@ -690,6 +723,7 @@ class MemoryAgent:
                                "text_end": lambda: memory._flush_stream("assistant"),
                                "finished": finished.append,
                                "error": on_error,
+                               "usage_detail": on_usage_detail,
                            })
         finally:
             try:

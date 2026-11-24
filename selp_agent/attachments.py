@@ -78,7 +78,11 @@ def store_image_bytes(data: bytes, suffix: str = ".png", *, name_hint: str = "")
         raise AttachmentError(f"图片超过 {MAX_IMAGE_BYTES // 1024 // 1024} MB 限制: {name_hint}")
     ext = suffix.lower() if suffix.lower() in IMAGE_EXTENSIONS else ".png"
     ATTACHMENTS_DIR.mkdir(parents=True, exist_ok=True)
-    target = ATTACHMENTS_DIR / f"{hashlib.sha256(data).hexdigest()}{ext}"
+    # 文件名取 sha256 前 16 位（64 bit，足够唯一）：比完整 64 位短，省模型 token。
+    # 与 Electron dialog:save-clipboard-image 的截断长度保持一致，粘贴时已按此命名落盘，
+    # 发送时命中同一文件直接复用，不再复制成第二份。
+    digest = hashlib.sha256(data).hexdigest()[:16]
+    target = ATTACHMENTS_DIR / f"{digest}{ext}"
     if not target.exists():
         target.write_bytes(data)
     return target

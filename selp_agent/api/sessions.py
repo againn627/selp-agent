@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
@@ -181,8 +182,29 @@ def generate_session_title(session_id: str, req: GenerateTitleReq) -> dict[str, 
     if len(source) > TITLE_GENERATION_THRESHOLD:
         try:
             # 标题是简单任务：显式关思考，避免慢/费 token，也避免思考内容干扰输出。
-            llm, _ = backend.create_llm(reasoning_effort="none")
+            llm, model_ref = backend.create_llm(reasoning_effort="none")
+
+            def on_title_usage(info: dict) -> None:
+                provider_id, model_id = model_ref.split(":", 1) if ":" in model_ref else (None, model_ref or None)
+                try:
+                    backend.store.usage.record(
+                        run_id=None,
+                        session_id=session_id,
+                        project_id=session.get("project_id"),
+                        provider_id=provider_id,
+                        model_id=model_id,
+                        started_at=time.time(),
+                        prompt_tokens=info.get("prompt_tokens") or 0,
+                        cached_tokens=info.get("cached_tokens"),
+                        completion_tokens=info.get("completion_tokens") or 0,
+                        scene="title",
+                        owner_key=f"title:{session_id}",
+                    )
+                except Exception:
+                    backend.logger.exception("记录标题生成用量失败")
+
             generated = llm.complete_text(
+                on_usage=on_title_usage,
                 messages=[
                     {
                         "role": "system",

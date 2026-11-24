@@ -15,7 +15,6 @@ function UserForm({ request, refresh }: { request: InteractionRequest; refresh: 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const busyRef = useRef(false)
-  const requiredCount = request.fields.filter(field => field.required).length
   const setValue = (name: string, value: unknown) => {
     setValues(current => ({ ...current, [name]: value }))
     setError('')
@@ -28,10 +27,8 @@ function UserForm({ request, refresh }: { request: InteractionRequest; refresh: 
     setError('')
     try {
       const normalized = status === 'cancelled' ? {} : Object.fromEntries(request.fields
-        .filter(field => field.required || (values[field.name] !== undefined && values[field.name] !== ''))
-        .map(field => [field.name, values[field.name] ?? (field.type === 'boolean' ? false : field.type === 'multiselect' ? [] : '')]))
-      const missing = status === 'submitted' && request.fields.find(field => field.required && field.type === 'multiselect' && !(normalized[field.name] as string[])?.length)
-      if (missing) { setError(`请选择“${missing.label}”`); return }
+        .filter(field => values[field.name] !== undefined && values[field.name] !== '')
+        .map(field => [field.name, values[field.name]]))
       await api.respondInteraction(request.session_id, request.id, status, normalized, note)
       // 让侧栏标记和任务栏角标立刻回落，不用等下一轮轮询。
       window.dispatchEvent(new Event('selp-interactions'))
@@ -49,7 +46,7 @@ function UserForm({ request, refresh }: { request: InteractionRequest; refresh: 
 
   const renderField = (field: FormField, index: number) => {
     const id = `${prefix}-${field.name}`
-    const label = <span className="request-field__label">{field.label}{field.required && <span className="request-field__required">必填</span>}</span>
+    const label = <span className="request-field__label">{field.label}</span>
     if (field.type === 'multiselect') return <fieldset className="request-field request-field--wide" key={field.name}>
       <legend>{label}</legend>
       <div className="request-field__choices">
@@ -70,11 +67,11 @@ function UserForm({ request, refresh }: { request: InteractionRequest; refresh: 
     </div>
     return <div className={`request-field${field.type === 'textarea' || (index === 0 && field.type === 'text') ? ' request-field--wide' : ''}`} key={field.name}>
       <label htmlFor={id}>{label}</label>
-      {field.type === 'textarea' ? <textarea id={id} rows={4} value={String(values[field.name] ?? '')} required={field.required} onChange={event => setValue(field.name, event.target.value)} />
-        : field.type === 'select' ? <div className="request-field__select"><select id={id} required={field.required} value={String(values[field.name] ?? '')} onChange={event => setValue(field.name, event.target.value)}>
+      {field.type === 'textarea' ? <textarea id={id} rows={4} value={String(values[field.name] ?? '')} onChange={event => setValue(field.name, event.target.value)} />
+        : field.type === 'select' ? <div className="request-field__select"><select id={id} value={String(values[field.name] ?? '')} onChange={event => setValue(field.name, event.target.value)}>
           <option value="">请选择</option>{field.options?.map(option => <option key={option} value={option}>{option}</option>)}
         </select></div>
-          : <input id={id} type={field.type} step={field.type === 'number' ? 'any' : undefined} required={field.required} value={String(values[field.name] ?? '')} autoComplete={field.type === 'password' ? 'off' : undefined}
+          : <input id={id} type={field.type} step={field.type === 'number' ? 'any' : undefined} value={String(values[field.name] ?? '')} autoComplete={field.type === 'password' ? 'off' : undefined}
             onChange={event => setValue(field.name, field.type === 'number' ? (event.target.value === '' ? undefined : Number(event.target.value)) : event.target.value)} />}
     </div>
   }
@@ -84,7 +81,7 @@ function UserForm({ request, refresh }: { request: InteractionRequest; refresh: 
       <span className="interaction-request__icon"><ClipboardList size={17} /></span>
       <div className="interaction-request__info">
         <div className="interaction-request__heading"><strong>{request.title}</strong><span>等待{request.fields.length ? '填写' : '确认'}</span></div>
-        <p>{request.fields.length ? `${request.fields.length} 项信息${requiredCount ? ` · ${requiredCount} 项必填` : ''}` : '需要你的确认后继续'}</p>
+        <p>{request.fields.length ? `${request.fields.length} 项信息` : '需要你的确认后继续'}</p>
       </div>
       <button type="button" className="interaction-request__open" onClick={() => setOpen(true)}>{request.fields.length ? '填写信息' : '查看并确认'}<ArrowRight size={13} /></button>
     </div>

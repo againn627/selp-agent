@@ -1,6 +1,7 @@
 import { useComposerDraftStore } from './composerDraftStore'
 import { create } from 'zustand'
 import type { ChatBubble, Message, SSEEvent, ContentPart, RunInfo } from '@/types'
+export type { RunInfo } from '@/types'
 import * as api from '@/services/api'
 import { isSessionWatched, useSessionStore } from '@/stores/sessionStore'
 import { useUIStore } from '@/stores/uiStore'
@@ -37,6 +38,10 @@ interface SessionChat {
   contextLimit: number
   contextEstimated: boolean
   cacheHitRate: number | null
+  /** 会话用量汇总（底部 hover + 每轮图标共用数据来源）。 */
+  usageSummary: api.UsageSummary | null
+  /** 本会话按 run_id 索引的每轮用量（含实时 SSE）。 */
+  usageByRun: Record<string, api.UsageRecord>
   loading: boolean
   loadingOlderMessages: boolean
   olderMessagesError: string | null
@@ -67,7 +72,7 @@ const nextId = () => ++bubbleId
 
 function emptyChat(): SessionChat {
   return {
-    bubbles: [], runs: [], changesVersion: 0, turnSummaries: [], contextTokens: null, contextLimit: 150000, contextEstimated: true, cacheHitRate: null, loading: false, loadingOlderMessages: false,
+    bubbles: [], runs: [], changesVersion: 0, turnSummaries: [], contextTokens: null, contextLimit: 150000, contextEstimated: true, cacheHitRate: null, usageSummary: null, usageByRun: {}, loading: false, loadingOlderMessages: false,
     olderMessagesError: null, hasMoreMessages: false, oldestMessageId: null, statusText: '就绪',
     thinkingId: null, assistantId: null, toolIds: new Map(),
     subAgents: new Map(), pendingSupplements: [], rejectedSupplement: null, paused: false,
@@ -245,6 +250,8 @@ interface ChatState {
   contextLimit: number
   contextEstimated: boolean
   cacheHitRate: number | null
+  usageSummary: api.UsageSummary | null
+  usageByRun: Record<string, api.UsageRecord>
   loading: boolean
   loadingOlderMessages: boolean
   olderMessagesError: string | null
@@ -261,6 +268,7 @@ interface ChatState {
   /** 历史被作废（如他端 rewind）时：清掉增量游标后整轮重拉。 */
   reloadInvalidated: (sessionId: string) => Promise<void>
   refreshContextTokens: (sessionId: string) => Promise<void>
+  refreshUsage: (sessionId: string) => Promise<void>
   loadOlderMessages: (sessionId: string) => Promise<boolean>
   loadUntilMessage: (sessionId: string, messageId: number) => Promise<void>
   sendMessage: (sessionId: string, text: string, attachments?: ContentPart[]) => Promise<void>
@@ -289,6 +297,8 @@ function view(chat: SessionChat, sessionId: string) {
     contextLimit: chat.contextLimit,
     contextEstimated: chat.contextEstimated,
     cacheHitRate: chat.cacheHitRate,
+    usageSummary: chat.usageSummary,
+    usageByRun: chat.usageByRun,
     loading: chat.loading,
     loadingOlderMessages: chat.loadingOlderMessages,
     olderMessagesError: chat.olderMessagesError,
@@ -643,6 +653,28 @@ export const useChatStore = create<ChatState>((set, get) => {
         // Context estimation is supplementary; a missing model or a transient error
         // should not interrupt the conversation UI.
       }
+      // 用量统计与 context 同源刷新；失败不影响会话加载。
+      void get().refreshUsage(sessionId)
+    },
+
+    refreshUsage: async (sessionId) => {
+      const chat = chatFor(sessionId)
+      const runIds = Array.from(new Set(
+        chat.bubbles.map(b => b.run_id).filter((id): id is string => typeof id === 'string' && !!id),
+      ))
+      const tasks: Promise<unknown>[] = [
+        api.getUsageSummary(sessionId).then(s => { chat.usageSummary = s }).catch(() => undefined),
+      ]
+      if (runIds.length) {
+        tasks.push(
+          api.getUsageByRuns(runIds).then(({ records }) => {
+            // 合并而不是覆盖：保留实时 SSE 先写入的记录。
+            chat.usageByRun = { ...records, ...chat.usageByRun }
+          }).catch(() => undefined),
+        )
+      }
+      await Promise.all(tasks)
+      sync(sessionId)
     },
 
     loadOlderMessages: async (sessionId) => {
@@ -952,6 +984,38 @@ export const useChatStore = create<ChatState>((set, get) => {
             chat.contextEstimated = false
             chat.cacheHitRate = typeof event.cached_tokens === 'number' && Number.isFinite(event.cached_tokens)
               ? Math.min(1, Math.max(0, event.cached_tokens / tokens)) : null
+            // 即时写入本轮用量（URL 由 run_id 挂到对应用户气泡）。
+            if (event.run_id) {
+              const prev = chat.usageByRun[event.run_id]
+              const prompt = (prev?.prompt_tokens ?? 0) + tokens
+              const cached = (prev?.cached_tokens ?? 0) + (typeof event.cached_tokens === 'number' ? event.cached_tokens : 0)
+              const completion = (prev?.completion_tokens ?? 0) + (typeof event.completion_tokens === 'number' ? event.completion_tokens : 0)
+              chat.usageByRun = {
+                ...chat.usageByRun,
+                [event.run_id]: {
+                  id: prev?.id ?? -1,
+                  scene: 'chat', owner_key: event.run_id,
+                  run_id: event.run_id,
+                  session_id: sessionId,
+                  project_id: event.project_id ?? null,
+                  provider_id: null, model_id: null, created_at: Date.now() / 1000,
+                  prompt_tokens: prompt, cached_tokens: cached, completion_tokens: completion,
+                  request_count: (prev?.request_count ?? 0) + 1,
+                  system_prompt_tokens: prev?.system_prompt_tokens ?? -1,
+                  history_tokens: prev?.history_tokens ?? -1,
+                  tools_tokens: prev?.tools_tokens ?? -1,
+                  input_user_tokens: prev?.input_user_tokens ?? -1,
+                  breakdown_estimated: 1, status: 'ok', extra: {},
+                },
+              }
+              chat.usageSummary = {
+                prompt_tokens: (chat.usageSummary?.prompt_tokens ?? 0) + tokens,
+                completion_tokens: (chat.usageSummary?.completion_tokens ?? 0) + (typeof event.completion_tokens === 'number' ? event.completion_tokens : 0),
+                cached_tokens: (chat.usageSummary?.cached_tokens ?? 0) + (typeof event.cached_tokens === 'number' ? event.cached_tokens : 0),
+                rounds: chat.usageSummary?.rounds ?? 0,
+                latest: chat.usageByRun[event.run_id],
+              }
+            }
           }
           break
         }

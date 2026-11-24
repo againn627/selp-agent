@@ -2,9 +2,12 @@ import ContentImages from './ContentImages'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { marked } from 'marked'
 import { deriveStatus } from '@/utils/toolStatus'
+import UsageCard, { usageFromRecord } from './UsageCard'
+import type { UsageRecord } from '@/types'
 import {
   Atom,
   Bot,
+  Coins,
   Brain,
   BookOpen,
   ChevronDown,
@@ -391,6 +394,8 @@ interface Props {
   onEdit?: () => void
   canFork?: boolean
   onFork?: () => void
+  /** 本轮 token 用量，展示在助手回复的操作栏。 */
+  usage?: UsageRecord
 }
 
 const COLLAPSED_USER_MESSAGE_HEIGHT = 200
@@ -488,7 +493,7 @@ function formatMessageTime(timestamp?: number): string {
   return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
 }
 
-function MessageMeta({ content, timestamp, canEdit, onEdit, eventIds, canFork, onFork, assistant = false }: {
+function MessageMeta({ content, timestamp, canEdit, onEdit, eventIds, canFork, onFork, assistant = false, usage }: {
   content: string
   timestamp?: number
   canEdit?: boolean
@@ -497,6 +502,7 @@ function MessageMeta({ content, timestamp, canEdit, onEdit, eventIds, canFork, o
   canFork?: boolean
   onFork?: () => void
   assistant?: boolean
+  usage?: UsageRecord
 }) {
   const [copied, setCopied] = useState(false)
   const [speakState, setSpeakState] = useState<SpeakState>('idle')
@@ -550,11 +556,20 @@ function MessageMeta({ content, timestamp, canEdit, onEdit, eventIds, canFork, o
           <span>编辑</span>
         </button>
       )}
+      {assistant && usage && Number.isFinite(usage.prompt_tokens) && (
+        <UsageCard data={usageFromRecord(usage)} title="本轮 Token 用量">
+          <span className="message-meta__usage" role="img" aria-label="本轮 token 总消耗，悬停查看明细"
+            title={`本轮消耗 ${(usage.prompt_tokens + usage.completion_tokens).toLocaleString('zh-CN')} tok（输入 ${usage.prompt_tokens.toLocaleString('zh-CN')} · 输出 ${usage.completion_tokens.toLocaleString('zh-CN')}）`}>
+            <Coins size={13} strokeWidth={1.7} aria-hidden="true" />
+            <span>消耗 {((usage.prompt_tokens + usage.completion_tokens) / 1000).toFixed(1)}k</span>
+          </span>
+        </UsageCard>
+      )}
     </div>
   )
 }
 
-function ChatBubbleInner({ bubble, showMeta = true, canEdit, onEdit, canFork, onFork }: Props) {
+function ChatBubbleInner({ bubble, showMeta = true, canEdit, onEdit, canFork, onFork, usage }: Props) {
   if (bubble.role === 'user') return <UserBubble bubble={bubble} showMeta={showMeta} canEdit={canEdit} onEdit={onEdit} />
 
   if (bubble.role === 'assistant') {
@@ -562,7 +577,7 @@ function ChatBubbleInner({ bubble, showMeta = true, canEdit, onEdit, canFork, on
     return (
       <div className="bubble bubble--assistant">
         <MarkdownContent content={content} className="bubble__text" />
-        {showMeta && !bubble.loading && <MessageMeta content={bubble.content} timestamp={bubble.created_at} eventIds={bubble.event_ids} canFork={canFork} onFork={onFork} assistant />}
+        {showMeta && !bubble.loading && <MessageMeta content={bubble.content} timestamp={bubble.created_at} eventIds={bubble.event_ids} canFork={canFork} onFork={onFork} usage={usage} assistant />}
       </div>
     )
   }

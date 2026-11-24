@@ -10,7 +10,7 @@ from typing import Any, Iterator
 import httpx
 
 from ...logging_utils import get_logger
-from ..provider import DEFAULT_MAX_TOKENS, cached_prompt_tokens
+from ..provider import DEFAULT_MAX_TOKENS, cached_prompt_tokens, completion_tokens as usage_completion_tokens
 from .session import CodeBuddyError, IDE_USER_AGENT, SITES, session
 
 
@@ -163,6 +163,7 @@ class CodeBuddyClient:
         finish: str | None = None
         usage: int | None = None
         cached: int | None = None
+        completion: int | None = None
         try:
             with httpx.Client(timeout=HTTP_TIMEOUT) as client:
                 with client.stream(
@@ -195,6 +196,7 @@ class CodeBuddyClient:
                         if isinstance(raw_usage, dict) and isinstance(raw_usage.get("prompt_tokens"), int):
                             usage = raw_usage["prompt_tokens"]
                             cached = cached_prompt_tokens(raw_usage)
+                            completion = usage_completion_tokens(raw_usage)
                         for choice in chunk.get("choices") or []:
                             if not isinstance(choice, dict):
                                 continue
@@ -230,7 +232,10 @@ class CodeBuddyClient:
                             if isinstance(choice.get("finish_reason"), str):
                                 finish = choice["finish_reason"]
             if usage is not None:
-                yield {"type": "usage", "prompt_tokens": usage, "cached_tokens": cached}
+                yield {
+                    "type": "usage", "prompt_tokens": usage,
+                    "cached_tokens": cached, "completion_tokens": completion,
+                }
             if finish is None:
                 raise CodeBuddyError("CodeBuddy 未返回结束原因")
             if finish not in {"stop", "tool_calls", "length"}:
@@ -267,6 +272,7 @@ class CodeBuddyClient:
         temperature: float = 0.2,
         max_tokens: int | None = None,
         response_format: dict | None = None,
+        on_usage=None,
     ) -> str:
         if response_format is not None:
             raise CodeBuddyError("CodeBuddy 提供方暂不支持指定 response_format")
@@ -274,4 +280,10 @@ class CodeBuddyClient:
         for event in self._generate(messages, None, temperature, max_tokens or self.max_tokens):
             if event["type"] == "text_delta":
                 parts.append(event["text"])
+            elif event["type"] == "usage" and callable(on_usage):
+                on_usage({
+                    "prompt_tokens": event.get("prompt_tokens"),
+                    "cached_tokens": event.get("cached_tokens"),
+                    "completion_tokens": event.get("completion_tokens"),
+                })
         return "".join(parts)

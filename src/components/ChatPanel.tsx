@@ -268,7 +268,7 @@ function buildTurnUnits(segments: TurnSegment[], active: boolean): TurnUnit[] {
  * 一轮对话只有一个状态标题：状态、用时、总步骤都按整轮算，
  * 补充只把这一轮切成几段过程，不再各自冒出第二个“已完成”。
  */
-function TurnProcess({ segments, active, paused, stopped, failed, endsWithAnswer, runStatus, startedAt, completedAt, canFork, onFork, canRetry, onRetry }: {
+function TurnProcess({ segments, active, paused, stopped, failed, endsWithAnswer, runStatus, usage, startedAt, completedAt, canFork, onFork, canRetry, onRetry }: {
   segments: TurnSegment[]
   active: boolean
   paused: boolean
@@ -277,6 +277,7 @@ function TurnProcess({ segments, active, paused, stopped, failed, endsWithAnswer
   endsWithAnswer: boolean
   /** 该轮 run 的权威终态；有值时优先于按消息形态推断的 endsWithAnswer。 */
   runStatus: RunInfo | null
+  usage?: import('@/types').UsageRecord
   startedAt?: number
   completedAt?: number
   canFork: boolean
@@ -393,6 +394,7 @@ function TurnProcess({ segments, active, paused, stopped, failed, endsWithAnswer
             {unit.answer && (
               <ChatBubble
                 bubble={unit.answer}
+                usage={usage}
                 canFork={canFork && Boolean(unit.answer.message_id)}
                 onFork={() => unit.answer?.message_id && onFork(unit.answer.message_id)}
               />
@@ -420,6 +422,8 @@ interface TurnSectionProps {
   failed: boolean
   /** 该轮 run 的权威终态（由用户消息的 run_id 查得）；历史数据可能为空。 */
   runStatus: RunInfo | null
+  /** 该轮的 token 用量（按用户消息 run_id 查得）。 */
+  usage?: import('@/types').UsageRecord
   canEdit: boolean
   flash: boolean
   /** 最后一轮：只有它才能重试（接着本轮上下文继续请求）。 */
@@ -437,7 +441,7 @@ interface TurnSectionProps {
  * 不去重建几百个轮次的 DOM 与派生数据。
  */
 const TurnSection = memo(function TurnSection({
-  turn, active, paused, stopped, failed, runStatus, canEdit, flash, isLastTurn, change, sessionId, registerTurn, onFork, onEdit, onRetry,
+  turn, active, paused, stopped, failed, runStatus, usage, canEdit, flash, isLastTurn, change, sessionId, registerTurn, onFork, onEdit, onRetry,
 }: TurnSectionProps) {
   const segments = useMemo(() => segmentTurn(turn.items), [turn.items])
   const lastItem = turn.items[turn.items.length - 1]
@@ -482,6 +486,7 @@ const TurnSection = memo(function TurnSection({
         failed={failed}
         endsWithAnswer={endsWithAnswer}
         runStatus={runStatus}
+        usage={usage}
         startedAt={turn.user?.created_at}
         completedAt={lastAnswer?.created_at || lastItem?.created_at}
         // 分支只受这一轮是否还在跑影响：历史轮次即使整会话仍在运行也照常给按钮。
@@ -510,6 +515,7 @@ export default function ChatPanel() {
   const loadMessages = useChatStore((state) => state.loadMessages)
   const loadUntilMessage = useChatStore((state) => state.loadUntilMessage)
   const turnSummaries = useChatStore((state) => state.turnSummaries)
+  const usageByRun = useChatStore((state) => state.usageByRun)
   const startEditing = useChatStore((state) => state.startEditing)
   const retryMessage = useChatStore((state) => state.retryMessage)
   const messageSessionId = useChatStore((state) => state.messageSessionId)
@@ -992,6 +998,7 @@ export default function ChatPanel() {
                   stopped={stopped}
                   failed={failed}
                   runStatus={runStatus}
+                  usage={turn.user?.run_id ? usageByRun[turn.user.run_id] : undefined}
                   canEdit={canEdit}
                   flash={flashTurnId === turn.id}
                   isLastTurn={lastTurn}

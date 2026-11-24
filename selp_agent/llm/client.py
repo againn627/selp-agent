@@ -3,12 +3,13 @@
 import json
 import threading
 import time
+from typing import Any
 
 import openai
 from openai import OpenAI
 
 from ..logging_utils import get_logger
-from .provider import DEFAULT_MAX_TOKENS, cached_prompt_tokens
+from .provider import DEFAULT_MAX_TOKENS, cached_prompt_tokens, completion_tokens as usage_completion_tokens
 
 
 class LLMClient:
@@ -134,8 +135,17 @@ class LLMClient:
                             prompt_tokens,
                         )
                         cached = cached_prompt_tokens(usage)
-                        self.logger.info("模型缓存: prompt_tokens=%s cached_tokens=%s", prompt_tokens, cached)
-                        yield {"type": "usage", "prompt_tokens": int(prompt_tokens), "cached_tokens": cached}
+                        completion = usage_completion_tokens(usage)
+                        self.logger.info(
+                            "模型用量: prompt_tokens=%s cached_tokens=%s completion_tokens=%s",
+                            prompt_tokens, cached, completion,
+                        )
+                        yield {
+                            "type": "usage",
+                            "prompt_tokens": int(prompt_tokens),
+                            "cached_tokens": cached,
+                            "completion_tokens": completion,
+                        }
 
                     delta = chunk.choices[0].delta if chunk.choices else None
                     if not delta:
@@ -248,8 +258,9 @@ class LLMClient:
         temperature: float = 0.2,
         max_tokens: int | None = None,
         response_format: dict | None = None,
+        on_usage: Any = None,
     ) -> str:
-        """非流式调用，适合做后处理和结构化分析。"""
+        """非流式调用，适合做后处理和结构化分析。on_usage 回调用途量统计。"""
         self.logger.info(
             "发起非流式请求: model=%s messages=%s response_format=%s",
             self.model,
@@ -277,6 +288,20 @@ class LLMClient:
                     self.logger.exception("非流式模型调用异常")
                     raise
                 self._wait_before_retry(attempt, error, "非流式模型调用")
+        if callable(on_usage):
+            try:
+                usage = getattr(response, "usage", None)
+                prompt = getattr(usage, "prompt_tokens", None) if usage is not None else None
+                cached = cached_prompt_tokens(usage)
+                completion = usage_completion_tokens(usage)
+                if isinstance(prompt, int) and prompt > 0:
+                    on_usage({
+                        "prompt_tokens": prompt,
+                        "cached_tokens": cached,
+                        "completion_tokens": completion,
+                    })
+            except Exception:
+                self.logger.exception("解析非流式用量失败")
         message = response.choices[0].message if response.choices else None
         if not message:
             return ""

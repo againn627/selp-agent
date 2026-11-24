@@ -55,7 +55,7 @@ async function warmupWithRetry(): Promise<void> {
 }
 
 export default function InputBar() {
-  const { loading, statusText, contextTokens, contextLimit, contextEstimated, cacheHitRate, turnSummaries, messageSessionId, editingMessage, sendMessage, sendSupplement, withdrawSupplement, pauseSupplements, resumeSupplements, stopMessage, rewindMessage, cancelEditing, pendingSupplements, rejectedSupplement, consumeRejectedSupplement } = useChatStore()
+  const { loading, statusText, contextTokens, contextLimit, contextEstimated, cacheHitRate, usageSummary, turnSummaries, messageSessionId, editingMessage, sendMessage, sendSupplement, withdrawSupplement, pauseSupplements, resumeSupplements, stopMessage, rewindMessage, cancelEditing, pendingSupplements, rejectedSupplement, consumeRejectedSupplement } = useChatStore()
   const currentSessionId = useSessionStore((s) => s.currentSessionId)
   const createSession = useSessionStore((s) => s.createSession)
   const draftActive = useNewSessionDraftStore((s) => s.active)
@@ -884,23 +884,6 @@ export default function InputBar() {
                 </button>
               </div>
             )}
-            {speechEnabled && (
-              <button
-                type="button"
-                className={`input-bar__speech-btn${recording ? ' is-recording' : ''}`}
-                onMouseDown={(event) => { event.preventDefault(); void handleSpeechStart() }}
-                onMouseLeave={() => { if (recording) void finishRecording(false) }}
-                disabled={disabled || transcribing}
-                title={transcribing ? '正在识别' : recording ? '松开结束' : '按住说话'}
-                aria-label={recording ? '松开结束' : '按住说话'}
-              >
-                {transcribing ? (
-                  <LoaderCircle size={17} className="input-bar__speech-spin" />
-                ) : (
-                  <Mic size={17} />
-                )}
-              </button>
-            )}
           </div>
 
           <div className="input-bar__actions">
@@ -930,6 +913,24 @@ export default function InputBar() {
               <span className="truncate">{modelLabel}</span>
               <span className="model-selector__btn-arrow">▾</span>
             </button>
+
+            {speechEnabled && (
+              <button
+                type="button"
+                className={`input-bar__speech-btn${recording ? ' is-recording' : ''}`}
+                onMouseDown={(event) => { event.preventDefault(); void handleSpeechStart() }}
+                onMouseLeave={() => { if (recording) void finishRecording(false) }}
+                disabled={disabled || transcribing}
+                title={transcribing ? '正在识别' : recording ? '松开结束' : '按住说话'}
+                aria-label={recording ? '松开结束' : '按住说话'}
+              >
+                {transcribing ? (
+                  <LoaderCircle size={17} className="input-bar__speech-spin" />
+                ) : (
+                  <Mic size={17} />
+                )}
+              </button>
+            )}
 
             {loading ? (
               <button className="input-bar__send input-bar__send--stop" onClick={handleStop} disabled={compacting} title={compacting ? '上下文压缩中' : '停止'} aria-label={compacting ? '上下文压缩中' : '停止'}>
@@ -982,6 +983,7 @@ export default function InputBar() {
         limit={contextLimit}
         estimated={contextEstimated}
         cacheHitRate={showSessionStats ? cacheHitRate : null}
+        summary={showSessionStats ? usageSummary : null}
       />
     </div>
   )

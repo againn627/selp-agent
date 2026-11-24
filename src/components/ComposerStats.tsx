@@ -1,4 +1,6 @@
 import { Database, Gauge } from 'lucide-react'
+import type { UsageSummary } from '@/types'
+import UsageCard, { usageFromSummary, type UsageHoverData } from './UsageCard'
 
 interface Props {
   turns: number
@@ -6,6 +8,7 @@ interface Props {
   limit: number
   estimated: boolean
   cacheHitRate: number | null
+  summary: UsageSummary | null
 }
 
 function formatTokens(tokens: number): string {
@@ -14,13 +17,23 @@ function formatTokens(tokens: number): string {
   return tokens.toLocaleString('zh-CN')
 }
 
-export default function ComposerStats({ turns, tokens, limit, estimated, cacheHitRate }: Props) {
+export default function ComposerStats({ turns, tokens, limit, estimated, cacheHitRate, summary }: Props) {
   // 新会话还没有任何统计数据时只保留占位高度，不展示「0 轮 / — tok / —」这类空占位。
   const empty = turns === 0 && tokens === null && cacheHitRate === null
   const percent = tokens !== null && limit > 0 ? Math.min(100, Math.round(tokens / limit * 100)) : null
 
-  return (
-    <div className="composer-stats" role="group" aria-label="会话统计" aria-hidden={empty || undefined}>
+  // hover 卡片：优先用账本 summary（真值+拆分+累计），没有则用底部现有值兜底。
+  const hoverData: UsageHoverData = summary
+    ? usageFromSummary(summary, tokens !== null ? { usedPercent: percent ?? 0, tokens, limit } : null)
+    : {
+        promptTokens: tokens ?? 0,
+        completionTokens: 0,
+        cachedTokens: typeof cacheHitRate === 'number' && tokens !== null ? Math.round(cacheHitRate * tokens) : 0,
+        context: tokens !== null ? { usedPercent: percent ?? 0, tokens, limit } : null,
+      }
+
+  const stats = (
+    <>
       {turns > 0 && (
         <span className="composer-stats__item" title="当前会话的用户消息轮数">
           <Gauge size={14} strokeWidth={1.5} aria-hidden="true" />
@@ -49,6 +62,13 @@ export default function ComposerStats({ turns, tokens, limit, estimated, cacheHi
           <span>{percent}%</span>
         </span>
       )}
+    </>
+  )
+
+  // 四个统计项共用同一张 hover 卡：整块包一个 anchor，卡片锚定在整条统计栏下方/上方。
+  return (
+    <div className="composer-stats" role="group" aria-label="会话统计" aria-hidden={empty || undefined}>
+      <UsageCard data={hoverData}>{stats}</UsageCard>
     </div>
   )
 }

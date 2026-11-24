@@ -16,6 +16,7 @@ from .plan_store import PlanStore
 from .project_store import ProjectStore
 from .session_store import SessionStore
 from .summary_store import SummaryStore
+from .usage_store import UsageStore
 
 
 class MemoryStore:
@@ -44,12 +45,25 @@ class MemoryStore:
         self.changes = ChangeStore(self)
         self.summaries = SummaryStore(self)
         self.plans = PlanStore(self)
+        self.usage = UsageStore(self)
         self.projects.ensure_default()
 
         self.logger.info("记忆数据库已初始化: %s", path)
 
     def _init_tables(self) -> None:
         with self._lock:
+            # usage_records 旧结构（run_id UNIQUE、无 scene）迁移：SQLite 不能 ALTER
+            # 唯一约束，只能在建新表前把旧数据取出，建表后再灌回。安装版还没有这张表，
+            # 不会走到这里。旧行全部归为 chat 场景，owner_key=run_id。
+            legacy_usage: list[sqlite3.Row] = []
+            try:
+                cols = {row[1] for row in self._conn.execute("PRAGMA table_info(usage_records)")}
+                if cols and "run_id" in cols and "scene" not in cols:
+                    legacy_usage = self._conn.execute("SELECT * FROM usage_records").fetchall()
+                    self._conn.execute("DROP TABLE usage_records")
+            except sqlite3.OperationalError:
+                pass
+
             self._conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS projects (
@@ -83,6 +97,40 @@ class MemoryStore:
                     cached_tokens INTEGER,
                     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
                 );
+
+                -- Token 用量账本：一张表按 scene 区分用途；每个 (scene, owner_key)
+                -- 一条，多次模型请求累加。scene: chat/sub_agent/title/compact/memory。
+                -- run_id 是归属主轮（chat=自己，sub_agent=父 run），汇总和取用户输入都靠它；
+                -- 后台任务（title/compact/memory）run_id 可空，不依赖 runs 表。
+                CREATE TABLE IF NOT EXISTS usage_records (
+                    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+                    scene                TEXT NOT NULL DEFAULT 'chat',
+                    owner_key            TEXT NOT NULL,
+                    run_id               TEXT,
+                    session_id           TEXT,
+                    project_id           TEXT,
+                    provider_id          TEXT,
+                    model_id             TEXT,
+                    created_at           REAL NOT NULL,
+                    prompt_tokens        INTEGER NOT NULL DEFAULT 0,
+                    completion_tokens    INTEGER NOT NULL DEFAULT 0,
+                    cached_tokens        INTEGER NOT NULL DEFAULT 0,
+                    request_count        INTEGER NOT NULL DEFAULT 1,
+                    -- 上下文拆分是估算快照，非模型账单；-1 表示未知（仅 chat 有意义）。
+                    system_prompt_tokens INTEGER NOT NULL DEFAULT -1,
+                    history_tokens       INTEGER NOT NULL DEFAULT -1,
+                    tools_tokens         INTEGER NOT NULL DEFAULT -1,
+                    input_user_tokens    INTEGER NOT NULL DEFAULT -1,
+                    breakdown_estimated  INTEGER NOT NULL DEFAULT 1,
+                    status               TEXT NOT NULL DEFAULT 'ok',
+                    extra_json           TEXT NOT NULL DEFAULT '{}',
+                    UNIQUE(scene, owner_key)
+                );
+                CREATE INDEX IF NOT EXISTS idx_usage_created ON usage_records(created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_usage_session ON usage_records(session_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_usage_model   ON usage_records(model_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_usage_run     ON usage_records(run_id);
+                CREATE INDEX IF NOT EXISTS idx_usage_scene   ON usage_records(scene, created_at DESC);
 
                 CREATE TABLE IF NOT EXISTS messages (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -248,6 +296,26 @@ class MemoryStore:
 
                 """
             )
+            if legacy_usage:
+                self._conn.executemany(
+                    """INSERT INTO usage_records
+                       (scene, owner_key, run_id, session_id, project_id, provider_id, model_id,
+                        created_at, prompt_tokens, completion_tokens, cached_tokens, request_count,
+                        system_prompt_tokens, history_tokens, tools_tokens, input_user_tokens,
+                        breakdown_estimated, status, extra_json)
+                       VALUES ('chat', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    [
+                        (
+                            r["run_id"], r["run_id"], r["session_id"], r["project_id"],
+                            r["provider_id"], r["model_id"], r["created_at"],
+                            r["prompt_tokens"], r["completion_tokens"], r["cached_tokens"],
+                            r["request_count"], r["system_prompt_tokens"], r["history_tokens"],
+                            r["tools_tokens"], r["input_user_tokens"], r["breakdown_estimated"],
+                            r["status"], r["extra_json"],
+                        )
+                        for r in legacy_usage
+                    ],
+                )
             # 旧库补列：表已存在时 CREATE 不会加列。加不上说明已有该列，忽略。
             for statement in (
                 "ALTER TABLE memory_extraction_state ADD COLUMN event_extracted_message_id INTEGER NOT NULL DEFAULT 0",

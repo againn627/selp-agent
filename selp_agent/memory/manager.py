@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -394,7 +395,7 @@ class MemoryManager:
                 old_summary_row = self.store.summaries.get_latest_summary(session_id)
                 existing_summary = old_summary_row["summary_text"] if old_summary_row else ""
                 summary_text = self._summarize_messages(
-                    candidates, llm=llm, existing_summary=existing_summary
+                    candidates, llm=llm, existing_summary=existing_summary, session_id=session_id
                 )
                 source_until_message_id = candidates[-1]["id"]
                 self.store.summaries.save_summary(
@@ -654,6 +655,79 @@ class MemoryManager:
             )))
         return total
 
+    def estimate_context_breakdown(
+        self,
+        session_id: str,
+        system_prompt: str,
+        user_input: str = "",
+    ) -> dict[str, int]:
+        """估算上下文拆分（系统提示词/工具定义/对话消息），供用量 hover 展示。
+
+        与 estimate_context_tokens 同口径，只是按 role 归类；不会触发压缩或改动状态。
+        工具 schema 单独计，对话消息为 user/assistant/tool 之和。
+        """
+        latest_summary = self.store.summaries.get_latest_summary(session_id)
+        scope_end = latest_summary["source_until_message_id"] if latest_summary else 0
+        recent_dialogue = self._clear_old_tool_results(self.store.sessions.get_messages_since(
+            session_id=session_id, after_message_id=scope_end,
+        ))
+        compacted_user_messages, compacted_dropped = self.collect_compacted_user_messages(session_id, scope_end)
+
+        skills = self.skill_store.list_enabled()
+        skill_text = "\n".join(f"- {s['name']}：{s['description']}" for s in skills)
+        if len(_tiktoken_enc.encode_ordinary(skill_text)) > SKILL_MAX_TOKENS:
+            skills = [{"name": s["name"], "description": ""} for s in skills]
+
+        messages = build_context(
+            system_prompt=system_prompt,
+            user_input=user_input,
+            session_summary=latest_summary["summary_text"] if latest_summary else "",
+            summary_scope_end=scope_end,
+            global_memory=self.file_store.read("global"),
+            project_memory=self.file_store.read("project"),
+            skills=skills,
+            recent_messages=recent_dialogue,
+            compacted_user_messages=compacted_user_messages,
+            compacted_dropped=compacted_dropped,
+        )
+
+        def text_tokens(message: dict) -> int:
+            content = message.get("content", "")
+            n = 0
+            if isinstance(content, list):
+                for part in content:
+                    if isinstance(part, dict) and isinstance(part.get("text"), str):
+                        n += len(_tiktoken_enc.encode_ordinary(part["text"]))
+            elif isinstance(content, str):
+                n += len(_tiktoken_enc.encode_ordinary(content))
+            for call in message.get("tool_calls") or []:
+                if isinstance(call, dict):
+                    fn = call.get("function") or {}
+                    if isinstance(fn, dict):
+                        n += len(_tiktoken_enc.encode_ordinary(str(fn.get("name") or "")))
+                        n += len(_tiktoken_enc.encode_ordinary(str(fn.get("arguments") or "")))
+            return n
+
+        system_tokens = 0
+        dialogue_tokens = 0
+        for message in messages:
+            if message.get("role") == "system":
+                system_tokens += text_tokens(message)
+            else:
+                dialogue_tokens += text_tokens(message)
+
+        tools_tokens = 0
+        if self.tool_registry is not None:
+            tools_tokens = len(_tiktoken_enc.encode_ordinary(json.dumps(
+                self.tool_registry.as_openai_schemas(), ensure_ascii=False,
+            )))
+        return {
+            "system_prompt_tokens": system_tokens,
+            "tools_tokens": tools_tokens,
+            "history_tokens": dialogue_tokens,
+            "input_user_tokens": 0,
+        }
+
     def build_prompt_messages(
         self,
         session_id: str,
@@ -888,6 +962,7 @@ class MemoryManager:
         messages: list[dict[str, Any]],
         llm: Any,
         existing_summary: str = "",
+        session_id: str | None = None,
     ) -> str:
         dialogue_text = self._summary_dialogue(messages)
         if not dialogue_text:
@@ -935,9 +1010,30 @@ class MemoryManager:
                 "content": prompt_content,
             },
         ]
+        def on_compact_usage(info: dict) -> None:
+            if not session_id:
+                return
+            try:
+                self.store.usage.record(
+                    run_id=None,
+                    session_id=session_id,
+                    project_id=self.project_id,
+                    provider_id=None,
+                    model_id=getattr(llm, "model", None),
+                    started_at=time.time(),
+                    prompt_tokens=info.get("prompt_tokens") or 0,
+                    cached_tokens=info.get("cached_tokens"),
+                    completion_tokens=info.get("completion_tokens") or 0,
+                    scene="compact",
+                    owner_key=f"compact:{session_id}:{time.time():.0f}",
+                )
+            except Exception:
+                self.logger.exception("记录压缩用量失败")
+
         summary = llm.complete_text(
             messages=prompt_messages,
             temperature=0.3,
+            on_usage=on_compact_usage,
         )
         self.logger.info("LLM 生成会话摘要: length=%s", len(summary))
         cleaned = (summary or "").strip()

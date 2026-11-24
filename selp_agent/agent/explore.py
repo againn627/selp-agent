@@ -34,6 +34,8 @@ def run_explore_agent(
     session_id: str,
     on_event: Callable[[dict], None] | None = None,
     cancelled: dict[str, bool] | None = None,
+    record_usage: Callable | None = None,
+    parent_run_id: str | None = None,
 ) -> ToolResult:
     """运行探索型子 Agent，返回最终文本和执行状态。
 
@@ -69,7 +71,21 @@ def run_explore_agent(
             failed = True
             result_buffer.append(f"探索失败: {error}")
 
+        def on_usage_detail(info: dict) -> None:
+            # 子 Agent 用量单独成条：scene=sub_agent、owner_key=本实例、归父 run。
+            if record_usage is None:
+                return
+            record_usage(
+                info,
+                scene="sub_agent",
+                owner_key=sub_session_id,
+                run_id=parent_run_id,
+                push_sse=False,
+                model_ref=getattr(llm, "model", None),
+            )
+
         return {
+            "usage_detail": on_usage_detail,
             "_raw": emit,
             "thinking_start": lambda: emit({"type": "thinking_start"}),
             "thinking_delta": lambda text: emit({"type": "thinking_delta", "text": text}),

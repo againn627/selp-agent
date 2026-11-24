@@ -1,5 +1,8 @@
 import type { Session, ProviderConfig, ProviderModel, ActiveModel, ProjectConfig, AppConfig, Skill, AppStatus, Message, MemoryOverview, MemoryScope, MemoryJobRecord, MemoryJobStep, EventMemory, EventMemorySummary, EventMemoryThreadDetail, RuntimeComponentId, RuntimeStatus, CodeBuddyStatus, CodeBuddyCatalogModel, CodeBuddyUsage, ContentPart, ServiceCapability, ServiceConfig, ServiceStatus } from '@/types'
 
+// 用量类型在此重导出，供 chatStore 以 api.Xxx 形式引用。
+export type { UsageRecord, UsageSummary, UsageDaily } from '@/types'
+
 let backendToken = ''
 export const backendHeaders = (): Record<string,string> => backendToken ? { Authorization: `Bearer ${backendToken}` } : {}
 
@@ -504,3 +507,35 @@ export const listCredentials = () => get<{credentials: import('@/types').Credent
 export const getCredential = (id: string) => get<import('@/types').Credential>(`/api/credentials/${id}`)
 export const saveCredential = (value: Omit<import('@/types').Credential, 'id'> & {credential_id?: string}) => post('/api/credentials', value)
 export const deleteCredential = (id: string) => del(`/api/credentials/${id}`)
+
+// ─── Token 用量统计 ─────────────────────────────────
+export const getUsageSummary = (sessionId: string) => get<import('@/types').UsageSummary>(`/api/usage/session/${sessionId}/summary`)
+export const getUsageByRuns = (runIds: string[]) =>
+  get<{ records: Record<string, import('@/types').UsageRecord> }>(`/api/usage/by-runs?run_ids=${encodeURIComponent(runIds.join(','))}`)
+type UsageRangeParams = { date_from?: string; date_to?: string; project_id?: string; model_id?: string; scene?: string }
+export const getUsageDaily = (params: UsageRangeParams = {}) => {
+  const q = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) if (value) q.set(key, value)
+  const suffix = q.toString()
+  return get<{ days: import('@/types').UsageDaily[] }>(`/api/usage/daily${suffix ? '?' + suffix : ''}`)
+}
+export const getUsageScenes = (params: Omit<UsageRangeParams, 'scene'> = {}) => {
+  const q = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) if (value) q.set(key, value)
+  const suffix = q.toString()
+  return get<{ scenes: import('@/types').UsageSceneStat[] }>(`/api/usage/scenes${suffix ? '?' + suffix : ''}`)
+}
+export const getUsageSessions = (params: Omit<UsageRangeParams, 'scene'> = {}) => {
+  const q = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) if (value) q.set(key, value)
+  const suffix = q.toString()
+  return get<{ sessions: import('@/types').UsageSessionStat[] }>(`/api/usage/sessions${suffix ? '?' + suffix : ''}`)
+}
+export const getUsageRunScenes = (runId: string) =>
+  get<import('@/types').UsageRunScenes>(`/api/usage/run/${encodeURIComponent(runId)}/scenes`)
+export const getUsageRecords = (params: { day?: string; session_id?: string; project_id?: string; model_id?: string; scene?: string; date_from?: string; date_to?: string; page?: number; page_size?: number } = {}) => {
+  const q = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) if (value !== undefined && value !== '') q.set(key, String(value))
+  const suffix = q.toString()
+  return get<{ total: number; page: number; page_size: number; records: import('@/types').UsageRecord[] }>(`/api/usage/records${suffix ? '?' + suffix : ''}`)
+}

@@ -364,6 +364,9 @@
   user-select: none;
 }
 
+.message-meta__usage { display: inline-flex; align-items: center; gap: 4px; color: var(--text-dim); font-variant-numeric: tabular-nums; cursor: help; }
+.message-meta__usage:hover { color: var(--blue); }
+
 .message-meta__memory {
   display: inline-flex;
   align-items: center;

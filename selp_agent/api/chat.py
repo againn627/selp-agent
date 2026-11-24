@@ -10,6 +10,7 @@ from ..llm.vision_image import MAX_IMAGES_PER_MESSAGE
 import json
 import queue
 import threading
+import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
@@ -60,14 +61,28 @@ def _prepare_attachments(items: list[Attachment]) -> list[dict]:
 
 
 class _EventBridge:
-    def __init__(self, event_queue: queue.Queue, run_id: str, project_id: str, session_id: str) -> None:
+    def __init__(self, event_queue: queue.Queue, run_id: str, project_id: str, session_id: str,
+                 model_ref: str = "", run=None) -> None:
         self.q = event_queue
         self.run_id = run_id
         self.project_id = project_id
         self.session_id = session_id
+        self.model_ref = model_ref or ""
+        self.run = run
         self.finished = False
         self.terminal = False
         self.error_text = ""
+        self.system_prompt = ""
+        self.user_input = ""
+        self.usage_recorded = False
+
+    @staticmethod
+    def _split_model_ref(ref: str) -> tuple[str | None, str | None]:
+        """create_llm_factory 的 model_id 形如 'provider:model'。"""
+        if not ref:
+            return None, None
+        head, sep, tail = ref.partition(":")
+        return (head or None, tail or None) if sep else (None, ref)
 
     def _put(self, payload: dict) -> None:
         event = {
@@ -98,12 +113,79 @@ class _EventBridge:
     def cb_compact_end(self): self._put({"type": "compact_end"})
 
     def cb_usage(self, prompt_tokens: int, cached_tokens: int | None) -> None:
+        # 旧版兼容回调：只维护 sessions 表的缓存统计字段。
+        # SSE usage 事件统一由 cb_usage_detail 发送一次（带全字段），
+        # 这里若再推一次会让前端把同一笔 token 累加两遍（显示翻倍）。
         backend = get_backend()
         try:
             backend.store.sessions.record_usage(self.session_id, prompt_tokens, cached_tokens)
         except Exception:
             backend.logger.exception("保存模型缓存统计失败: session_id=%s", self.session_id)
-        self._put({"type": "usage", "prompt_tokens": prompt_tokens, "cached_tokens": cached_tokens})
+
+    def record_usage(
+        self,
+        info: dict,
+        scene: str = "chat",
+        owner_key: str | None = None,
+        run_id: str | None = None,
+        push_sse: bool = False,
+        model_ref: str | None = None,
+    ) -> None:
+        """把一次模型用量记入账本（按 scene+owner_key 幂等累加）。
+
+        子 Agent 复用这个 sink：scene='sub_agent'、owner_key=子 agent 实例 id、
+        run_id=父轮，单独成条；push_sse=False 避免前端把子 Agent 的 token
+        再累加到主轮图标上。
+        """
+        backend = get_backend()
+        prompt_tokens = info.get("prompt_tokens")
+        cached_tokens = info.get("cached_tokens")
+        completion_tokens = info.get("completion_tokens")
+        if push_sse:
+            # 只有主轮 usage 推给前端（含 run_id 由 _put 补齐）。
+            self._put({
+                "type": "usage",
+                "prompt_tokens": prompt_tokens,
+                "cached_tokens": cached_tokens,
+                "completion_tokens": completion_tokens,
+            })
+        if not isinstance(prompt_tokens, int) or prompt_tokens <= 0:
+            return
+        if push_sse:
+            self.usage_recorded = True
+        try:
+            provider_id, model_id = self._split_model_ref(model_ref if model_ref is not None else self.model_ref)
+            started_at = getattr(self.run, "started_at", None) if self.run else None
+            breakdown: dict = {}
+            # 上下文拆分只对主轮有意义（子 Agent/后台任务的拆分快照无意义）。
+            if scene == "chat":
+                memory = getattr(self.run, "memory", None) if self.run else None
+                estimator = getattr(memory, "estimate_context_breakdown", None) if memory else None
+                if callable(estimator):
+                    breakdown = estimator(self.session_id, self.system_prompt, self.user_input)
+            backend.store.usage.record(
+                run_id=run_id if run_id is not None else self.run_id,
+                session_id=self.session_id,
+                project_id=self.project_id,
+                provider_id=provider_id,
+                model_id=model_id,
+                started_at=started_at if isinstance(started_at, (int, float)) else time.time(),
+                prompt_tokens=prompt_tokens,
+                cached_tokens=cached_tokens,
+                completion_tokens=completion_tokens or 0,
+                system_prompt_tokens=breakdown.get("system_prompt_tokens"),
+                history_tokens=breakdown.get("history_tokens"),
+                tools_tokens=breakdown.get("tools_tokens"),
+                input_user_tokens=breakdown.get("input_user_tokens"),
+                scene=scene,
+                owner_key=owner_key,
+            )
+        except Exception:
+            backend.logger.exception("保存 token 用量失败: scene=%s owner=%s", scene, owner_key or self.run_id)
+
+    def cb_usage_detail(self, info: dict) -> None:
+        """主轮完整用量：推 SSE + 记入 chat 账。"""
+        self.record_usage(info, scene="chat", push_sse=True)
 
     def cb_finished(self, text: str) -> None:
         self.finished = True
@@ -133,9 +215,13 @@ def _callbacks(bridge: _EventBridge) -> dict[str, Any]:
         "compact_start": bridge.cb_compact_start,
         "compact_end": bridge.cb_compact_end,
         "usage": bridge.cb_usage,
+        "usage_detail": bridge.cb_usage_detail,
         "finished": bridge.cb_finished,
         "error": bridge.cb_error,
         "_raw": bridge.cb_raw,
+        # 内部下沉给子 Agent：单独记账（scene=sub_agent，run_id=父轮），不推 SSE。
+        "_record_usage": bridge.record_usage,
+        "_parent_run_id": bridge.run_id,
     }
 
 
@@ -154,7 +240,11 @@ def _stream_run(
     """
     events.publish("run.started", session_id=session_id, run_id=run.run_id)
     event_queue: queue.Queue = queue.Queue()
-    bridge = _EventBridge(event_queue, run.run_id, run.project.project_id, session_id)
+    bridge = _EventBridge(
+        event_queue, run.run_id, run.project.project_id, session_id,
+        model_ref=getattr(run, "model_id", ""), run=run,
+    )
+    bridge.user_input = text
     if user_event is not None:
         bridge._put({"type": "user_message", "message_id": message_id, **user_event})
         events.publish("message.created", session_id=session_id, message_id=message_id)
@@ -188,6 +278,7 @@ def _stream_run(
         error = ""
         try:
             system_prompt = backend.build_system_prompt(run)
+            bridge.system_prompt = system_prompt
             plan = run.memory.store.plans.get_current_plan(session_id)
             if plan_needs_reset(plan):
                 # 自动收尾会保留指针供本轮复活；新一轮开始时清掉，避免旧计划影响新任务。
@@ -232,6 +323,26 @@ def _stream_run(
                 bridge._put({"type": "changes_updated"})
             except Exception:
                 backend.logger.exception("文件变更记录失败: run_id=%s", run.run_id)
+            # 模型未返回 usage 也要给本轮留一条账（token 记 0、状态标注），
+            # 保证「每一轮都能查到」；有真账时不重复记。
+            if not bridge.usage_recorded:
+                try:
+                    provider_id, model_id = bridge._split_model_ref(bridge.model_ref)
+                    backend.store.usage.record(
+                        run_id=run.run_id,
+                        session_id=session_id,
+                        project_id=run.project.project_id,
+                        provider_id=provider_id,
+                        model_id=model_id,
+                        started_at=getattr(run, "started_at", time.time()),
+                        prompt_tokens=0,
+                        cached_tokens=0,
+                        completion_tokens=0,
+                        status="estimated",
+                        extra={"reason": "模型未返回 usage"},
+                    )
+                except Exception:
+                    backend.logger.exception("用量兜底记账失败: run_id=%s", run.run_id)
             # 失败原因落库：会话重载、轮询刷新后界面仍能显示，而不是只剩“执行失败”。
             if status == "error" and error:
                 try:

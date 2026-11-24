@@ -7,6 +7,7 @@ import re
 import stat
 import tempfile
 from pathlib import Path
+import hashlib
 
 from .base import ToolDef, ToolRegistry, ToolResult
 from .status import CODE_CANCELLED
@@ -112,7 +113,8 @@ def _read_image(path: str = "", paths: list[str] | None = None, merge: bool = Tr
 
     - paths 每项可以是本地路径，也可以是 http(s) 图片 URL；path（单张）为兼容旧调用保留；
     - 一次最多 MAX_IMAGES_PER_MESSAGE 张；默认 merge=True 自动分组（每组最多 6 张）合并成多张，最省 token；
-    - 模型读不清时可传 merge=False 逐张看（各自降分辨率，不合并）。
+    - 模型读不清时可传 merge=False 逐张重读原图（未经压缩、最清晰，不合并）。
+    - 内容相同的图会自动去重，回执只列实际发出的图。
     """
     from ..llm.vision_image import (
         MAX_IMAGES_PER_MESSAGE,
@@ -127,41 +129,64 @@ def _read_image(path: str = "", paths: list[str] | None = None, merge: bool = Tr
     if len(sources) > MAX_IMAGES_PER_MESSAGE:
         return ToolResult.error(f"一次最多读取 {MAX_IMAGES_PER_MESSAGE} 张图片；请分批读取")
 
+    # 解析后按内容(hash)去重：同一张图即使传了多个路径（不同文件名/别名/重复粘贴），
+    # 也只发一次，避免重复视觉 token，回执文案也只列模型真正拿到的图。
+    # 保留首次出现的顺序和调用方给的名字，回执不暴露 store_image 的哈希路径。
     resolved: list[Path] = []
+    labels: list[str] = []
+    seen: set[str] = set()
+    dedup_count = 0
     for source in sources:
         try:
             if source.startswith(("http://", "https://")):
-                resolved.append(fetch_image_url(source))
-                continue
-            p = resolve_project_path(source, (context or {}).get("project"))
-            resolved.append(store_image(p))
+                stored = fetch_image_url(source)
+                label = source
+            else:
+                p = resolve_project_path(source, (context or {}).get("project"))
+                stored = store_image(p)
+                label = Path(source).name or source
         except (ValueError, AttachmentError) as exc:
             return ToolResult.error(f"读取图片失败 {source}: {exc}")
+        digest = hashlib.sha256(stored.read_bytes()).hexdigest()
+        if digest in seen:
+            dedup_count += 1
+            continue
+        seen.add(digest)
+        resolved.append(stored)
+        labels.append(label)
+
+    dedup_note = f"（{dedup_count} 张内容相同已去重）" if dedup_count else ""
 
     # 没有 Pillow 时无法合并/降分辨率，仍把原图逐张返回，功能不中断。
     if vision_available() and len(resolved) > 1 and merge:
         sheets = merge_images([str(p) for p in resolved])
         if sheets:
             return ToolResult(
-                f"已读取 {len(resolved)} 张图片，合并为 {len(sheets)} 张（序号对应原图顺序，"
-                "每组最多 6 张）；如需看清某一张，请用 paths 传单张并设 merge=false 重读。",
+                f"已读取 {len(resolved)} 张图片{dedup_note}，合并为 {len(sheets)} 张（序号对应原图顺序，"
+                "每组最多 6 张）；如需看清某一张，请用 paths 传单张并设 merge=false 重读原图。",
                 # 打 no_merge：合并图已是最终形态，render_content 不得再合并。
                 attachments=[{"type": "image", "path": str(sheet), "name": f"合并图片{i+1}",
                               "no_merge": True}
                              for i, sheet in enumerate(sheets)],
             )
 
-    # 单张或明确不合并：逐张降分辨率后返回。
+    # 单张或明确不合并：
+    # - merge=false 是模型"看不清、要看原图"的显式信号，发未压缩原图（no_resize）；
+    # - 其余情况走 resize_image 降分辨率，长边 <=1024。
     parts = []
-    for p in resolved:
-        out = resize_image(str(p)) if vision_available() else p
-        part = {"type": "image", "path": str(out), "name": p.name}
-        # 模型显式要求不合并时打标记，render_content 会据此保留逐张发送。
+    for p, label in zip(resolved, labels):
+        if not merge:
+            out = p
+        else:
+            out = resize_image(str(p)) if vision_available() else p
+        part = {"type": "image", "path": str(out), "name": label}
+        # 模型显式要求不合并时打标记，render_content 会据此保留逐张发送、不再二次缩放。
         if not merge:
             part["no_merge"] = True
+            part["no_resize"] = True
         parts.append(part)
-    label = "已读取图片：" + "，".join(str(p) for p in resolved)
-    return ToolResult(label, attachments=parts)
+    label_text = "已读取图片：" + "，".join(labels)
+    return ToolResult(label_text + dedup_note, attachments=parts)
 
 
 def _write_text(path: Path, content: str, recorder) -> None:
@@ -375,7 +400,7 @@ def register_file_tools(registry: ToolRegistry) -> None:
             "单张就传只有一个元素的数组；每项均可是本地路径或 http(s) 图片 URL；"
             "PNG/JPEG/WebP/GIF/BMP，单张最大 20 MB。"
             "默认 merge=true：多张保持比例、带序号、每组最多 6 张自动合并成多张（画布长边<=2048），最省 token；"
-            "若合并后看不清，可传 merge=false 或减少张数逐张重读。"
+            "若合并后看不清，可传 merge=false 或减少张数逐张重读原图（未经压缩，最清晰）。"
         ),
         parameters={
             "type": "object",
