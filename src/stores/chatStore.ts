@@ -550,6 +550,15 @@ export const useChatStore = create<ChatState>((set, get) => {
         } catch {
           // 本地终态事件已更新该会话状态。
         }
+        // 本机 SSE 事件不带 runs，终态必须主动拉一次权威 runs：否则本轮 runStatus
+        // 一直是 null，停在工具上的正常完成轮会被 endsWithAnswer 猜成"已中断/可重试"。
+        // 与后端 run 终态唯一权威保持一致。
+        const latest = chatFor(sessionId)
+        try {
+          const { runs } = await api.loadMessages(sessionId)
+          if (runs) latest.runs = runs
+          sync(sessionId)
+        } catch { /* 网络抖动：全局 run.* 事件或下次 loadMessages 会补上 */ }
       }
     }
   }
@@ -855,7 +864,15 @@ export const useChatStore = create<ChatState>((set, get) => {
     },
 
     reloadInvalidated: async (sessionId) => {
-      // 历史被作废：游标必须回退，让全量快照重建时间线，否则增量游标停在旧高 id。
+      // 本会话正在本机推流时绝不能清游标：推流期间 loadMessages 会早退走 appendIncremental，
+      // 它依赖 after_id 做增量；清成 0 会让增量退化成全量重拉，把未落库的临时气泡冲掉、
+      // 让刚发出的用户消息在快照重建瞬间消失（表现就是"发了问题却看不到自己发的"）。
+      // 本机 SSE 正逐帧渲染，本就不需要 DB 快照重建；他端消息由增量的 message.created 回声
+      // 经 appendIncremental 正常收敛。只有非推流状态（rewind / 他端落库）才清游标全量重建。
+      if (controllers.has(sessionId)) {
+        await get().loadMessages(sessionId)
+        return
+      }
       lastMessageIds.delete(sessionId)
       await get().loadMessages(sessionId)
     },
@@ -864,8 +881,21 @@ export const useChatStore = create<ChatState>((set, get) => {
       const chat = chatFor(sessionId)
 
       if (event.type === 'sub_agent_start' && event.sub_session_id) {
-        const bubbleId = nextId()
+        // 幂等：断线重连补发、全局事件重放会让同一个 sub_agent_start 到达多次，
+        // 无条件 nextId() 建卡就堆出好几张一模一样的"探索 Agent"。已有卡片或已注册
+        // 的子会话直接复用，只重置一次运行时状态。
+        const existing = chat.subAgents.get(event.sub_session_id)
+        const existingBubble = existing
+          ? chat.bubbles.find((b) => b.id === existing.bubbleId)
+          : chat.bubbles.find((b) => b.role === 'sub_agent' && b.sub_session_id === event.sub_session_id)
+        if (existing && existingBubble) return
+        const bubbleId = existingBubble?.id ?? nextId()
         chat.subAgents.set(event.sub_session_id, { bubbleId, thinkingId: null, assistantId: null, toolIds: new Map() })
+        if (existingBubble) {
+          // 有卡无运行时状态（如快照重建后）：复用卡片，补回状态表，不新建。
+          sync(sessionId)
+          return
+        }
         const bubble: ChatBubble = {
           id: bubbleId, role: 'sub_agent', content: event.agent_type || 'explore',
           sub_session_id: event.sub_session_id, tool_call_id: event.parent_tool_call_id,
@@ -932,6 +962,9 @@ export const useChatStore = create<ChatState>((set, get) => {
           useComposerDraftStore.getState().clear(sessionId)
           // 一开始对话就把它顶到“最近”最前面（列表的 last_message_at 要等请求结束才刷新）。
           useSessionStore.getState().markSessionTalked(sessionId)
+          // 幂等：全局事件触发的 appendIncremental 可能已先把这条落库消息拉进来，
+          // 本机 SSE 的 user_message 回声再 push 一次就会出现两条一样的自己发的消息。
+          if (event.message_id && chat.bubbles.some((b) => b.message_id === event.message_id && b.role === 'user')) break
           chat.bubbles.push({ id: nextId(), role: 'user', content: event.text || '', attachments: event.attachments, message_id: event.message_id, run_id: event.run_id, created_at: Date.now() / 1000 })
           if (event.message_id) {
             chat.turnSummaries = [...chat.turnSummaries, {

@@ -287,11 +287,15 @@ function TurnProcess({ segments, active, paused, stopped, failed, endsWithAnswer
   const [expanded, setExpanded] = useState(true)
   const [now, setNow] = useState(() => Date.now() / 1000)
 
+  // 只有 run 权威地仍在跑（或本端正在推流）时才每秒刷新用时；
+  // 一旦 run 落定终态就定格，杜绝"已结束却一直按 now 累加"的假耗时。
+  const runIsRunning = runStatus?.status === 'running'
+  const ticking = active || runIsRunning
   useEffect(() => {
-    if (!active || !startedAt) return
+    if (!ticking) return
     const timer = window.setInterval(() => setNow(Date.now() / 1000), 1000)
     return () => window.clearInterval(timer)
-  }, [active, startedAt])
+  }, [ticking])
 
   // 这几个派生值原来是渲染期现算：整条时间线每次重渲染都要重新分组建轮、数步骤，
   // 滚一下导航高亮就全量算一遍。segments 来自 memo 化的轮次组件，引用稳定，可以直接缓住。
@@ -307,25 +311,44 @@ function TurnProcess({ segments, active, paused, stopped, failed, endsWithAnswer
       supplements: units.filter((unit) => unit.supplement).length,
     }
   }, [units])
-  const elapsed = startedAt && (active || completedAt)
-    ? formatElapsed((active ? now : completedAt!) - startedAt)
-    : null
-  // 权威状态优先：有 run 终态时完全按后端结果渲染（两端一致），
-  // 只有历史数据没有 run 关联时才回退到旧的按末尾消息形态推断。
-  // paused/stopped/failed 这些本地即时信号仍优先，保证停止当下立刻反馈。
+  // 用时严格取 run 权威时间戳（历史教训：绝不能用本地时间线拼用时，
+  // 否则本端流残留/僵尸 run 会把“昨晚那条消息到现在”算成 693 分钟这种假耗时）。
+  // - run running：started_at → now，动态刷新；
+  // - run 有终态：started_at → finished_at，恒定；
+  // - 历史数据无 run：回退到用户消息时间与末尾项时间。
+  let elapsed: string | null = null
+  if (runStatus) {
+    // 有权威 run：只在开始时间有效时算；running 用 now，终态必须有 finished_at，
+    // 否则宁可不显示，也绝不用本地时间拼出假耗时。
+    if (runStatus.started_at) {
+      const end = runIsRunning ? now : runStatus.finished_at
+      if (end && end >= runStatus.started_at) {
+        const duration = end - runStatus.started_at
+        // 失活 run 兜底：内存里任务早已不在、库里却卡着 running 时，now-started_at
+        // 会一路涨成几百分钟。超过一天视为失活，不再显示假耗时（后端终态才是权威）。
+        if (!(runIsRunning && duration > 86400)) elapsed = formatElapsed(duration)
+      }
+    }
+  } else if (startedAt && (active || completedAt)) {
+    // 历史数据无 run：回退旧口径，仅本端推流中或未落定才用本地时间。
+    const end = active ? now : completedAt
+    if (end && end >= startedAt) elapsed = formatElapsed(end - startedAt)
+  }
+  // 权威状态优先：run 终态（completed/cancelled/error）是唯一事实，直接按它渲染，
+  // 不再被本地 active/paused 残留覆盖——这是“执行完还显示处理中/假耗时”的根治点。
+  // 只有 run 仍在 running 或历史数据无 run 时，才用本地即时信号与消息形态推断。
   const terminalState = runStatus
     ? (runStatus.status === 'completed' ? '已完成'
       : runStatus.status === 'cancelled' ? '已停止'
       : runStatus.status === 'error' ? '执行失败'
       : null)
     : null
-  // run 仍 running：后端权威地认为任务在跑，即使本端没在推流也不能判“已中断”。
-  const runRunning = runStatus?.status === 'running'
-  const stateLabel = active || runRunning ? (paused ? '已暂停' : '处理中')
+  const stateLabel = terminalState
+    ? terminalState
+    : paused ? '已暂停'
     : stopped ? '已停止'
-    : failed || errorText || terminalState === '执行失败' ? '执行失败'
-    : terminalState === '已停止' ? '已停止'
-    : terminalState === '已完成' ? '已完成'
+    : failed || errorText ? '执行失败'
+    : active || runIsRunning ? '处理中'
     : !endsWithAnswer ? '已中断'
     : '已完成'
 
