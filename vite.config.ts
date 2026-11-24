@@ -40,6 +40,9 @@ export default defineConfig({
     alias: { '@': path.resolve(__dirname, 'src') },
   },
   server: {
+    // 默认只绑 IPv6 回环 ::1，导致 127.0.0.1/127.0.0.16 等 IPv4 回环地址连不上。
+    // 监听所有 IPv4：覆盖回环各地址与局域网，和手机端 `vite --host` 行为一致。
+    host: '0.0.0.0',
     port: 5174,
     strictPort: true,
     // 构建产物目录不进监视：electron-builder 会把 Electron 解压到 release/win-unpacked.tmp
