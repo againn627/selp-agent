@@ -287,7 +287,7 @@ export default function UsagePanel() {
           const sTotal = s.prompt_tokens + s.completion_tokens
           return (
             <div className={`usage-day ${isOpen ? 'usage-day--open' : ''}`} key={s.session_id}>
-              <button className="usage-day__head" onClick={() => toggleSession(s.session_id)} aria-expanded={isOpen}>
+              <button className="usage-day__head usage-day__head--session" onClick={() => toggleSession(s.session_id)} aria-expanded={isOpen}>
                 <span className="usage-day__chev">{isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</span>
                 <span className="usage-day__date" title={s.session_id}>{s.session_title || '未命名会话'}</span>
                 <span className="usage-day__tokens"><b>{fmt(sTotal)}</b> tok</span>
@@ -307,9 +307,9 @@ export default function UsagePanel() {
                           </span>
                           <span className="usage-run__time">{fmtTime(run.created_at)}</span>
                           <span className="usage-run__model">{run.model_id || '—'}</span>
-                          {subs.length > 0 && (
-                            <span className="usage-run__sub-badge" title="本轮子 Agent 消耗（已计入右侧总数）">+子Agent {fmt(subs.reduce((s, r) => s + r.prompt_tokens + r.completion_tokens, 0))}</span>
-                          )}
+                          <span className="usage-run__sub-badge" title={subs.length > 0 ? '本轮子 Agent 消耗（已计入右侧总数）' : undefined}>
+                            {subs.length > 0 ? `+子Agent ${fmt(subs.reduce((s, r) => s + r.prompt_tokens + r.completion_tokens, 0))}` : ''}
+                          </span>
                           <span className="usage-run__tokens"><b>{fmt(runTotal(run, subs))}</b> tok</span>
                         </div>
                         {subs.map((sub) => {

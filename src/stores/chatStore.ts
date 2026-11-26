@@ -340,6 +340,19 @@ export const useChatStore = create<ChatState>((set, get) => {
   }
 
   /**
+   * 补充是否生效以 DB 落库为准：快照/增量里一旦出现某条补充气泡，就清掉对应的
+   * 待生效 chip。补充生效的 SSE(supplement_applied) 在流半开/重进/切会话时会丢，
+   * 气泡由快照重建出来，但 chip 原本只靠那个事件清——事件丢了就永远卡在
+   * “当前步骤结束后生效”。按文字对齐，幂等，重复调用无害。
+   */
+  const reconcilePendingSupplements = (chat: SessionChat) => {
+    if (!chat.pendingSupplements.length) return
+    const applied = new Set(chat.bubbles.filter(b => b.supplement).map(b => (b.content || '').trim()))
+    const next = chat.pendingSupplements.filter(item => !applied.has((item.text || '').trim()))
+    if (next.length !== chat.pendingSupplements.length) chat.pendingSupplements = next
+  }
+
+  /**
    * 用 after_id 拉取已落库的新消息，只往时间线尾部拼接，绝不整体刷新旧消息。
    * 先按 message_id 精确去重；再与尚无 id 的流式临时气泡对齐（回填 id 复用原气泡，
    * 保住 React key 不闪烁），对齐不上的才是真正的新消息。游标只前进不后退。
@@ -379,7 +392,10 @@ export const useChatStore = create<ChatState>((set, get) => {
         chat.bubbles.push(fresh)
         appended = true
       }
-      if (appended) sync(sessionId)
+      if (appended) {
+        reconcilePendingSupplements(chat)
+        sync(sessionId)
+      }
     } catch {
       // 网络抖动：本次不推进游标，下次核查再试。
     }
@@ -434,6 +450,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         if (history.runs) chat.runs = history.runs
         // 只刷新最新一页，已经翻出来的更早历史必须保留，否则轮询会把用户上滑加载的记录冲掉。
         chat.bubbles = reconcileHistory(reuseBubbleIds(messagesToBubbles(history.messages), chat.bubbles), chat.bubbles)
+        reconcilePendingSupplements(chat)
         const running = sessions.sessions.some(s => s.id === sessionId && s.running)
         if (running) {
           chat.loading = true
@@ -620,6 +637,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       ])
       if (runs) cached.runs = runs
       cached.bubbles = reuseBubbleIds(messagesToBubbles(messages), cached.bubbles)
+      reconcilePendingSupplements(cached)
       // 全量快照已含最新落库消息，把增量游标对齐到最大 id，避免之后重复拼接。
       if (messages.length > 0) {
         const maxId = Math.max(...messages.map(m => m.id))
@@ -1097,9 +1115,11 @@ export const useChatStore = create<ChatState>((set, get) => {
           break
         }
         case 'supplement_applied': {
-          // 生效：按队列 id（老数据退回按文字）去掉待生效项，并在当前轮尾部补上气泡。
+          // 生效：按队列 id 优先、文字兜底去掉待生效项，并在当前轮尾部补上气泡。
+          // 文字兜底很关键：supplement_received 丢失时 remoteId 还没回填，只认 id 会匹配失败，
+          // 气泡照常 push 却清不掉“当前步骤结束后生效”的 chip。
           const index = chat.pendingSupplements.findIndex((item) => (
-            event.id ? item.remoteId === event.id : item.text === (event.text || '')
+            (!!event.id && item.remoteId === event.id) || item.text === (event.text || '')
           ))
           if (index >= 0) {
             chat.pendingSupplements = [
@@ -1117,7 +1137,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         }
         case 'supplement_rejected': {
           const index = chat.pendingSupplements.findIndex((item) => (
-            event.id ? item.remoteId === event.id : item.text === (event.text || '')
+            (!!event.id && item.remoteId === event.id) || item.text === (event.text || '')
           ))
           const rejected = index < 0 ? chat.pendingSupplements[0] : chat.pendingSupplements[index]
           chat.pendingSupplements = index < 0

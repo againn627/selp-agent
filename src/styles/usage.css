@@ -97,6 +97,11 @@
   color: var(--text); font-size: var(--font-xs, 12px);
 }
 .usage-day__head:hover { background: var(--bg-surface2, #f7f7f7); }
+/* 会话头行固定列宽：标题自适应，token 与统计串各自成列，多个会话之间对齐。 */
+.usage-day__head--session { display: grid; grid-template-columns: 14px minmax(0, 1fr) 96px 250px; }
+.usage-day__head--session .usage-day__date { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage-day__head--session .usage-day__tokens { min-width: 0; }
+.usage-day__head--session .usage-day__sub { min-width: 0; text-align: right; }
 .usage-day__chev { display: inline-flex; color: var(--text-dim, #aaa); flex-shrink: 0; }
 .usage-day__date { font-weight: 600; font-variant-numeric: tabular-nums; flex-shrink: 0; }
 .usage-day__bar { flex: 1; height: 5px; min-width: 30px; background: var(--border, #eee); border-radius: 3px; overflow: hidden; }
@@ -152,14 +157,15 @@
 /* ─── run 列表（两级下钻） ─── */
 .usage-runs { padding: 6px 10px 10px; }
 .usage-run { border: 1px solid var(--border, #ececec); border-radius: 8px; margin-bottom: 7px; overflow: hidden; background: var(--bg-surface, #fff); }
-.usage-run__head { display: flex; align-items: center; gap: 10px; padding: 9px 11px; cursor: pointer; font-size: var(--font-xs, 12px); }
+.usage-run__head { display: grid; grid-template-columns: minmax(0, 1fr) 132px 92px 124px 104px; align-items: center; gap: 10px; padding: 9px 11px; cursor: pointer; font-size: var(--font-xs, 12px); }
 .usage-run__head:hover { background: rgba(59,130,246,.06); }
 .usage-run__input { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .usage-run__time { color: var(--text-dim, #aaa); flex-shrink: 0; font-size: 11px; }
 .usage-run__model { color: var(--text-sub, #888); flex-shrink: 0; font-size: 11px; }
 .usage-run__tokens { flex-shrink: 0; font-variant-numeric: tabular-nums; min-width: 74px; text-align: right; }
 .usage-run__tokens b { font-weight: 650; }
-.usage-run__sub-badge { flex-shrink: 0; padding: 1px 6px; border-radius: 4px; background: rgba(14,165,233,.14); color: #0284c7; font-size: 10px; font-variant-numeric: tabular-nums; }
+.usage-run__sub-badge { padding: 1px 6px; border-radius: 4px; background: rgba(14,165,233,.14); color: #0284c7; font-size: 10px; font-variant-numeric: tabular-nums; text-align: center; }
+.usage-run__sub-badge:empty { background: transparent; }
 .usage-run__sub { display: flex; align-items: center; gap: 9px; padding: 6px 11px 6px 26px; border-top: 1px dashed var(--border, #eee); cursor: pointer; font-size: 11px; color: var(--text-sub, #888); }
 .usage-run__sub:hover { background: rgba(59,130,246,.05); }
 .usage-run__sub-input { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
