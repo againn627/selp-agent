@@ -1,9 +1,12 @@
-/* 托盘右键菜单窗口：透明背景 + 紧凑卡片，避免系统原生菜单那样占地方。 */
-html, body, #root {
+/* 托盘右键菜单窗口：透明背景 + 紧凑卡片，避免系统原生菜单那样占地方。
+   主窗口和托盘窗口复用同一份 CSS，所以下面这些规则必须限定在托盘窗口
+   （html[data-tray-menu]），否则 body::before{display:none} 会把主界面的背景图
+   一起隐藏，导致主页看不到背景图。 */
+html[data-tray-menu], html[data-tray-menu] body, html[data-tray-menu] #root {
   background: transparent !important;
   overflow: hidden;
 }
-body::before { display: none !important; }
+html[data-tray-menu] body::before { display: none !important; }
 
 .tray-menu {
   width: fit-content;
