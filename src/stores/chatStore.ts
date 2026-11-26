@@ -62,6 +62,39 @@ let bubbleId = 0
 const chats = new Map<string, SessionChat>()
 const recoveryTimers = new Map<string, ReturnType<typeof setInterval>>()
 const controllers = new Map<string, AbortController>()
+/** 他端任务的外部接管流（对齐手机端 reconnect）：每个会话用「代(gen)」做归属校验。
+ *  所有异步回调（帧 / 重连 / 收尾）都凭 gen 判断自己是否仍是当前流，杜绝旧流污染新流。
+ *  只要 gen 在表里，就代表该会话处于「外部流 活跃/重连/收尾中」，loadMessages 据此走增量。 */
+const externalGen = new Map<string, number>()
+const externalStops = new Map<string, () => void>()
+const externalRetryTimers = new Map<string, ReturnType<typeof setTimeout>>()
+// 全局单调递增的代号源：保证任何一代都不可能与旧流重号，旧回调永不被新流“复活”。
+let externalGenSeq = 0
+const nextExternalGen = () => ++externalGenSeq
+
+/** 清掉某会话外部流的定时器与订阅（不动 gen）。 */
+function clearExternalHandles(sessionId: string) {
+  const retry = externalRetryTimers.get(sessionId)
+  if (retry) { clearTimeout(retry); externalRetryTimers.delete(sessionId) }
+  const stop = externalStops.get(sessionId)
+  if (stop) { stop(); externalStops.delete(sessionId) }
+}
+
+/** 彻底停掉外部流（本机开跑 / 清空会话时）：换新代使所有旧回调失效，再清句柄并移除 gen。 */
+function stopExternalStream(sessionId: string) {
+  externalGen.set(sessionId, nextExternalGen())
+  clearExternalHandles(sessionId)
+  externalGen.delete(sessionId)
+}
+
+/** 开新外部流前废弃旧流：换新代并保留在表里（=活跃），清旧句柄，返回本代 gen。 */
+function beginExternalStream(sessionId: string): number {
+  const gen = nextExternalGen()
+  externalGen.set(sessionId, gen)
+  clearExternalHandles(sessionId)
+  return gen
+}
+
 /** SSE 静默多久触发一次“查后端状态”核查。只核查状态，不据此结束任务。 */
 const SSE_QUIET_MS = 5000
 /** 静默核查定时器的轮询间隔：比 SSE_QUIET_MS 小，保证及时触发。 */
@@ -265,6 +298,8 @@ interface ChatState {
   paused: boolean
   editingMessage: { sessionId: string; messageId: number; content: string; attachments?: ContentPart[] } | null
   loadMessages: (sessionId: string) => Promise<void>
+  /** 他端发起任务时订阅会话级内容线 SSE 实时跟进（对齐手机端 reconnect）。 */
+  followExternalRun: (sessionId: string) => void
   /** 历史被作废（如他端 rewind）时：清掉增量游标后整轮重拉。 */
   reloadInvalidated: (sessionId: string) => Promise<void>
   refreshContextTokens: (sessionId: string) => Promise<void>
@@ -403,6 +438,138 @@ export const useChatStore = create<ChatState>((set, get) => {
   }
 
   /**
+   * 他端（手机）在当前会话发起/推进任务时，订阅会话级内容线 SSE（/api/sessions/{id}/stream）
+   * 实时跟进，与手机端 reconnect 对齐——不再靠每 1.5s 的恢复轮询逐帧追进度。
+   *
+   * 关键约束（docs/消息同步与多端状态一致性.md）：
+   * - 终态只信后端 runs；本函数绝不自行宣布结束，只负责把逐帧内容喂给 handleSSEEvent。
+   * - 只推订阅建立之后的新事件、不补历史：所以先拉一次增量把已落库的帧补上，
+   *   再靠流接后续；两者都经 message_id / tool_call_id 幂等，不会重复。
+   * - /stream 在 run 未运行时会立刻发一个 run_ended 并关闭；此时以 DB 快照收尾即可。
+   * - 与本机推流互斥：controllers 有该会话时绝不开外部流，本机一旦开跑也会停掉它。
+   */
+  const followExternalRun = (sessionId: string) => {
+    const api = window.electronAPI
+    // 纯 web 调试没有 IPC 流代理：退回原来的恢复轮询兜底。
+    if (!api?.apiStream) {
+      startRecoveryPoll(sessionId, chatFor(sessionId), '恢复运行中的任务…')
+      return
+    }
+    // 本机正在推流：不建外部流。已有外部流：不重复建（gen 表在，说明活跃/重连/收尾中）。
+    if (controllers.has(sessionId) || externalGen.has(sessionId)) return
+
+    const chat = chatFor(sessionId)
+    const gen = beginExternalStream(sessionId)
+    let attempt = 0
+    // 统一归属校验：只要本机开跑、会话被清空、或出现了更新的代，本流的旧回调一律作废。
+    // finish() 会先从表里移除自己，所以另备「仅比对代号」的校验供收尾 await 后使用。
+    const isCurrent = () => externalGen.get(sessionId) === gen && !controllers.has(sessionId)
+
+    chat.loading = true
+    chat.statusText = '实时跟进中…'
+    sync(sessionId)
+
+    /** 排一次重连（指数退避，封顶 3s）；重连前用增量补缺口。 */
+    const scheduleRetry = () => {
+      if (!isCurrent()) return
+      attempt += 1
+      void api.listSessions().then(({ sessions }) => {
+        if (!isCurrent()) return
+        const running = sessions.some((s) => s.id === sessionId && s.running)
+        if (!running) { void finish(); return }
+        void appendIncremental(sessionId, chat)
+        externalRetryTimers.set(sessionId, setTimeout(start, Math.min(500 * attempt, 3000)))
+      }).catch(() => {
+        if (isCurrent()) externalRetryTimers.set(sessionId, setTimeout(start, Math.min(500 * attempt, 3000)))
+      })
+    }
+
+    /** 收尾：拉一次权威快照定格。若期间被本机流/新流接管则放弃，绝不覆盖新气泡。 */
+    const finish = async () => {
+      if (!isCurrent()) return
+      // 用完后从表里移除，避免 loadMessages 再触发外部流；仍用 gen 校验防旧回调。
+      externalGen.delete(sessionId)
+      clearExternalHandles(sessionId)
+      try {
+        const { messages, runs } = await api.loadMessages(sessionId)
+        // finish 已移除自己的代，故不能用 isCurrent（表已无此项）；只确认没被本机流/新代接管。
+        if (controllers.has(sessionId) || (externalGen.has(sessionId) && externalGen.get(sessionId) !== gen)) return
+        if (runs) chat.runs = runs
+        chat.bubbles = reuseBubbleIds(messagesToBubbles(messages), chat.bubbles)
+        reconcilePendingSupplements(chat)
+        chat.loading = false
+        chat.statusText = '就绪'
+        sync(sessionId)
+        void get().refreshContextTokens(sessionId)
+      } catch {
+        // 收尾拉快照失败也不能把界面永远卡在“实时跟进中…”；
+        // 但若已被本机流或更新的外部流接管，绝不改它们的状态。
+        if (!controllers.has(sessionId) && !externalGen.has(sessionId)) {
+          chat.loading = false
+          chat.statusText = '就绪'
+          sync(sessionId)
+        }
+      }
+      // 外部流收口：显式收掉会话运行态（与旧 recovery poll 收尾一致），再刷列表。
+      // 仅当没有任何新流/本机流接管时才收，避免误伤后来者。
+      if (!controllers.has(sessionId) && !externalGen.has(sessionId)) {
+        useSessionStore.getState().setSessionRunning(sessionId, false)
+      }
+      useSessionStore.getState().fetchSessions().catch(() => undefined)
+    }
+
+    const start = () => {
+      if (!isCurrent()) return
+      // 重连属于同一代：清掉本代旧句柄，attempt 保留做退避。
+      const stopOld = externalStops.get(sessionId)
+      if (stopOld) { stopOld(); externalStops.delete(sessionId) }
+      let buffer = ''
+      let sawRunEnded = false
+      const stop = api.apiStream(
+        `external-${sessionId}-gen${gen}`,
+        `/api/sessions/${encodeURIComponent(sessionId)}/stream`,
+        {
+          onChunk: (text) => {
+            if (!isCurrent()) return
+            buffer += text
+            let idx: number
+            while ((idx = buffer.indexOf('\n\n')) >= 0) {
+              const block = buffer.slice(0, idx)
+              buffer = buffer.slice(idx + 2)
+              const dataLine = block.split('\n').find((line) => line.startsWith('data:'))
+              if (!dataLine) continue
+              try {
+                const event = JSON.parse(dataLine.slice(5).trimStart()) as import('@/types').SSEEvent
+                // run_ended：订阅时 run 已结束，流随即关闭；交给 onEnd 收尾，不当内容渲染。
+                if (event.type === 'run_ended') { sawRunEnded = true; continue }
+                get().handleSSEEvent(sessionId, event)
+              } catch { /* 忽略非 JSON 帧 */ }
+            }
+          },
+          onEnd: () => {
+            if (!isCurrent()) return
+            externalStops.delete(sessionId)
+            // 收到终态帧（finished/error/cancelled）：任务真结束，直接收尾。
+            // 注意 sawRunEnded 只代表“这次连接”，由本闭包持有，重连后自然是 false。
+            if (sawRunEnded) { void finish(); return }
+            scheduleRetry()
+          },
+          onError: () => {
+            if (!isCurrent()) return
+            externalStops.delete(sessionId)
+            scheduleRetry()
+          },
+        },
+      )
+      externalStops.set(sessionId, stop)
+      // 订阅已建，补一次增量：把“任务开始到订阅建立”之间已落库的帧接上。
+      void appendIncremental(sessionId, chat)
+    }
+
+    start()
+  }
+
+  /**
    * SSE 静默核查：只查后端 running 状态，绝不因静默本身 abort 或宣布结束。
    * - 后端仍在跑：本端流可能只是长任务静默，也可能已半开；两种都不必区分——
    *   用 after_id 增量拉一次已落库消息（拉得到就只往尾部拼、拉不到幂等无害），
@@ -485,6 +652,8 @@ export const useChatStore = create<ChatState>((set, get) => {
     body: unknown
     onStarted?: () => void
   }) => {
+    // 本机即将推流：停掉该会话可能存在的外部接管流，避免两条 SSE 同时改时间线。
+    stopExternalStream(sessionId)
     const chat = chatFor(sessionId)
     if (chat.loading) return
     chat.loading = true
@@ -600,6 +769,8 @@ export const useChatStore = create<ChatState>((set, get) => {
     ...view(emptyChat(), ''),
     editingMessage: null,
 
+    followExternalRun,
+
     loadMessages: async (sessionId) => {
       const cached = chatFor(sessionId)
       // 本端正在推流：本地 SSE 正逐帧渲染 thinking/assistant，这些气泡尚未落库，
@@ -608,7 +779,9 @@ export const useChatStore = create<ChatState>((set, get) => {
       // 之后手机端发来的新消息虽然落库、也触发了 message.created，对话区却始终刷不出来。
       // 以后端真实 running 状态为唯一权威：直接查后端，不读被本地 override 污染的值，
       // 因此长任务静默（后端仍 running）不会被误判成断流。
-      if (controllers.has(sessionId)) {
+      // 本机推流 或 外部接管流活跃时都不能用全量快照覆盖：逐帧临时气泡尚未落库，
+      // 覆盖了会冲掉正在渲染的内容（docs 踩坑 1.7）。两种流都走增量拼接。
+      if (controllers.has(sessionId) || externalGen.has(sessionId)) {
         let backendRunning = true
         try {
           const { sessions } = await api.listSessions()
@@ -651,10 +824,11 @@ export const useChatStore = create<ChatState>((set, get) => {
       set(view(cached, sessionId))
       void get().refreshContextTokens(sessionId)
       // 后端仍在运行但本端没有 SSE 流（外部端发起、或本端流中断后重进会话）：
-      // 用恢复轮询按后端 running 状态收敛，绝不自作主张宣布结束。
+      // 订阅会话级内容线 SSE 实时跟进，与手机端 reconnect 对齐；不再用 1.5s 轮询逐帧追进度。
+      // 纯 web 调试无 IPC 流代理时 followExternalRun 内部退回恢复轮询兜底。
       if (useSessionStore.getState().sessions.some(s => s.id === sessionId && s.running)
           && !controllers.has(sessionId)) {
-        startRecoveryPoll(sessionId, cached, '恢复运行中的任务…')
+        followExternalRun(sessionId)
       }
     },
 
@@ -917,9 +1091,10 @@ export const useChatStore = create<ChatState>((set, get) => {
       // 本会话正在本机推流时绝不能清游标：推流期间 loadMessages 会早退走 appendIncremental，
       // 它依赖 after_id 做增量；清成 0 会让增量退化成全量重拉，把未落库的临时气泡冲掉、
       // 让刚发出的用户消息在快照重建瞬间消失（表现就是"发了问题却看不到自己发的"）。
-      // 本机 SSE 正逐帧渲染，本就不需要 DB 快照重建；他端消息由增量的 message.created 回声
-      // 经 appendIncremental 正常收敛。只有非推流状态（rewind / 他端落库）才清游标全量重建。
-      if (controllers.has(sessionId)) {
+      // 本机 SSE 或外部接管流正逐帧渲染，本就不需要 DB 快照重建；他端消息由增量的
+      // message.created 回声经 appendIncremental 正常收敛。只有非推流状态（rewind / 他端落库）
+      // 才清游标全量重建。
+      if (controllers.has(sessionId) || externalGen.has(sessionId)) {
         await get().loadMessages(sessionId)
         return
       }
@@ -1230,6 +1405,8 @@ export const useChatStore = create<ChatState>((set, get) => {
         set({ ...view(emptyChat(), ''), editingMessage: null })
         return
       }
+      // 停掉该会话可能存在的外部接管流，否则旧闭包仍会往新 chat 写帧。
+      stopExternalStream(sessionId)
       const chat = emptyChat()
       chats.set(sessionId, chat)
       lastMessageIds.delete(sessionId)
