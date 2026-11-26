@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { TimelineItem, RunInfo } from '../types'
 import { argsPreview, exitCodeOf, isToolFailed, toolDisplay, toolStatus } from '../tools'
 import { Icon, toolIcon } from '../icons'
@@ -417,8 +417,16 @@ function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onRetry, runs
   const editable = canEdit && !running && isLast && !!turn.user?.messageId && !hasSideEffect
   // 分支只受本轮是否在运行影响：历史轮照常可分支（与桌面端 canFork=!active 一致）。
   const forkable = !running
-  // 与桌面端 TurnProcess 一致：默认展开，用户可手动收起；补充跟随一起收起。
-  const [expanded, setExpanded] = useState(true)
+  // 与桌面端 TurnProcess 一致：只有 run 权威终态为 completed 才默认收起；
+  // 运行中、停止、失败都保持展开，让用户一眼看到发生了什么，用户仍可手动切换。
+  const [expanded, setExpanded] = useState(() => runStatus?.status !== 'completed')
+  // run 状态可能异步落定（挂载时 running/null，之后 completed）：只在刚变成 completed 时自动收起一次，
+  // 之后用户手动展开不再被强制收回。
+  const prevRunStatus = useRef(runStatus?.status)
+  useEffect(() => {
+    if (runStatus?.status === 'completed' && prevRunStatus.current !== 'completed') setExpanded(false)
+    prevRunStatus.current = runStatus?.status
+  }, [runStatus?.status])
 
   // 用时：本轮用户消息时间 → 最后一个有时间的项；运行中算到当前秒。
   const [now, setNow] = useState(() => Date.now() / 1000)

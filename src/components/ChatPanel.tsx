@@ -285,7 +285,16 @@ function TurnProcess({ segments, active, paused, stopped, failed, endsWithAnswer
   canRetry: boolean
   onRetry: () => void
 }) {
-  const [expanded, setExpanded] = useState(true)
+  // 过程默认收起，但只有后端 run 权威终态为 completed 才收：运行中、停止、失败都保持展开，
+  // 让用户一眼看到发生了什么；用户仍可手动展开/收起。
+  const [expanded, setExpanded] = useState(() => runStatus?.status !== 'completed')
+  // run 状态可能是异步加载的（挂载时还是 running/null，之后才落定 completed）。
+  // 只有「刚变成 completed」这一次自动收起；之后用户手动展开不再被强制收回。
+  const prevRunStatus = useRef(runStatus?.status)
+  useEffect(() => {
+    if (runStatus?.status === 'completed' && prevRunStatus.current !== 'completed') setExpanded(false)
+    prevRunStatus.current = runStatus?.status
+  }, [runStatus?.status])
   const [now, setNow] = useState(() => Date.now() / 1000)
 
   // 只有 run 权威地仍在跑（或本端正在推流）时才每秒刷新用时；
