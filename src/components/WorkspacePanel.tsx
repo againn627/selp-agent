@@ -8,10 +8,9 @@ import { useChatStore } from '@/stores/chatStore'
 import { useWorkspaceStore, type WorkspaceTab } from '@/stores/workspaceStore'
 import type { WorkspaceFilePreview } from '@/types'
 import { MarkdownContent } from './ChatBubble'
+import { DESKTOP_VIEWPORT, MOBILE_VIEWPORT, clippedPreviewBounds, previewViewport, type PreviewPreset } from '../../shared/browserViewport'
 
 type PreviewLayout = Parameters<NonNullable<Window['electronAPI']>['browserLayout']>
-const DESKTOP_VIEWPORT = { width: 1440, height: 900 }
-const MOBILE_VIEWPORT = { width: 390, height: 844 }
 let pendingPreviewLayout: PreviewLayout | undefined
 let previewLayoutInFlight = false
 
@@ -46,13 +45,12 @@ function affectsPreviewOverlay(records: MutationRecord[], overlays: Element[]) {
   })
 }
 
-function WebPreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
+function WebPreview({ tab, active, resizeRevision, onPreset }: { tab: WorkspaceTab; active: boolean; resizeRevision: number; onPreset: (width: number) => void }) {
   const host = useRef<HTMLDivElement>(null)
   const [address,setAddress] = useState(tab.target)
   const [error,setError] = useState('')
-  const [previewScale, setPreviewScale] = useState<number | undefined>()
-  const [mobileMode, setMobileMode] = useState(false)
-  const updateLayout = useRef<() => void>(() => {})
+  const [selection, setSelection] = useState<{preset: PreviewPreset; revision: number}>({preset:'desktop', revision:resizeRevision})
+  const preset = selection.revision === resizeRevision ? selection.preset : 'auto'
   const browser = useBrowserStore()
   const ui = useUIStore()
   const currentSession = useSessionStore(s=>s.currentSessionId)
@@ -64,6 +62,11 @@ function WebPreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
   const statusKind = heldHere ? 'paused' : runningHere ? 'running' : 'ready'
   const statusText = browser.status || (heldHere ? '用户已接管' : runningHere ? 'Agent 操作中' : '浏览器就绪')
   useEffect(()=>setAddress(tab.target),[tab.target])
+  // Hide only on navigation/unmount. Changing a preset must not move the live
+  // page to its background host for a frame and interrupt an in-flight capture.
+  useEffect(()=>{
+    if(active)return()=>syncPreviewLayout(null)
+  },[active,tab.id])
   const command = async (action:string,url?:string) => {
     try {
       await window.electronAPI?.browserControl('takeover',current?.sessionId || currentSession || '')
@@ -73,34 +76,36 @@ function WebPreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
   useEffect(()=>{
     const target=host.current
     if(!target||!window.electronAPI||!active)return
+    const panel=target.closest('.workspace-panel')
     let frame=0
     let disposed=false
-    let measure=true
     let blocked=false
-    let bounds: PreviewLayout[0]=null
     let previousRequest=''
     let overlays=Array.from(document.querySelectorAll(previewOverlaySelector))
-    const schedule=(remeasure=false)=>{
-      measure ||= remeasure
-      // 保留已安排的帧，避免高频 DOM 更新不断取消它，使滚动迟迟无法发送。
+    const schedule=()=>{
+      // 保留已安排的帧，避免高频 DOM 更新让尺寸同步一直延后。
       if(disposed||blocked||frame)return
       frame=requestAnimationFrame(()=>{
         frame=0
-        if(measure||!bounds){
-          const r=target.getBoundingClientRect()
-          bounds={x:r.x,y:r.y,width:target.clientWidth,height:target.clientHeight}
-          measure=false
+        const r=target.getBoundingClientRect()
+        const available={width:target.clientWidth,height:target.clientHeight}
+        const area={x:r.x,y:r.y,...available}
+        const bounds=panel?clippedPreviewBounds(area,panel.getBoundingClientRect()):area
+        if(!bounds||bounds.width<=0||bounds.height<=0){
+          previousRequest=''
+          syncPreviewLayout(null)
+          return
         }
         const preview={
-          scale:previewScale,offsetX:target.scrollLeft,offsetY:target.scrollTop,mobile:mobileMode,
+          viewport:previewViewport(preset,available),
         }
-        const key=[bounds.x,bounds.y,bounds.width,bounds.height,preview.scale,preview.offsetX,preview.offsetY,mobileMode].join(',')
+        const key=[bounds.x,bounds.y,bounds.width,bounds.height,preview.viewport.width,preview.viewport.height].join(',')
         if(key===previousRequest)return
         previousRequest=key
         syncPreviewLayout(bounds,tab.id,preview)
       })
     }
-    const layout=()=>schedule(true)
+    const layout=()=>schedule()
     const checkOverlays=()=>{
       // 原生视图位于 HTML 之上，仅弹层相关变化才重新检查遮挡状态。
       overlays=Array.from(document.querySelectorAll(previewOverlaySelector))
@@ -116,15 +121,17 @@ function WebPreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
     }
     const resize=new ResizeObserver(layout)
     resize.observe(target)
+    // The inner body changes size immediately; the outer panel moves it during
+    // the width transition. Observe both to keep native and HTML coordinates aligned.
+    if(panel)resize.observe(panel)
     const mutations=new MutationObserver(records=>{
       if(affectsPreviewOverlay(records,overlays))checkOverlays()
     })
     mutations.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['class','style','hidden','aria-modal']})
     window.addEventListener('resize',layout)
-    updateLayout.current=()=>schedule()
     checkOverlays()
-    return()=>{disposed=true;updateLayout.current=()=>{};cancelAnimationFrame(frame);resize.disconnect();mutations.disconnect();window.removeEventListener('resize',layout);if(active)syncPreviewLayout(null)}
-  },[active,tab.id,previewScale,mobileMode,ui.settingsOpen,ui.projectDialogOpen,ui.providerDialogOpen,ui.confirmDialog])
+    return()=>{disposed=true;cancelAnimationFrame(frame);resize.disconnect();mutations.disconnect();window.removeEventListener('resize',layout)}
+  },[active,tab.id,preset,ui.settingsOpen,ui.projectDialogOpen,ui.providerDialogOpen,ui.confirmDialog])
   return <div className="workspace-preview">
     <div className="workspace-preview__toolbar" role="group" aria-label="网页导航">
       <div className="workspace-preview__navigation">
@@ -141,15 +148,14 @@ function WebPreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
         <span className="workspace-preview__status-text">{statusText}</span>
       </div>
       <div className="workspace-preview__control-actions">
-        <select className="workspace-preview__scale" aria-label="预览显示比例" title="适应窗口/百分比只调整预览比例；手机端切换为 390×844 视口并按移动设备重新渲染页面" value={mobileMode ? 'mobile' : (previewScale ?? 'fit')} onChange={event=>{
-          const value=event.target.value
-          if(value==='mobile'){setMobileMode(true);setPreviewScale(undefined)}
-          else if(value==='fit'){setMobileMode(false);setPreviewScale(undefined)}
-          else{setMobileMode(false);setPreviewScale(Number(value))}
+        <select className="workspace-preview__scale" aria-label="页面尺寸" title="选择快捷尺寸；继续拖动分栏即可自动适配，不刷新页面" value={preset} onChange={event=>{
+          const next=event.target.value as PreviewPreset
+          setSelection({preset:next,revision:resizeRevision})
+          if(next!=='auto')onPreset(next==='desktop'?DESKTOP_VIEWPORT.width:MOBILE_VIEWPORT.width)
         }}>
-          <option value="fit">适应窗口</option>
-          <option value="mobile">手机端</option>
-          {[0.25,0.5,0.75,1,1.25,1.5,2].map(scale=><option key={scale} value={scale}>{Math.round(scale*100)}%</option>)}
+          <option value="auto">自动适配</option>
+          <option value="desktop">桌面 1440×900</option>
+          <option value="mobile">手机 390×844</option>
         </select>
         <button className={`workspace-preview__control${heldHere ? ' workspace-preview__control--resume' : ''}`} title={heldHere ? '恢复 Agent 的浏览器操作' : '暂停 Agent，由你操作浏览器'} onClick={()=>void window.electronAPI?.browserControl(heldHere?'resume':'takeover',currentSession||'')}>
           {heldHere ? <Play size={13} strokeWidth={1.6} aria-hidden="true" /> : <Hand size={13} strokeWidth={1.6} aria-hidden="true" />}
@@ -161,9 +167,9 @@ function WebPreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
       </div>
     </div>
     {error&&<div className="workspace-preview__error">{error}</div>}
-    <div className="workspace-preview__web-host" ref={host} onScroll={()=>updateLayout.current()}>
+    <div className="workspace-preview__web-host" ref={host}>
       {window.electronAPI
-        ? <div aria-hidden="true" className="workspace-preview__surface" style={mobileMode ? {width:MOBILE_VIEWPORT.width,height:MOBILE_VIEWPORT.height} : previewScale ? {width:DESKTOP_VIEWPORT.width*previewScale,height:DESKTOP_VIEWPORT.height*previewScale} : {width:'100%',height:'100%'}} />
+        ? <div aria-hidden="true" className="workspace-preview__surface" style={{width:'100%',height:'100%'}} />
         : <iframe title={tab.title} src={tab.target}/>}
     </div>
   </div>
@@ -274,11 +280,25 @@ export default function WorkspacePanel() {
   const projectId = useAppStore(s=>s.currentProjectHashId)||'default'
   const tabs = allTabs.filter(tab=>tab.kind==='file'||browser.tabs.some(web=>web.id===tab.id&&web.projectId===projectId&&web.sessionId===sessionId))
   const [wide,setWide] = useState(false)
-  const [width, setWidth] = useState(400)
+  const [width, setWidth] = useState(()=>Math.max(360,Math.min(960,window.innerWidth-640)))
   const [wideWidth, setWideWidth] = useState<number | null>(null)
+  const [resizeRevisions,setResizeRevisions] = useState<Record<string,number>>({})
   // 拖拽时关掉宽度过渡，否则面板会追着鼠标慢慢缩、手感发黏。
   const [dragging, setDragging] = useState(false)
   const panelRef = useRef<HTMLElement>(null)
+  const maximumWidth = () => {
+    const workspace=panelRef.current?.parentElement
+    const sidebarWidth=workspace?.querySelector('.sidebar')?.getBoundingClientRect().width??0
+    return Math.max(360,(workspace?.clientWidth??window.innerWidth)-sidebarWidth-320)
+  }
+  const presetWidth = (requested:number) => {
+    const next=Math.max(360,Math.min(maximumWidth(),requested+1))
+    if(wide)setWideWidth(next)
+    else setWidth(next)
+  }
+  const releasePreset = () => {
+    if(activeId)setResizeRevisions(previous=>({...previous,[activeId]:(previous[activeId]||0)+1}))
+  }
   const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return
     event.preventDefault()
@@ -288,11 +308,12 @@ export default function WorkspacePanel() {
     handle.setPointerCapture(pointerId)
     const startX = event.clientX
     const startWidth = panelRef.current?.getBoundingClientRect().width ?? width
+    let moved=false
     const onMove = (move: PointerEvent) => {
       if (move.pointerId !== pointerId) return
-      const workspace = panelRef.current?.parentElement
-      const sidebarWidth = workspace?.querySelector('.sidebar')?.getBoundingClientRect().width ?? 0
-      const maximum = (workspace?.clientWidth ?? window.innerWidth) - sidebarWidth - 320
+      if(move.clientX===startX&&!moved)return
+      if(!moved){moved=true;releasePreset()}
+      const maximum = maximumWidth()
       const nextWidth = Math.max(360, Math.min(maximum, startWidth + startX - move.clientX))
       if (wide) setWideWidth(nextWidth)
       else setWidth(nextWidth)
@@ -313,7 +334,13 @@ export default function WorkspacePanel() {
   }
 
   const panelWidth = wide ? (wideWidth != null ? `${wideWidth}px` : '55vw') : `${width}px`
-  return <aside
+  return <>
+  {/* The transparent target overlaps the chat edge, outside the clipped panel
+      and the native browser surface. It adds no visible space to the layout. */}
+  <div className={`workspace-panel__resize-anchor${visible ? '' : ' workspace-panel__resize-anchor--hidden'}`}>
+    <div className="workspace-panel__resize" onPointerDown={startResize} title="拖动调整预览区宽度" role="separator" aria-orientation="vertical" aria-label="调整预览区宽度" />
+  </div>
+  <aside
     ref={panelRef}
     className={`workspace-panel${visible ? '' : ' workspace-panel--hidden'}${dragging ? ' workspace-panel--dragging' : ''}`}
     style={{ '--panel-width': panelWidth } as React.CSSProperties}
@@ -322,7 +349,6 @@ export default function WorkspacePanel() {
   >
     {/* 内层固定成面板宽度：外层宽度收起时只裁切+平移这层，内容不会被挤压重排。 */}
     <div className="workspace-panel__body">
-    <div className="workspace-panel__resize" onPointerDown={startResize} title="拖动调整预览区宽度" />
     <div className="workspace-panel__tabs">
       <div className="workspace-panel__tab-list">
       {tabs.map((tab) => <div key={tab.id} className={`workspace-panel__tab ${tab.id === activeId ? 'workspace-panel__tab--active' : ''}`}>
@@ -335,7 +361,7 @@ export default function WorkspacePanel() {
       </div>
       <div className="workspace-panel__actions" role="group" aria-label="预览区操作">
       <button className="workspace-panel__add" title="新建网页" aria-label="新建网页" onClick={()=>{void window.electronAPI?.browserCommand('tabs',{action:'create',url:'about:blank'},projectId,sessionId)}}><Globe size={15} strokeWidth={1.6}/></button>
-      <button className="workspace-panel__add" title={wide ? '还原预览区' : '放大预览区'} aria-label={wide ? '还原预览区' : '放大预览区'} aria-pressed={wide} onClick={()=>{setWide(value=>!value);setWideWidth(null)}}>{wide ? <Minimize size={15} strokeWidth={1.6}/> : <Maximize size={15} strokeWidth={1.6}/>}</button>
+      <button className="workspace-panel__add" title={wide ? '还原预览区' : '放大预览区'} aria-label={wide ? '还原预览区' : '放大预览区'} aria-pressed={wide} onClick={()=>{releasePreset();setWide(value=>!value);setWideWidth(null)}}>{wide ? <Minimize size={15} strokeWidth={1.6}/> : <Maximize size={15} strokeWidth={1.6}/>}</button>
       <button className="workspace-panel__add" title="打开文件" aria-label="打开文件" onClick={() => {
         void window.electronAPI?.selectAttachments('file').then((paths) => paths.forEach(open))
       }}><Plus size={16} strokeWidth={1.6} /></button>
@@ -344,9 +370,10 @@ export default function WorkspacePanel() {
     <div className="workspace-panel__contents">
       {tabs.length === 0 && <div className="workspace-panel__empty">点击上方＋打开文件，或点击对话中的链接在此预览</div>}
       {tabs.map((tab) => <div key={tab.id} className="workspace-panel__content" style={{ display: tab.id === activeId ? 'flex' : 'none' }}>
-        {tab.kind === 'web' ? <WebPreview tab={tab} active={visible && tab.id === activeId} /> : <FilePreview tab={tab} active={visible && tab.id === activeId} />}
+        {tab.kind === 'web' ? <WebPreview tab={tab} active={visible && tab.id === activeId} resizeRevision={resizeRevisions[tab.id]||0} onPreset={presetWidth} /> : <FilePreview tab={tab} active={visible && tab.id === activeId} />}
       </div>)}
     </div>
     </div>
   </aside>
+  </>
 }

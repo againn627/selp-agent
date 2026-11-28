@@ -22,10 +22,11 @@
 }
 /* 内层定宽：拖拽时也跟随（宽度改变量即时反映），但它自身不参与过渡。 */
 .workspace-panel__body {
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   flex: none;
-  width: var(--panel-width, 400px);
+  width: calc(var(--panel-width, 400px) - 1px);
   height: 100%;
   overflow: hidden;
   opacity: 1;
@@ -40,7 +41,9 @@
 @media (prefers-reduced-motion: reduce) {
   .workspace-panel, .workspace-panel__body { transition: none; }
 }
-.workspace-panel__resize { position: absolute; z-index: 2; top: 0; bottom: 0; left: -4px; width: 8px; cursor: col-resize; }
+.workspace-panel__resize-anchor { position: relative; z-index: 3; flex: none; width: 0; align-self: stretch; }
+.workspace-panel__resize-anchor--hidden { display: none; }
+.workspace-panel__resize { position: absolute; top: 0; bottom: 0; right: -1px; width: 10px; cursor: col-resize; touch-action: none; }
 /* tab 条与下方工具栏同底色、同左右 padding，避免左上角出现错位断层。 */
 /* 高度与左侧 .chat-header（40px）保持一致，两条顶部分割线才能连成一条直线。 */
 .workspace-panel__tabs { display: flex; align-items: center; gap: 8px; height: 40px; min-height: 40px; padding: 0 10px; border-bottom: 1px solid var(--border); background: var(--bg-base); }
@@ -102,7 +105,7 @@
 .workspace-preview__web-host::-webkit-scrollbar-thumb { min-width: 40px; min-height: 40px; border: 3px solid transparent; border-radius: 8px; background: #d8dde5; background-clip: padding-box; }
 .workspace-preview__web-host::-webkit-scrollbar-thumb:hover { background-color: #bac3d0; }
 .workspace-preview__surface { flex: none; pointer-events: none; }
-.workspace-preview__scale { max-width: 100px; padding: 3px; border: 1px solid var(--border); border-radius: 5px; background: var(--bg-base); color: var(--text-sub); font-size: var(--font-xs); }
+.workspace-preview__scale { max-width: 140px; padding: 3px; border: 1px solid var(--border); border-radius: 5px; background: var(--bg-base); color: var(--text-sub); font-size: var(--font-xs); }
 .workspace-preview__web-host webview, .workspace-preview__web-host iframe, .workspace-preview__file iframe { display: block; width: 100%; height: 100%; border: 0; }
 .workspace-preview__file { overflow: auto; }
 .workspace-preview__file img { display: block; max-width: 100%; max-height: 100%; margin: auto; object-fit: contain; }
@@ -118,7 +121,8 @@
 @media (max-width: 959px) {
   .workspace--preview-open > .chat-area { display: none; }
   .workspace--preview-open > .workspace-panel { flex: 1; width: 100% !important; }
-  .workspace--preview-open .workspace-panel__resize { display: none; }
+  .workspace--preview-open .workspace-panel__body { width: 100%; }
+  .workspace--preview-open .workspace-panel__resize-anchor { display: none; }
 }
 
 .workspace-preview__markdown { padding: 16px 18px; color: var(--text); font-size: var(--font-base); line-height: 1.75; overflow-wrap: anywhere; }

@@ -218,7 +218,7 @@ class BrowserBridge:
             ("tabs", "管理网页标签。list/create/select/close；create可指定url，其他操作提供tab_id。", object_schema({"action": {"enum": ["list", "create", "select", "close"]}, "url": string, **tab}, ["action"])),
             ("navigate", "打开网址或前进、后退、刷新。首次使用可省略tab_id创建标签。", object_schema({**tab, "url": string, "action": {"enum": ["open", "back", "forward", "reload"]}}, ["action"])),
             ("read", "读取指定标签页的可见正文和交互元素，返回 snapshot_id 和元素的 element_id，供 click、input 等后续操作定位。导航或页面变化后重新读取，使用最新的快照和元素编号。", object_schema(tab, ["tab_id"])),
-            ("screenshot", "通过 CDP 截取固定 1440×900 页面视口，返回图片及页面版本；截图坐标不受右侧预览区尺寸影响。", object_schema(tab, ["tab_id"])),
+            ("screenshot", "通过 CDP 截取当前页面视口，返回图片、实际宽高和 screenshot_id。用户调整尺寸、导航或滚动后旧截图坐标失效，坐标点击前需重新截图；优先使用 read 返回的元素定位。", object_schema(tab, ["tab_id"])),
             ("click", "使用snapshot_id和element_id点击元素；坐标点击提供screenshot_id,x,y。", object_schema({**element, "screenshot_id": string, "x": {"type": "number", "minimum": 0}, "y": {"type": "number", "minimum": 0}}, ["tab_id"])),
             ("input", "批量填写输入框。提供snapshot_id和items数组，每项含element_id、text、可选replace(默认true)。一次调用可填多个字段，比逐个填写快得多。", object_schema({**tab, "snapshot_id": string, "items": {"type": "array", "items": object_schema({"element_id": string, "text": string, "replace": {"type": "boolean"}}, ["element_id", "text"]), "minItems": 1}}, ["tab_id", "snapshot_id", "items"])),
             ("key", "按键。key如Enter、Tab、Escape、ArrowDown、a；modifiers可含control/shift/alt/meta。", object_schema({**tab, "key": string, "modifiers": {"type": "array", "items": {"enum": ["control", "shift", "alt", "meta"]}}}, ["tab_id", "key"])),
