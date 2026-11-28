@@ -117,11 +117,11 @@ class MemoryJobs:
         """入队一条提取任务。kind 是 extract_memory 或 extract_event，trigger 是触发原因。"""
         if not self.backend.memory_enabled or kind not in CURSOR_COLUMNS:
             return None
-        session = self.backend.store.sessions.get_session(session_id)
-        if not session:
-            return None
         now = time.time()
         with self.backend.store.transaction() as conn:
+            session = self.backend.store.sessions.get_session(session_id)
+            if not session:
+                return None
             if until_message_id <= self._cursor(conn, session_id, kind):
                 return None
             failed = conn.execute(
@@ -149,12 +149,12 @@ class MemoryJobs:
             return job_id
 
     def enqueue_remember(self, session_id: str, task: str, until_message_id: int) -> str:
-        session = self.backend.store.sessions.get_session(session_id)
-        if not session:
-            raise ValueError("会话不存在")
         job_id = uuid.uuid4().hex
         now = time.time()
         with self.backend.store.transaction() as conn:
+            session = self.backend.store.sessions.get_session(session_id)
+            if not session:
+                raise ValueError("会话不存在")
             conn.execute(
                 """INSERT INTO memory_jobs (id, kind, session_id, project_id, until_message_id, task, status, notify_user, created_at, updated_at)
                    VALUES (?, 'remember', ?, ?, ?, ?, 'queued', 1, ?, ?)""",
@@ -601,10 +601,12 @@ class MemoryJobs:
             return self._run_maintenance_events(job)
 
         session_id = job["session_id"]
-        session = self.backend.store.sessions.get_session(session_id)
-        if not session:
-            return True
-        project_id = session["project_id"]
+        with self.backend.store.transaction() as conn:
+            session = self.backend.store.sessions.get_session(session_id)
+            if not session:
+                return True
+            project_id = session["project_id"]
+            conn.execute("UPDATE memory_jobs SET project_id = ? WHERE id = ?", (project_id, job["id"]))
         end = int(job["until_message_id"])
         # 摘要从 session_summaries 版本历史取「边界 <= 任务边界」的那一版：
         # 任务创建到执行之间又发生压缩时，新版本边界更大、超出本次范围，会被自动排除。

@@ -324,6 +324,13 @@
 .sidebar-menu .sidebar-menu__danger { color: var(--red); }
 .sidebar-menu .sidebar-menu__danger:hover, .sidebar-menu .sidebar-menu__danger:focus-visible { background: #ffe7e7; }
 
+.sidebar-menu__submenu-trigger > span { flex: 1; }
+.sidebar-menu__submenu-trigger[aria-expanded="true"] { background: var(--bg-hover); }
+.sidebar-menu--submenu { width: 220px; max-width: calc(100vw - 16px); overflow-y: auto; overscroll-behavior: contain; }
+.sidebar-menu--submenu button > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar-menu--submenu small, .sidebar-menu__empty { color: var(--text-dim); font-size: var(--font-xs); }
+.sidebar-menu__empty { display: block; padding: 10px; }
+
 .rename-session-dialog { width: min(440px, 92vw); }
 
 .sidebar-preview { position: fixed; z-index: 250; width: 310px; max-width: calc(100vw - 16px); padding: 12px 14px; background: var(--bg-float); border: 1px solid var(--border-light); border-radius: var(--radius-sm); box-shadow: var(--shadow); color: var(--text); pointer-events: none; }

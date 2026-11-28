@@ -240,17 +240,20 @@ def generate_session_title(session_id: str, req: GenerateTitleReq) -> dict[str, 
 @router.post("/api/sessions/{session_id}/move")
 def move_session(session_id: str, req: MoveSessionReq) -> dict[str, Any]:
     backend = get_backend()
-    session = backend.store.sessions.get_session(session_id)
-    if not session:
-        raise HTTPException(404, "会话不存在")
-    if not backend.store.projects.get(req.project_id):
-        raise HTTPException(404, "目标项目不存在")
-    if session["project_id"] == req.project_id:
-        return {"status": "ok", "project_id": req.project_id}
-    if backend.run_manager.is_running(session_id):
-        raise HTTPException(409, "会话正在运行，完成后才能移动")
-    if not backend.store.sessions.move_session(session_id, req.project_id):
-        raise HTTPException(404, "会话不存在")
+    # Use the same lock order as run creation: a send must not start in the
+    # old project between the running check and the ownership change.
+    with backend.run_manager._lock, backend.store.transaction():
+        session = backend.store.sessions.get_session(session_id)
+        if not session:
+            raise HTTPException(404, "会话不存在")
+        if not backend.store.projects.get(req.project_id):
+            raise HTTPException(404, "目标项目不存在")
+        if session["project_id"] == req.project_id:
+            return {"status": "ok", "project_id": req.project_id}
+        if backend.run_manager.is_running(session_id):
+            raise HTTPException(409, "会话正在运行，完成后才能移动")
+        if not backend.store.sessions.move_session(session_id, req.project_id):
+            raise HTTPException(404, "会话不存在")
     events.publish("session.moved", session_id=session_id, project_id=req.project_id)
     return {"status": "ok", "project_id": req.project_id}
 

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { Archive, ChevronRight, EyeOff, Folder, LoaderCircle, MoreHorizontal, Pencil, Search, Trash2 } from 'lucide-react'
+import { Archive, ChevronRight, EyeOff, Folder, FolderInput, LoaderCircle, MoreHorizontal, Pencil, Search, Trash2 } from 'lucide-react'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useAppStore } from '@/stores/appStore'
 import { useChatStore } from '@/stores/chatStore'
@@ -11,6 +11,7 @@ import { useInteractionStore } from '@/stores/interactionStore'
 import { useRecentSessions, lastTalkAt, RECENT_VISIBLE_ROWS } from '@/utils/recentSessions'
 import { activateSession } from '@/utils/openSession'
 import { formatCompactTime, formatFullTime } from '@/utils/timeLabel'
+import { sidebarDragScrollSpeed } from '@/utils/sidebarDragScroll'
 import * as api from '@/services/api'
 import type { ProjectConfig, Session } from '@/types'
 
@@ -67,6 +68,11 @@ export default function SessionSidebar() {
   const [menu, setMenu] = useState<SidebarMenu | null>(null)
   const [editingSession, setEditingSession] = useState<{ id: string; title: string } | null>(null)
   const [savingTitleId, setSavingTitleId] = useState<string | null>(null)
+  const [moveMenu, setMoveMenu] = useState<{ top: number; left: number; maxHeight: number } | null>(null)
+  const [movingTo, setMovingTo] = useState<string | null>(null)
+  const moveTriggerRef = useRef<HTMLButtonElement>(null)
+  const moveSubmenuRef = useRef<HTMLDivElement>(null)
+  const projectsListRef = useRef<HTMLDivElement>(null)
   const projectPreviewTimer = useRef<number | null>(null)
   // 会话悬停预览也要延迟：侧栏滚动时鼠标会一路滑过很多行，
   // 每行都立刻 setHoveredSession 就会带着整个侧栏跟着重渲染。
@@ -81,6 +87,41 @@ export default function SessionSidebar() {
   const projectActionPointerDown = useRef(false)
   // 点击项目标题时由 toggleProject 决定展开状态，避免选中后又被自动展开覆盖。
   const clickedProject = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (!draggedProjectId && !draggedSessionId) return
+    let frame = 0
+    let previousTime = 0
+    let point: { x: number; y: number } | null = null
+    let stopped = false
+    const track = (event: globalThis.DragEvent) => { point = { x: event.clientX, y: event.clientY } }
+    const stop = () => { stopped = true; cancelAnimationFrame(frame) }
+    const scroll = (time: number) => {
+      if (stopped) return
+      const list = projectsListRef.current
+      if (list && point) {
+        const rect = list.getBoundingClientRect()
+        if (point.x >= rect.left && point.x <= rect.right) {
+          const speed = sidebarDragScrollSpeed(point.y, rect.top, rect.height)
+          list.scrollTop += speed * Math.min(32, previousTime ? time - previousTime : 16) / 1000
+        }
+      }
+      previousTime = time
+      frame = requestAnimationFrame(scroll)
+    }
+    window.addEventListener('dragover', track)
+    window.addEventListener('drop', stop)
+    window.addEventListener('dragend', stop)
+    window.addEventListener('blur', stop)
+    frame = requestAnimationFrame(scroll)
+    return () => {
+      stop()
+      window.removeEventListener('dragover', track)
+      window.removeEventListener('drop', stop)
+      window.removeEventListener('dragend', stop)
+      window.removeEventListener('blur', stop)
+    }
+  }, [draggedProjectId, draggedSessionId])
 
   useEffect(() => {
     setExpanded((current) => {
@@ -115,14 +156,19 @@ export default function SessionSidebar() {
   }), [])
 
   useEffect(() => {
-    if (!menu) return
-    const close = () => setMenu(null)
+    if (!menu) { setMoveMenu(null); return }
+    const close = () => { setMoveMenu(null); setMenu(null) }
+    const onScroll = (event: Event) => {
+      // Scrolling the project submenu must not dismiss the parent menu.
+      if (event.target instanceof Element && event.target.closest('.sidebar-menu')) return
+      close()
+    }
     const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') close() }
-    window.addEventListener('scroll', close, true)
+    window.addEventListener('scroll', onScroll, true)
     window.addEventListener('resize', close)
     window.addEventListener('keydown', onKeyDown)
     return () => {
-      window.removeEventListener('scroll', close, true)
+      window.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('resize', close)
       window.removeEventListener('keydown', onKeyDown)
     }
@@ -403,12 +449,27 @@ export default function SessionSidebar() {
 
   const openMenu = (event: MouseEvent<HTMLButtonElement>, kind: SidebarMenu['kind'], id: string) => {
     event.stopPropagation()
+    setMoveMenu(null)
     setHoveredSession(null)
     setHoveredProject(null)
     const rect = event.currentTarget.getBoundingClientRect()
-    const height = kind === 'session' || id !== 'default' ? 126 : 90
+    const height = kind === 'session' ? 160 : id !== 'default' ? 126 : 90
     const top = rect.bottom + height + 6 <= window.innerHeight ? rect.bottom + 4 : Math.max(8, rect.top - height - 4)
     setMenu({ kind, id, top, left: Math.max(8, Math.min(rect.left, window.innerWidth - 208)) })
+  }
+
+  const openMoveMenu = (trigger: HTMLButtonElement) => {
+    if (trigger.disabled) return
+    const row = trigger.getBoundingClientRect()
+    const parent = trigger.closest('.sidebar-menu')?.getBoundingClientRect() || row
+    const maxHeight = Math.min(300, window.innerHeight - 16)
+    const height = Math.min(maxHeight, visibleProjects.length * 34 + 10)
+    const left = parent.right + 220 <= window.innerWidth - 8 ? parent.right : parent.left - 220
+    setMoveMenu({
+      left: Math.max(8, left),
+      top: Math.max(8, Math.min(row.top, window.innerHeight - height - 8)),
+      maxHeight,
+    })
   }
 
   const handleDragStart = (event: DragEvent<HTMLElement>, projectId: string) => {
@@ -427,7 +488,7 @@ export default function SessionSidebar() {
     if (!draggedProjectId || draggedProjectId === projectId) return
     event.preventDefault()
     event.dataTransfer.dropEffect = 'move'
-    const rect = event.currentTarget.getBoundingClientRect()
+    const rect = (event.currentTarget.querySelector('.sidebar-project__header') || event.currentTarget).getBoundingClientRect()
     const position = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
     setDropTarget({ id: projectId, position })
   }
@@ -435,7 +496,8 @@ export default function SessionSidebar() {
   const handleDrop = async (event: DragEvent<HTMLElement>, targetId: string) => {
     event.preventDefault()
     const sourceId = draggedProjectId || event.dataTransfer.getData('text/plain')
-    const position = dropTarget?.id === targetId ? dropTarget.position : 'before'
+    const rect = (event.currentTarget.querySelector('.sidebar-project__header') || event.currentTarget).getBoundingClientRect()
+    const position = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
     setDraggedProjectId(null)
     setDropTarget(null)
     if (!sourceId || sourceId === targetId) return
@@ -463,6 +525,8 @@ export default function SessionSidebar() {
 
   const handleSessionDragStart = (event: DragEvent<HTMLElement>, sessionId: string) => {
     event.stopPropagation()
+    hideSessionPreview()
+    setHoveredProject(null)
     event.dataTransfer.effectAllowed = 'move'
     event.dataTransfer.setData('application/x-selp-session', sessionId)
     setDraggedSessionId(sessionId)
@@ -482,6 +546,21 @@ export default function SessionSidebar() {
     setSessionDropTarget(projectId)
   }
 
+  const moveSessionToProject = async (sessionId: string, projectId: string): Promise<boolean> => {
+    try {
+      await moveSession(sessionId, projectId)
+      if (useSessionStore.getState().currentSessionId === sessionId) selectProject(projectId)
+      setExpanded((current) => new Set(current).add(projectId))
+      requestAnimationFrame(() => projectsListRef.current?.querySelector(`[data-project-id="${CSS.escape(projectId)}"]`)?.scrollIntoView({ block: 'nearest' }))
+      const project = projects.find((item) => item.hash_id === projectId)
+      showNotice(`会话已移动到${project?.name || '目标项目'}`)
+      return true
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : '移动会话失败', 'error')
+      return false
+    }
+  }
+
   const handleProjectDrop = async (event: DragEvent<HTMLElement>, projectId: string) => {
     if (draggedSessionId) {
       event.preventDefault()
@@ -490,15 +569,7 @@ export default function SessionSidebar() {
       setSessionDropTarget(null)
       const session = sessions.find((item) => item.id === sessionId)
       if (!session || session.project_id === projectId) return
-      try {
-        await moveSession(sessionId, projectId)
-        selectProject(projectId)
-        setExpanded((current) => new Set(current).add(projectId))
-        const project = projects.find((item) => item.hash_id === projectId)
-        showNotice(`会话已移动到${project?.name || '目标项目'}`)
-      } catch (error) {
-        showNotice(error instanceof Error ? error.message : '移动会话失败', 'error')
-      }
+      await moveSessionToProject(sessionId, projectId)
       return
     }
     await handleDrop(event, projectId)
@@ -585,10 +656,14 @@ export default function SessionSidebar() {
             <Search size={14} strokeWidth={1.9} />
           </button>
         </div>
-        <div className="sidebar__list">
+        <div className="sidebar__list" ref={projectsListRef} onDragOver={(event) => {
+          if (draggedProjectId || draggedSessionId) { event.preventDefault(); event.dataTransfer.dropEffect = 'move' }
+        }}>
           {!projectsCollapsed && visibleProjects.map((project) => {
             const projectSessions = sessionsByProject.get(project.hash_id) || []
-            const isExpanded = expanded.has(project.hash_id)
+            // Temporarily fold session rows while sorting projects; restoring
+            // the original expanded set on drop keeps long-distance moves short.
+            const isExpanded = !draggedProjectId && expanded.has(project.hash_id)
             // 等填写的会话仍然占着一次运行，但对用户来说已经是“撚到你了”，不再算进转圈数。
             const runningCount = projectSessions.filter((session) => session.running && !pendingInputs[session.id]).length
             const pendingCount = projectSessions.reduce((sum, session) => sum + (pendingInputs[session.id] || 0), 0)
@@ -596,6 +671,7 @@ export default function SessionSidebar() {
               <section
                 className={`sidebar-project ${draggedProjectId === project.hash_id ? 'sidebar-project--dragging' : ''} ${dropTarget?.id === project.hash_id ? `sidebar-project--drop-${dropTarget.position}` : ''} ${sessionDropTarget === project.hash_id ? 'sidebar-project--session-drop' : ''}`}
                 key={project.hash_id}
+                data-project-id={project.hash_id}
                 onDragOver={(event) => { handleSessionDragOver(event, project.hash_id); handleDragOver(event, project.hash_id) }}
                 onDrop={(event) => void handleProjectDrop(event, project.hash_id)}
               >
@@ -693,6 +769,7 @@ export default function SessionSidebar() {
       <div className="sidebar-menu" style={{ top: menu.top, left: menu.left }} role="menu" aria-label={menu.kind === 'project' ? '项目操作' : '会话操作'} onKeyDown={(event) => {
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
         const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
+          .filter(item => item.closest('[role="menu"]') === event.currentTarget)
         const index = items.indexOf(document.activeElement as HTMLButtonElement)
         items[(index + (event.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus()
         event.preventDefault()
@@ -704,6 +781,40 @@ export default function SessionSidebar() {
         </>}
         {menuSession && <>
           <button role="menuitem" autoFocus disabled={savingTitleId === menuSession.id} onClick={() => { setMenu(null); setEditingSession({ id: menuSession.id, title: menuSession.title }) }}><Pencil size={15} />重命名</button>
+          <div className="sidebar-menu__submenu-group" onMouseEnter={() => { if (moveTriggerRef.current) openMoveMenu(moveTriggerRef.current) }} onMouseLeave={() => setMoveMenu(null)}>
+            <button ref={moveTriggerRef} className="sidebar-menu__submenu-trigger" role="menuitem" aria-haspopup="menu" aria-expanded={Boolean(moveMenu)} disabled={menuSession.running || Boolean(movingTo)} title={menuSession.running ? '会话运行结束后可移动' : '选择目标项目'} onClick={(event) => openMoveMenu(event.currentTarget)} onKeyDown={(event) => {
+              if (event.key !== 'ArrowRight') return
+              event.preventDefault()
+              openMoveMenu(event.currentTarget)
+              requestAnimationFrame(() => moveSubmenuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus())
+            }}><FolderInput size={15} /><span>移动到</span><ChevronRight size={14} /></button>
+            {moveMenu && <div ref={moveSubmenuRef} className="sidebar-menu sidebar-menu--submenu" style={moveMenu} role="menu" aria-label="移动到项目" onKeyDown={(event) => {
+              event.stopPropagation()
+              if (event.key === 'ArrowLeft' || event.key === 'Escape') {
+                event.preventDefault()
+                setMoveMenu(null)
+                moveTriggerRef.current?.focus()
+              } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault()
+                const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
+                const index = items.indexOf(document.activeElement as HTMLButtonElement)
+                items[(index + (event.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus()
+              }
+            }}>
+              {visibleProjects.map((project) => <button type="button" role="menuitem" key={project.hash_id} disabled={Boolean(movingTo) || menuSession.running || menuSession.project_id === project.hash_id} title={project.path || project.name} onClick={() => {
+                if (movingTo) return
+                const sessionId = menuSession.id
+                setMovingTo(project.hash_id)
+                void moveSessionToProject(sessionId, project.hash_id).then((moved) => {
+                  if (moved) setMenu(current => current?.kind === 'session' && current.id === sessionId ? null : current)
+                }).finally(() => setMovingTo(null))
+              }}>
+                <Folder size={15} /><span>{project.name}</span>
+                {menuSession.project_id === project.hash_id ? <small>当前项目</small> : movingTo === project.hash_id ? <LoaderCircle size={13} /> : null}
+              </button>)}
+              {!visibleProjects.length && <span className="sidebar-menu__empty">暂无可移动的项目</span>}
+            </div>}
+          </div>
           <button role="menuitem" disabled={menuSession.running} onClick={() => { setMenu(null); void handleArchive(menuSession.id) }}><Archive size={15} />归档会话</button>
           <div className="sidebar-menu__divider" />
           <button className="sidebar-menu__danger" role="menuitem" onClick={() => { setMenu(null); handleDelete(menuSession.id, menuSession.title) }}><Trash2 size={15} />删除会话</button>

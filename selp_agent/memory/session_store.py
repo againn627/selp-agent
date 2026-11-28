@@ -103,10 +103,18 @@ class SessionStore:
 
     def move_session(self, session_id: str, project_id: str) -> bool:
         """将会话归属切换到另一个项目，不改动会话消息。"""
-        cursor = self.db.execute(
-            "UPDATE sessions SET project_id = ? WHERE id = ?",
-            (project_id, session_id),
-        )
+        with self.db.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE sessions SET project_id = ? WHERE id = ?",
+                (project_id, session_id),
+            )
+            if cursor.rowcount > 0:
+                # Unfinished memory work follows its source session; completed
+                # records keep the project where they actually ran.
+                conn.execute(
+                    "UPDATE memory_jobs SET project_id = ? WHERE session_id = ? AND status IN ('queued', 'running')",
+                    (project_id, session_id),
+                )
         if cursor.rowcount > 0:
             self.logger.info("移动会话: session_id=%s project_id=%s", session_id, project_id)
         return cursor.rowcount > 0

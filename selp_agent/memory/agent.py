@@ -412,6 +412,15 @@ class MemoryAgent:
         events = self.backend.events
         chat_search = ChatSearch(self.backend.store)
         excluded_session_id = caller_session_id if kind == "recall" else ""
+        project_read: str | None = None
+
+        def current_project_id() -> str:
+            if not source:
+                return project_id
+            session = self.backend.store.sessions.get_session(source["session_id"])
+            if not session:
+                raise ValueError("来源会话已删除，不能继续读写记忆")
+            return session["project_id"]
         # 记忆查询的浅检索硬上限：提示词只做软指导，这里把次数卡死，防止跑飞。
         # 每种各 6 次，超过后返回事实性提示，让模型用已获得的信息收尾。
         search_budget = {"search_events": 6, "search_messages": 6} if kind == "recall" else {}
@@ -429,14 +438,20 @@ class MemoryAgent:
                 raise ValueError("不允许查询当前会话，请由主 Agent 使用本会话历史工具查看。")
 
         def read_scope(scope: str) -> str | ToolResult:
-            if scope not in {"global", "project"} or (scope == "project" and not self.backend.store.projects.get(project_id)):
-                return ToolResult.error("无效记忆范围或项目")
-            document = MemoryFileStore(project_id)
-            content, revision = document.read_with_revision(scope)
-            return json.dumps({
-                "content": content, "revision": revision, "chars": len(content),
-                "max_chars": document.max_chars, "remaining": document.max_chars - len(content),
-            }, ensure_ascii=False)
+            nonlocal project_read
+            with self.backend.store.transaction():
+                target = current_project_id()
+                if scope not in {"global", "project"} or (scope == "project" and not self.backend.store.projects.get(target)):
+                    return ToolResult.error("无效记忆范围或项目")
+                document = MemoryFileStore(target)
+                content, revision = document.read_with_revision(scope)
+                if scope == "project":
+                    project_read = target
+                return json.dumps({
+                    "content": content, "revision": revision, "chars": len(content),
+                    "project_id": target, "path": str(document.path_for(scope)),
+                    "max_chars": document.max_chars, "remaining": document.max_chars - len(content),
+                }, ensure_ascii=False)
 
         def search_events(query: str = "", project_id_filter: str = "",
                           since: str = "", until: str = "", session_id: str = "") -> str | ToolResult:
@@ -515,49 +530,57 @@ class MemoryAgent:
         if {"save_memory", "save_event", "reconnect_event", "delete_event"} & KIND_TOOLS.get(kind, frozenset()):
             def save_scope(scope: str, expected_revision: str, content: str | None = None,
                            edits: list[dict[str, str]] | None = None) -> str | ToolResult:
-                if scope == "project" and not self.backend.store.projects.get(project_id):
-                    return ToolResult.error("项目不存在")
-                document = MemoryFileStore(project_id)
-                path = document.write(scope, content, expected_revision=expected_revision, edits=edits)
-                saved = document.read_full(scope)
-                return json.dumps({"status": "saved", "path": str(path), "revision": document.revision(scope),
-                                   "chars": len(saved), "max_chars": document.max_chars,
-                                   "remaining": document.max_chars - len(saved)}, ensure_ascii=False)
+                # Serialize ownership lookup and the short atomic file write
+                # with session moves. Never copy an old project's read into a new one.
+                with self.backend.store.transaction():
+                    target = current_project_id()
+                    if scope == "project":
+                        if not self.backend.store.projects.get(target):
+                            return ToolResult.error("项目不存在")
+                        if project_read != target:
+                            return ToolResult.error("会话所属项目已变化或尚未读取项目记忆，请重新 read_memory(scope='project') 后再保存")
+                    document = MemoryFileStore(target)
+                    path = document.write(scope, content, expected_revision=expected_revision, edits=edits)
+                    saved = document.read_full(scope)
+                    return json.dumps({"status": "saved", "path": str(path), "revision": document.revision(scope),
+                                       "project_id": target, "chars": len(saved), "max_chars": document.max_chars,
+                                       "remaining": document.max_chars - len(saved)}, ensure_ascii=False)
 
             def save_event(title: str, body: str, keywords: list[str] | None = None,
                            prev_id: str = "") -> str | ToolResult:
-                data: dict[str, Any] = {"title": title, "body": body, "keywords": keywords or [],
-                                        "prev_id": prev_id}
-                if source:
-                    session_id = source["session_id"]
-                    if not self.backend.store.sessions.get_session(session_id):
-                        return ToolResult.error("来源会话已删除，不能保存事件")
-                    bounds = self.backend.store.fetchone(
-                        """SELECT MIN(id) AS first_id, MAX(id) AS last_id,
-                                  MIN(created_at) AS first_at, MAX(created_at) AS last_at
-                           FROM messages
-                           WHERE session_id = ? AND id >= ? AND id <= ? AND kind != 'thinking'""",
-                        (session_id, source["start_message_id"], source["until_message_id"]),
-                    )
-                    if not bounds or bounds["first_id"] is None:
-                        return "本次处理区间没有来源消息"
-                    data.update({
-                        "project_id": project_id, "session_id": session_id,
-                        "start_message_id": int(bounds["first_id"]),
-                        "end_message_id": int(bounds["last_id"]),
-                        "start_at": float(bounds["first_at"]), "end_at": float(bounds["last_at"]),
-                    })
-                else:
-                    # 手动整理（没有会话来源）：时间取当天，来源留空。
-                    now = time.time()
-                    data.update({"project_id": project_id, "session_id": "",
-                                 "start_at": now, "end_at": now})
-                try:
-                    saved = events.append(data)
-                except ValueError as exc:
-                    return ToolResult.error(str(exc))
-                return json.dumps({"status": "saved", "id": saved["id"], "prev_id": saved["prev_id"],
-                                   "at": ConversationHistory._timestamp(saved["start_at"])}, ensure_ascii=False)
+                with self.backend.store.transaction():
+                    data: dict[str, Any] = {"title": title, "body": body, "keywords": keywords or [],
+                                            "prev_id": prev_id}
+                    if source:
+                        session_id = source["session_id"]
+                        if not self.backend.store.sessions.get_session(session_id):
+                            return ToolResult.error("来源会话已删除，不能保存事件")
+                        bounds = self.backend.store.fetchone(
+                            """SELECT MIN(id) AS first_id, MAX(id) AS last_id,
+                                      MIN(created_at) AS first_at, MAX(created_at) AS last_at
+                               FROM messages
+                               WHERE session_id = ? AND id >= ? AND id <= ? AND kind != 'thinking'""",
+                            (session_id, source["start_message_id"], source["until_message_id"]),
+                        )
+                        if not bounds or bounds["first_id"] is None:
+                            return "本次处理区间没有来源消息"
+                        data.update({
+                            "project_id": current_project_id(), "session_id": session_id,
+                            "start_message_id": int(bounds["first_id"]),
+                            "end_message_id": int(bounds["last_id"]),
+                            "start_at": float(bounds["first_at"]), "end_at": float(bounds["last_at"]),
+                        })
+                    else:
+                        # 手动整理（没有会话来源）：时间取当天，来源留空。
+                        now = time.time()
+                        data.update({"project_id": project_id, "session_id": "",
+                                     "start_at": now, "end_at": now})
+                    try:
+                        saved = events.append(data)
+                    except ValueError as exc:
+                        return ToolResult.error(str(exc))
+                    return json.dumps({"status": "saved", "id": saved["id"], "prev_id": saved["prev_id"],
+                                       "at": ConversationHistory._timestamp(saved["start_at"])}, ensure_ascii=False)
 
             def reconnect_event(event_id: str, prev_id: str) -> str | ToolResult:
                 try:
