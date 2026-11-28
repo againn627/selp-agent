@@ -125,6 +125,7 @@ function stopProcessTree(pid: number): void {
 async function startBackend(): Promise<void> {
   const expectedDir = runtime.dataDir
   const existing = await probeBackend()
+  if (isQuitting) return
   if (existing?.status === 'ok') {
     const orphan = isSamePath(existing.user_data_dir, expectedDir) && existing.app_mode === runtime.mode
       && Number.isSafeInteger(existing.pid) && existing.pid! > 0
@@ -139,6 +140,7 @@ async function startBackend(): Promise<void> {
     }
   }
 
+  if (isQuitting) return
   return new Promise((resolve, reject) => {
     let recentBackendStderr = ''
     backendStopRequested = false
@@ -692,19 +694,30 @@ function setupIPC(): void {
 
 if (!app.requestSingleInstanceLock()) {
   app.quit()
+} else if (!isDev && process.argv.includes('--quit-for-install')) {
+  // No existing instance: an installer's shutdown probe must not start services.
+  quitApp()
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, argv) => {
+    if (!isDev && argv.includes('--quit-for-install')) {
+      quitApp()
+      return
+    }
     if (mainWindow?.isMinimized()) mainWindow.restore()
     mainWindow?.show()
     mainWindow?.focus()
   })
   app.whenReady().then(async () => {
+    if (isQuitting) return
     try { await startBackend() } catch (err) {
+      if (isQuitting) return
       console.error('[electron] 后端启动失败:', err)
       dialog.showErrorBox('后端启动失败', String(err))
       app.quit(); return
     }
+    if (isQuitting) return
     closeAction = await loadCloseAction()
+    if (isQuitting) return
     setupIPC()
     registerBackground(path.join(runtime.dataDir, 'backgrounds'), () => mainWindow)
     createTray()

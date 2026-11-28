@@ -138,6 +138,19 @@ export function listDirectory(path: string, includeFiles = false): Promise<{
   return req('GET', `/api/fs/list?path=${encodeURIComponent(path)}&include_files=${includeFiles ? '1' : '0'}`)
 }
 
+export interface RemoteFile {
+  kind: 'directory' | 'image' | 'video' | 'audio' | 'pdf' | 'html' | 'text' | 'unsupported'
+  path: string
+  name: string
+  size?: number
+  url?: string
+}
+
+export async function openDesktopFile(path: string): Promise<RemoteFile> {
+  const result = await req<RemoteFile>('POST', '/api/fs/open', { path })
+  return { ...result, url: result.url ? endpoint(result.url) : undefined }
+}
+
 export function setProjectEnabled(projectId: string, enabled: boolean): Promise<{ status: string; enabled: boolean }> {
   return req('PUT', `/api/projects/${encodeURIComponent(projectId)}/enabled`, { enabled })
 }

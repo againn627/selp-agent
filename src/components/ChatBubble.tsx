@@ -37,6 +37,7 @@ import { speakText, stopSpeaking, onSpeakingChange, type SpeakState } from '@/se
 import { useWorkspaceStore, workspaceTarget } from '@/stores/workspaceStore'
 import { displayAttachmentName, isPastedImagePath, parseMessageAttachments } from '@/utils/messageAttachments'
 import ImagePreview from './ImagePreview'
+import { normalizeFileLinks } from '../../shared/fileTargets'
 
 marked.setOptions({ breaks: false, gfm: true, async: false })
 
@@ -65,12 +66,6 @@ function localImagePath(href: string): string | null {
   return target?.kind === 'file' ? target.target : null
 }
 
-function normalizeWindowsImageLinks(content: string): string {
-  return content.replace(/(!\[[^\]\r\n]*\]\()([a-z]:\\[^)\r\n]*)(\))/gi, (_match, start: string, filePath: string, end: string) => (
-    `${start}<${filePath.replace(/\\/g, '/')}>${end}`
-  ))
-}
-
 function escapeHtml(value: string): string {
   return value.replace(/[&"<>]/g, (char) => ({ '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;' })[char]!)
 }
@@ -89,10 +84,10 @@ export function MarkdownContent({ content, className = '', basePath }: { content
   const [previews, setPreviews] = useState<Record<string, string | null>>({})
   const [selectedImage, setSelectedImage] = useState<{ path: string; name: string; preview: string; remote: boolean } | null>(null)
   const pending = useRef(new Set<string>())
-  const localPaths = new Set<string>()
-  // 代码块正文的索引表必须和 html 一起缓存：单独新建数组时，内容没变而解析被
-  // useMemo 复用，数组就是空的，复制按钮取不到代码，看起来像点了没反应。
-  const { html, codeBlocks } = useMemo(() => {
+  // Parsing metadata must share the HTML memo lifetime. A new Set/array outside
+  // the memo is empty on replayed renders, losing image loads or code copying.
+  const { html, codeBlocks, localPaths } = useMemo(() => {
+    const localPaths = new Set<string>()
     const codeBlocks: string[] = []
     const imageRenderer = new marked.Renderer()
     const defaultImageRenderer = imageRenderer.image.bind(imageRenderer)
@@ -143,8 +138,9 @@ export function MarkdownContent({ content, className = '', basePath }: { content
       return `<span class="markdown-image-placeholder">${preview === null ? '图片无法读取' : '正在加载图片'}：${alt || escapeHtml(filePath)}</span>`
     }
     return {
-      html: marked.parse(normalizeWindowsImageLinks(content), { async: false, renderer: imageRenderer }) as string,
+      html: marked.parse(normalizeFileLinks(content), { async: false, renderer: imageRenderer }) as string,
       codeBlocks,
+      localPaths,
     }
   }, [content, basePath, previews])
 
@@ -159,7 +155,7 @@ export function MarkdownContent({ content, className = '', basePath }: { content
           setPreviews((current) => ({ ...current, [filePath]: dataUrl }))
         })
     }
-  }, [content, previews, basePath])
+  }, [localPaths, previews])
 
   return <>
     <div

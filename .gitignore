@@ -18,6 +18,8 @@ htmlcov/
 !/scripts/dev.mjs
 !/scripts/backend_entry.py
 !/scripts/prepare-package.mjs
+!/scripts/installer.nsh
+!/scripts/stop-installed-app.ps1
 
 # Node / Electron build output
 node_modules/
