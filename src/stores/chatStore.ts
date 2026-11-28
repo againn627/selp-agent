@@ -230,7 +230,7 @@ interface ChatState {
   loadMessages: (sessionId: string) => Promise<void>
   /** 他端发起任务时订阅会话级内容线 SSE 实时跟进（对齐手机端 reconnect）。 */
   followExternalRun: (sessionId: string) => void
-  /** 历史被作废（如他端 rewind）时：清掉增量游标后整轮重拉。 */
+  /** 确保当前会话的连续事件订阅仍在；回退由同一条有序事件流处理。 */
   reloadInvalidated: (sessionId: string) => Promise<void>
   refreshContextTokens: (sessionId: string) => Promise<void>
   refreshUsage: (sessionId: string) => Promise<void>
@@ -299,6 +299,8 @@ export const useChatStore = create<ChatState>((set, get) => {
     sync(sessionId)
   }
   const attach = (sessionId: string) => {
+    // Async work for a previous session must never take over the visible stream.
+    if (useSessionStore.getState().currentSessionId !== sessionId) return
     if (attached?.sessionId === sessionId) { replicaFor(sessionId).start(); return }
     attached?.off()
     const off = replicaFor(sessionId).subscribe((state, event) => {
@@ -396,9 +398,10 @@ export const useChatStore = create<ChatState>((set, get) => {
       chat.olderMessagesError = null
       sync(sessionId)
       try {
+        const replica = replicaFor(sessionId)
+        const historyVersion = replica.historyVersion
         const { messages, has_more } = await api.loadMessages(sessionId, chat.oldestMessageId)
-        replicaFor(sessionId).addOlder(messages as any, has_more)
-        return messages.length > 0
+        return replica.addOlder(messages as any, has_more, historyVersion) && messages.length > 0
       } catch (error) {
         chat.olderMessagesError = error instanceof Error ? error.message : '历史加载失败'
         return false
@@ -525,6 +528,12 @@ export const useChatStore = create<ChatState>((set, get) => {
       set({ editingMessage: null })
     },
     clearBubbles: () => {
+      const current = useSessionStore.getState().currentSessionId
+      if (current) {
+        attach(current)
+        project(current, replicaFor(current).view)
+        return
+      }
       attached?.off()
       attached = null
       set({ ...view(emptyChat(), ''), editingMessage: null })
@@ -534,4 +543,18 @@ export const useChatStore = create<ChatState>((set, get) => {
       if (sid) { chatFor(sid).statusText = text; sync(sid) }
     },
   }
+})
+
+// Selection owns the visible replica, including changes made by list refreshes
+// and draft creation. Callers no longer have to remember to attach separately.
+const offSessionSelection = useSessionStore.subscribe((state, previous) => {
+  if (state.currentSessionId === previous.currentSessionId) return
+  if (state.currentSessionId) void useChatStore.getState().loadMessages(state.currentSessionId)
+  else useChatStore.getState().clearBubbles()
+})
+
+import.meta.hot?.dispose(() => {
+  offSessionSelection()
+  attached?.off()
+  attached = null
 })

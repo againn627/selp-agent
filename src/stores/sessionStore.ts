@@ -96,6 +96,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   createSession: async (projectId) => {
     const { id } = await api.createSession(projectId, '新会话')
+    // A list requested before creation cannot remove the newly selected session.
+    ++latestFetch
     useNewSessionDraftStore.getState().finish()
     set((state) => ({
       currentSessionId: id,

@@ -467,8 +467,15 @@ class SessionStore:
                 "UPDATE sessions SET updated_at = ? WHERE id = ?",
                 (time.time(), session_id),
             )
-            self.db.sync.append(conn, session_id, {"type": "reset"})
+            removed_run_ids = [item["id"] for item in conn.execute(
+                "SELECT id FROM runs WHERE session_id=? AND id NOT IN (SELECT run_id FROM messages WHERE session_id=? AND run_id IS NOT NULL)",
+                (session_id, session_id),
+            ).fetchall()]
             conn.execute("DELETE FROM runs WHERE session_id=? AND id NOT IN (SELECT run_id FROM messages WHERE session_id=? AND run_id IS NOT NULL)", (session_id, session_id))
+            self.db.sync.append(conn, session_id, {
+                "type": "history.rewound", "from_message_id": message_id,
+                "removed_run_ids": removed_run_ids,
+            })
         self.db.sync.notify()
         self.logger.info("回退最后一轮消息: session_id=%s message_id=%s", session_id, message_id)
         return row["content"] or ""

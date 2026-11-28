@@ -81,16 +81,7 @@ export default function App() {
       }
       if (type.startsWith('session.') || type.startsWith('run.') || type.startsWith('message.')) {
         void useSessionStore.getState().fetchSessions().then(() => {
-          // 外部端（手机）在当前会话发消息/推进任务时，本端没有 run 级 SSE 流，
-          // 必须用 DB 快照收敛一次时间线，否则停在原会话就看不到新消息，要切走
-          // 再回来（或窗口重连补发事件）才刷新。下面这些事件都和"内容变了"有关：
-          //   message.created：手机端刚落一条用户消息；
-          //   run.started：外部端起任务，loadMessages 据 running 状态启动恢复轮询，
-          //                把按钮切成"发送中"并每 1.5s 收敛进度；
-          //   run.finished/cancelled/error：外部端任务收尾，拉一次终态快照。
-          // 本端推流期间 controller 仍在，loadMessages 内部会直接跳过，不会用 DB
-          // 快照冲掉正在逐帧渲染的气泡；流关闭后 controller 已删，此时快照已含
-          // 完整消息、reuseBubbleIds 会复用原 id，替换是幂等的、不闪烁。
+          // 全局事件刷新侧栏；内容和回退始终由当前会话的有序事件流处理。
           const relevant = type === 'run.started' || type === 'message.created'
             || type === 'run.finished' || type === 'run.cancelled' || type === 'run.error'
             || type === 'message.rewound' || type === 'message.supplemented'
@@ -98,12 +89,7 @@ export default function App() {
           if (!relevant) return
           const current = useSessionStore.getState().currentSessionId
           if (current && event.session_id === current) {
-            // message.created / run.started 是他端刚落库消息或刚起任务：必须清掉增量游标
-            // 后整轮重拉。否则本端 controller 残留 + 后端 running 时 loadMessages 只走
-            // after_id 增量，而游标可能已超前（本机发送/快照提前推进），新落库的消息
-            // 会因 id <= after_id 被跳过，界面就一直刷不出手机端发的消息。
-            // reloadInvalidated 会 delete 游标再全量快照，reuseBubbleIds 复用原 key，
-            // 不会冲掉未落库的临时气泡、也不闪烁，符合“DB 快照收敛内容”的设计。
+            // 仅确保订阅存在，不重置游标，也不用列表事件替换当前消息。
             if (type === 'message.rewound' || type === 'message.created' || type === 'run.started') {
               void useChatStore.getState().reloadInvalidated(current)
             } else {

@@ -59,6 +59,9 @@ export class SessionReplica {
   private nextPendingId = -1
   private pending = new Map<string, SyncMessage>()
   private sending = false
+  private historyEpoch = 0
+
+  get historyVersion() { return this.historyEpoch }
 
   constructor(readonly sessionId: string, private request: SyncFetch) {}
 
@@ -94,13 +97,18 @@ export class SessionReplica {
       if (this.cursor !== null && event.seq < this.cursor) return
       const fresh = event.messages as SyncMessage[]
       const first = fresh[0]?.id ?? 0
-      // Preserve explicitly loaded older pages; the snapshot owns its entire range.
-      for (const id of this.messages.keys()) if (!first || id >= first) this.messages.delete(id)
+      const runs = new Map((event.runs as SyncRun[]).map(run => [run.id, run]))
+      ++this.historyEpoch
+      // Only valid older pages survive. A rewind can remove a whole run below
+      // this snapshot's range while a replacement run is already streaming.
+      for (const [id, message] of this.messages) {
+        if (!event.has_more || !first || id >= first || !message.run_id || !runs.has(message.run_id)) this.messages.delete(id)
+      }
       const preserved = this.messages.size > 0
       const keepChildren = new Set([...this.messages.values()].map(m => m.sub_session_id).filter(Boolean))
       for (const subId of this.children.keys()) if (!keepChildren.has(subId)) this.children.delete(subId)
       for (const message of fresh) this.upsert(message)
-      this.runs = new Map((event.runs as SyncRun[]).map(run => [run.id, run]))
+      this.runs = runs
       this.turns = new Map((event.turns || fresh.filter(m => m.kind === 'user')).map((turn: any) => [turn.id, turn]))
       this.signals.clear()
       for (const signal of event.signals || []) this.signal(signal)
@@ -118,6 +126,18 @@ export class SessionReplica {
         target!.set(message.id, { ...message, content: message.content + event.text })
       } else if (event.type === 'message.delete') {
         this.messages.delete(event.message_id)
+      } else if (event.type === 'history.rewound') {
+        ++this.historyEpoch
+        const removed = new Set<string>(event.removed_run_ids)
+        for (const [id, message] of this.messages) {
+          if (id >= event.from_message_id || (message.run_id && removed.has(message.run_id))) {
+            this.messages.delete(id)
+            if (message.sub_session_id) this.children.delete(message.sub_session_id)
+          }
+        }
+        for (const id of this.turns.keys()) if (id >= event.from_message_id) this.turns.delete(id)
+        for (const id of removed) this.runs.delete(id)
+        for (const [id, message] of this.pending) if (message.run_id && removed.has(message.run_id)) this.pending.delete(id)
       } else if (event.type === 'run.upsert') {
         const run = event.run as SyncRun
         const old = this.runs.get(run.id)
@@ -235,10 +255,12 @@ export class SessionReplica {
   }
 
   /** History pages only add missing older identities; they never replace current state. */
-  addOlder(messages: SyncMessage[], hasMore: boolean) {
+  addOlder(messages: SyncMessage[], hasMore: boolean, historyVersion: number) {
+    if (historyVersion !== this.historyEpoch) return false
     for (const message of messages) if (!this.messages.has(message.id)) this.upsert(message)
     this.hasMore = hasMore
     this.notify()
+    return true
   }
 
   private async submit(operation: string, body: Record<string, any>) {
