@@ -17,6 +17,7 @@ from ..logging_utils import get_logger
 from .file_memory import MemoryFileStore
 from .skill_store import SkillFileStore
 from .store import MemoryStore
+from .live_messages import LiveMessages
 from .tool_names import MEMORY_TOOLS
 
 # 上下文、工具输出和 Skill 都是普通文本，计数/截断时不解释特殊 token 字面量。
@@ -150,6 +151,9 @@ class MemoryManager:
     ):
         self._owns_store = store is None
         self.store = store or MemoryStore(db_path=db_path)
+        self.run_id = None
+        self.attempt_no = 1
+        self.live = LiveMessages(self)
         self.project_id = project_id
         self.project_context = project_context
         self.compact_threshold = compact_threshold
@@ -171,6 +175,21 @@ class MemoryManager:
         self._compact_skipped_turn_id = 0
         self._compact_skipped_count = 0
 
+    def _insert_message(self, **kwargs):
+        kwargs.setdefault("run_id", self.run_id)
+        if kwargs.get("run_id") is None:
+            kwargs["run_id"] = self.run_id
+        kwargs.setdefault("attempt_no", self.attempt_no)
+        return self.store.sessions.add_message(**kwargs)
+
+    def _add_message(self, **kwargs):
+        kind = kwargs.get("kind")
+        if kind in ("assistant", "thinking"):
+            mid = self.live.final(kind, kwargs.get("content", ""), kwargs.get("event_ids"))
+            if mid is not None:
+                return mid
+        return self._insert_message(**kwargs)
+
     def create_session(self, title: str = "默认会话") -> str:
         return self.store.sessions.create_session(project_id=self.project_id, title=title)
 
@@ -183,7 +202,7 @@ class MemoryManager:
         created_at: float | None = None,
         run_id: str | None = None,
     ) -> int:
-        return self.store.sessions.add_message(
+        return self._add_message(
             session_id=session_id,
             role="user",
             kind=kind,
@@ -200,7 +219,7 @@ class MemoryManager:
         llm: Any | None = None,
         event_ids: list[str] | None = None,
     ) -> int:
-        return self.store.sessions.add_message(
+        return self._add_message(
             session_id=session_id,
             role="assistant",
             kind="assistant",
@@ -214,7 +233,7 @@ class MemoryManager:
         kind='error' 的消息不参与模型上下文（build_context 未匹配即跳过），
         也不进摘要，只是这一轮失败的事实记录。
         """
-        return self.store.sessions.add_message(
+        return self._add_message(
             session_id=session_id,
             role="assistant",
             kind="error",
@@ -226,7 +245,7 @@ class MemoryManager:
         session_id: str,
         content: str,
     ) -> int:
-        return self.store.sessions.add_message(
+        return self._add_message(
             session_id=session_id,
             role="assistant",
             kind="thinking",
@@ -241,11 +260,12 @@ class MemoryManager:
         tool_call_id: str | None = None,
     ) -> int:
         # 参数只存 tool_args_json；正文留空，避免与参数 JSON 重复存一份。
-        return self.store.sessions.add_message(
+        return self._add_message(
             session_id=session_id,
             role="assistant",
             kind="tool_call",
             content="",
+            loading=True,
             tool_name=name,
             tool_args=args,
             tool_call_id=tool_call_id,
@@ -310,7 +330,7 @@ class MemoryManager:
         attachments: list[dict[str, Any]] | None = None,
     ) -> int:
         content = self.format_large_tool_result(session_id, tool_call_id, result)
-        message_id = self.store.sessions.add_message(
+        message_id = self._add_message(
             session_id=session_id,
             role="tool",
             kind="tool_result",

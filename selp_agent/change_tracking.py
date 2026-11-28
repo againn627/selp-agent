@@ -70,9 +70,16 @@ def _diff(path: Path, before: FileState | None, after: FileState | None) -> dict
 class ChangeRecorder:
     """Keep the first before-state and latest after-state of edited files."""
 
-    def __init__(self):
+    def __init__(self, store=None, run_id=None):
+        self.store, self.run_id = store, run_id
+        self.partial = False
         self.before: dict[Path, FileState | None] = {}
         self.after: dict[Path, FileState | None] = {}
+        if store and run_id:
+            for row in store.fetchall("SELECT path, existed, data FROM run_file_baselines WHERE run_id=?", (run_id,)):
+                path = Path(row["path"])
+                self.before[path] = FileState(row["data"]) if row["existed"] else None
+                self.after[path] = _read_state(path)
 
     def capture_before(self, path: Path) -> FileState | None:
         return _read_state(path)
@@ -83,13 +90,23 @@ class ChangeRecorder:
         if before == after:
             return
         if path not in self.before:
+            if len(self.before) >= MAX_CHANGES:
+                self.partial = True
+                return
+            size = sum(len(state.data) for state in self.before.values() if state and state.data)
+            if before and before.data and size + len(before.data) > MAX_TOTAL_DIFF_CHARS:
+                before = FileState(None)
+                self.partial = True
             self.before[path] = before
+            if self.store and self.run_id:
+                self.store.execute("INSERT OR IGNORE INTO run_file_baselines VALUES (?, ?, ?, ?)",
+                                   (self.run_id, str(path), int(before is not None), before.data if before else None))
         self.after[path] = after
 
     def finish(self) -> tuple[list[dict], bool]:
         changes = []
         total_diff_chars = 0
-        partial = False
+        partial = self.partial
         for path in sorted(self.after, key=str):
             # Shell commands may clean up or update a tracked file after its last tool edit.
             change = _diff(path, self.before[path], _read_state(path))

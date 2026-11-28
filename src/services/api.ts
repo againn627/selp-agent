@@ -217,27 +217,10 @@ export function loadMessages(sessionId: string, beforeId?: number, afterId?: num
     : (beforeId === undefined ? '' : `?before_id=${encodeURIComponent(beforeId)}`)
   return get(`/api/sessions/${sessionId}/messages${query}`)
 }
-export function cancelMessage(sessionId: string): Promise<{ status: string }> {
-  return post(`/api/sessions/${sessionId}/cancel`)
-}
-
-export function sendSupplement(sessionId: string, text: string, attachments: ContentPart[]): Promise<{ status: string; id: string }> {
-  return post(`/api/sessions/${sessionId}/supplement`, { text, attachments })
-}
-
 export function withdrawSupplement(sessionId: string, itemId: string): Promise<{ status: string }> {
   return del(`/api/sessions/${sessionId}/supplement/${itemId}`)
 }
 
-/** 暂停发起新工具：已下发的那批工具、子 Agent 和流式输出继续跑完。 */
-export function pauseSession(sessionId: string): Promise<{ status: string }> {
-  return post(`/api/sessions/${sessionId}/pause`)
-}
-
-/** 恢复发起新工具；幂等，没在暂停时也返回 ok。 */
-export function resumeSession(sessionId: string): Promise<{ status: string }> {
-  return post(`/api/sessions/${sessionId}/resume`)
-}
 export async function rewindMessage(sessionId: string, messageId: number): Promise<{ status: string; text: string }> {
   const response = await fetch(`${backendUrl}/api/sessions/${sessionId}/messages/${messageId}/rewind`, {
     method: 'POST', headers: backendHeaders(),

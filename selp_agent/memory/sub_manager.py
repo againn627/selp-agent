@@ -9,6 +9,7 @@ from typing import Any
 
 from ..agent.context import build_context
 from ..logging_utils import get_logger
+from .live_messages import LiveMessages
 
 
 class SubMemory:
@@ -16,6 +17,7 @@ class SubMemory:
 
     def __init__(self, store, project_context=None):
         self.store = store
+        self.live = LiveMessages(self, sub=True)
         self.project_context = project_context
         self.logger = get_logger("selp_agent.memory.sub_manager")
         self.on_compact_start = None
@@ -119,7 +121,7 @@ class SubMemory:
         if result_preview is None:
             rows = self.store.fetchall(
                 """
-                SELECT id, role, kind, content, code, attachments, tool_name, tool_args_json, tool_call_id, created_at
+                SELECT id, role, kind, content, code, attachments, tool_name, tool_args_json, tool_call_id, created_at, loading
                 FROM sub_messages
                 WHERE sub_session_id = ? AND id > ?
                 ORDER BY id ASC
@@ -129,7 +131,7 @@ class SubMemory:
             return [self._row_to_message(row) for row in rows]
         rows = self.store.fetchall(
             """
-            SELECT id, role, kind, code, attachments, tool_name, tool_args_json, tool_call_id, created_at,
+            SELECT id, role, kind, code, attachments, tool_name, tool_args_json, tool_call_id, created_at, loading,
                    LENGTH(content) AS content_chars,
                    CASE WHEN kind = 'tool_result' THEN SUBSTR(content, 1, ?) ELSE content END AS content
             FROM sub_messages
@@ -140,7 +142,14 @@ class SubMemory:
         )
         return [self._row_to_message(row) for row in rows]
 
-    def _add_message(
+    def _add_message(self, session_id, role, kind, content, **kwargs):
+        if kind in ("assistant", "thinking"):
+            mid = self.live.final(kind, content)
+            if mid is not None:
+                return mid
+        return self._insert_message(session_id, role, kind, content, **kwargs)
+
+    def _insert_message(
         self,
         session_id: str,
         role: str,
@@ -151,20 +160,24 @@ class SubMemory:
         tool_call_id: str | None = None,
         code: str = "OK",
         attachments: list[dict[str, Any]] | None = None,
+        loading: bool = False,
     ) -> int:
         now = time.time()
-        cursor = self.store.execute(
+        with self.store.transaction() as conn:
+            cursor = conn.execute(
             """
             INSERT INTO sub_messages
-                (sub_session_id, role, kind, content, code, attachments, tool_name, tool_args_json, tool_call_id, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (sub_session_id, role, kind, content, code, attachments, tool_name, tool_args_json, tool_call_id, created_at, loading)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 session_id, role, kind, content, code,
                 json.dumps(attachments or [], ensure_ascii=False),
-                tool_name, json.dumps(tool_args or {}, ensure_ascii=False), tool_call_id or "", now,
+                tool_name, json.dumps(tool_args or {}, ensure_ascii=False), tool_call_id or "", now, int(loading),
             ),
         )
+            self.store.sync.sub_message(conn, int(cursor.lastrowid))
+        self.store.sync.notify()
         self.store.execute(
             "UPDATE sub_sessions SET updated_at = ? WHERE id = ?",
             (now, session_id),
@@ -185,6 +198,7 @@ class SubMemory:
             "tool_args": json.loads(row["tool_args_json"] or "{}"),
             "tool_call_id": row["tool_call_id"],
             "created_at": row["created_at"],
+            "loading": bool(row["loading"]),
         }
         total = row["content_chars"] if "content_chars" in row.keys() else None
         if total is not None and int(total) > len(content):

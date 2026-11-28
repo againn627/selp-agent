@@ -115,7 +115,7 @@ def register_history_tools(registry: ToolRegistry, memory) -> None:
             "用户的原始要求已随压缩说明原文附上，不需要用本工具重复查找。"
             "只覆盖压缩区；其后消息已在上下文中，无需检索。"
             "多个关键词用空格分隔，按重要性从高到低排列（靠前的词权重更高），全部按 OR 匹配。"
-            "结果按关键词优先级排序，返回 turn_id、message_id、角色、时间和片段。"
+            "结果按关键词优先级排序，返回 anchor_message_id、message_id、角色、时间和片段。"
             "不搜工具调用和工具结果，需要过程细节时用 read_conversation_turns(mode=\"full\")。"
             "不传 query 时返回压缩区间的轮次索引（最近在前）。"
         ),
@@ -142,9 +142,9 @@ def register_history_tools(registry: ToolRegistry, memory) -> None:
             "full 模式额外返回过程，工具调用和它的结果合并成一条记录，参数和结果做了截断，"
             "带 read_with 的记录可用 read_call_records 读完整内容。"
             "full 不限制轮数，过程过多时会自动降级并在 truncated_note 里说明。"
-            "anchor_message_id 定位轮次（用 history_search 或翻页返回的 turn_id），"
+            "anchor_message_id 定位轮次（用 history_search 或翻页返回的 anchor_message_id），"
             "不传则读最近轮次；direction 决定向前还是向后。"
-            "用 previous_turn_id / next_turn_id 继续翻页，不要重复读同一段。"
+            "用 previous_message_id / next_message_id 继续翻页，不要重复读同一段。"
         ),
         parameters={
             "type": "object",
@@ -152,7 +152,7 @@ def register_history_tools(registry: ToolRegistry, memory) -> None:
                 "anchor_message_id": {
                     "type": "integer",
                     "minimum": 0,
-                    "description": "定位消息所属轮次，优先使用返回的 turn_id 翻页 ID；不传读最近轮次",
+                    "description": "定位消息所属轮次，优先使用返回的 anchor_message_id 翻页 ID；不传读最近轮次",
                 },
                 "count": {"type": "integer", "minimum": 1,
                           "description": "轮数，默认 3；io 一次最多 5 轮，full 不限"},

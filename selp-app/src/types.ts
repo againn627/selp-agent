@@ -53,6 +53,7 @@ export interface AgentEvent {
 export interface RunInfo {
   id: string
   status: string
+  attempt_no: number
   error?: string | null
   started_at: number
   finished_at?: number | null
@@ -65,6 +66,8 @@ export interface HistoryMessage {
   kind: string
   content: string
   /** 该消息所属 run（每轮的用户消息绑定），用于查权威终态。 */
+  loading?: boolean
+  client_request_id?: string | null
   run_id?: string | null
   tool_name?: string
   /** 后端已解析成对象；子 Agent 里是 JSON 字符串。 */
@@ -75,6 +78,7 @@ export interface HistoryMessage {
   content_chars?: number
   tool_result_chars?: number
   attachments?: unknown[]
+  sub_session_id?: string
   sub_agent_messages?: HistoryMessage[]
   sub_agent_type?: string
   sub_agent_status?: string

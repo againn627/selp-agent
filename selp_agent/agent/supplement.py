@@ -49,7 +49,7 @@ class SupplementInbox:
         self,
         session_id: str,
         emit: Callable[[dict[str, Any]], None] | None = None,
-        record: Callable[[str, list[dict[str, Any]], float], int] | None = None,
+        record: Callable[[str, list[dict[str, Any]], float, str], int] | None = None,
     ) -> None:
         self.session_id = session_id
         self._emit = emit
@@ -64,19 +64,19 @@ class SupplementInbox:
     def configure(
         self,
         emit: Callable[[dict[str, Any]], None] | None,
-        record: Callable[[str, list[dict[str, Any]], float], int] | None,
+        record: Callable[[str, list[dict[str, Any]], float, str], int] | None,
     ) -> None:
         """接入 SSE 推送与落库回调；run 创建时还不知道这两者。"""
         self._emit = emit
         self._record = record
 
-    def submit(self, text: str, attachments: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+    def submit(self, text: str, attachments: list[dict[str, Any]] | None = None, item_id: str | None = None) -> dict[str, Any] | None:
         """入队并立刻通知前端已收到；不打断任何正在执行的动作。
 
         run 已结束（收口后）返回 None，避免消息滞留在已经没人消费的队列里。
         """
         item: dict[str, Any] = {
-            "id": uuid.uuid4().hex,
+            "id": item_id or uuid.uuid4().hex,
             "text": text,
             "attachments": attachments or [],
             "message_id": None,
@@ -100,6 +100,7 @@ class SupplementInbox:
             if self._paused:
                 self._paused = False
                 self._cond.notify_all()
+        self._push({"type": "paused", "value": False})
         return item
 
     def withdraw(self, item_id: str) -> bool:
@@ -137,7 +138,7 @@ class SupplementInbox:
         for item in items:
             if self._record is not None:
                 try:
-                    item["message_id"] = self._record(item["text"], item["attachments"], item["created_at"])
+                    item["message_id"] = self._record(item["text"], item["attachments"], item["created_at"], item["id"])
                 except Exception:
                     get_logger("selp_agent.agent.supplement").exception(
                         "持久化补充消息失败: session_id=%s", self.session_id,

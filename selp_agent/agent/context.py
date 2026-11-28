@@ -55,7 +55,7 @@ SYSTEM_PROMPT_TEMPLATE = """\
 - 已保存凭据通过 credentials 获取，仅用于当前任务，不在无关回复或文件中展示。
 
 ## 历史与记忆
-- 当前上下文已有的信息直接使用；需要核对压缩历史时，用 history_search 定位、read_conversation_turns 读取原文，过程细节用 full，截断的参数和结果用 read_call_records 定向读取。引用历史结论时标注 message_id 或 turn_id，避免重复翻阅。
+- 当前上下文已有的信息直接使用；需要核对压缩历史时，用 history_search 定位、read_conversation_turns 读取原文，过程细节用 full，截断的参数和结果用 read_call_records 定向读取。引用历史结论时标注 message_id 或 anchor_message_id，避免重复翻阅。
 - 全局和项目记忆提供背景、经验、偏好及行动方向，须结合当前任务判断适用性，不自动转成本次任务必须执行的步骤。
 - 注意记忆的适用对象、前提和时效；历史流程不自动沿用，记忆不能单独成为扩大范围、增加操作或重复检查的理由。与用户当前要求冲突时以当前要求为准，事实不一致时以核实结果为准。
 

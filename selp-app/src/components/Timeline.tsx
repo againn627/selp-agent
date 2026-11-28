@@ -6,11 +6,12 @@ import { MarkdownContent } from '../Markdown'
 import { summarize } from '../useTask'
 import { RETRYABLE_TOOLS } from '../tools'
 import { onSpeakingChange, stopSpeaking, type SpeakState } from '../speech'
+import { runPresentation } from '../../../shared/runPresentation'
 
 const isProcess = (kind: TimelineItem['kind']) =>
   kind === 'thinking' || kind === 'tool' || kind === 'agent' || kind === 'error' || kind === 'status'
 
-/** 取这一轮用户消息所属 run 的权威终态；历史数据无 run_id 时返回 null，回退旧判据。 */
+/** 取这一轮用户消息所属 run 的权威终态；尚未同步到 run 时返回 null，不推断失败。 */
 function runStatusOf(runs: RunInfo[] | undefined, runId: string | null | undefined): RunInfo | null {
   if (!runId || !runs) return null
   return runs.find((r) => r.id === runId) ?? null
@@ -29,19 +30,13 @@ interface Turn {
 
 function groupTurns(items: TimelineItem[]): Turn[] {
   const turns: Turn[] = []
-  let current: Turn | null = null
+  const byRun = new Map<string, Turn>()
   for (const item of items) {
-    // 与桌面端 groupIntoTurns 一致：补充消息不算新一轮，归属当前轮次。
-    if (item.kind === 'user' && !item.supplement) {
-      current = { key: item.key, user: item, body: [] }
-      turns.push(current)
-    } else {
-      if (!current) {
-        current = { key: `head-${item.key}`, body: [] }
-        turns.push(current)
-      }
-      current.body.push(item)
-    }
+    const identity = item.runId || `pending:${item.key}`
+    let turn = byRun.get(identity)
+    if (!turn) { turn = { key: item.key, body: [] }; byRun.set(identity, turn); turns.push(turn) }
+    if (item.kind === 'user' && !item.supplement) { turn.user = item; turn.key = item.key }
+    else turn.body.push(item)
   }
   return turns
 }
@@ -272,10 +267,10 @@ interface Unit {
   afterSupplement: boolean
 }
 /** 段末条 assistant 抽为答案、其余为过程（桌面端 buildTurnUnits）。 */
-function buildUnits(segments: BodySegment[], running: boolean): Unit[] {
+function buildUnits(segments: BodySegment[]): Unit[] {
   const units: Unit[] = []
   let seen = false
-  segments.forEach((seg, idx) => {
+  segments.forEach((seg) => {
     if (seg.supplement) {
       units.push({ key: seg.key, supplement: seg.supplement, afterSupplement: false })
       seen = true
@@ -283,8 +278,7 @@ function buildUnits(segments: BodySegment[], running: boolean): Unit[] {
     }
     const items = (seg.items || []).filter((it) => it.kind !== 'error')
     const last = items[items.length - 1]
-    const isFinal = idx === segments.length - 1
-    const answer = last?.kind === 'assistant' && !(running && isFinal) ? last : undefined
+    const answer = last?.kind === 'assistant' ? last : undefined
     units.push({
       key: seg.key,
       process: answer ? items.slice(0, -1) : items,
@@ -364,14 +358,12 @@ function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onRetry, runs
   hasPendingInput?: boolean
   speechEnabled?: boolean; onSpeak?: (text: string, key: string) => void
 }) {
-  const activeStep = turn.body.some((it) => it.loading)
-  // 运行中只看全局 phase 与本轮是否有进行中的步骤，且只作用于最后一轮（与桌面端 active 同口径）。
-  // 不能用「body 只有一条 user 消息」否定运行态：刚发出消息时后端还没推过程事件，
-  // 那段时间 body 只有用户消息，误判为非运行态会导致「刚发送就冒出重试」。
-  const running = (phase === 'streaming' || phase === 'reconnecting' || activeStep) && isLast
+  // Execution state comes exclusively from the server run.
+  const runStatus = runStatusOf(runs, turn.user?.runId)
+  const running = runStatus?.status === 'running'
 
   const segments = useMemo(() => segmentTurnBody(turn.body), [turn.body])
-  const units = useMemo(() => buildUnits(segments, running), [segments, running])
+  const units = useMemo(() => buildUnits(segments), [segments, running])
   const processItems = units.flatMap((u) => u.process || []).filter((it) => isProcess(it.kind))
   const steps = processItems.filter((it) => it.kind !== 'error' && it.kind !== 'status')
   const totalSteps = steps.length
@@ -383,33 +375,11 @@ function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onRetry, runs
   // 失败、停止或半截文本的轮次都算未正常结束（与桌面端 endsWithAnswer 同一口径）。
   const bodyLast = turn.body[turn.body.length - 1]
   const endsWithAnswer = Boolean(bodyLast && bodyLast.kind === 'assistant' && !bodyLast.loading && bodyLast.text?.trim())
-  // 权威 run 终态优先：有值时完全按后端结果渲染（两端一致），
-  // 仅历史数据无 run 关联时才回退到旧的按末尾消息形态推断。
-  const runStatus = runStatusOf(runs, turn.user?.runId)
-  const terminalState = runStatus
-    ? (runStatus.status === 'completed' ? '已完成'
-      : runStatus.status === 'cancelled' ? '已停止'
-      : runStatus.status === 'error' ? '执行失败'
-      : null)
-    : null
-  // 等待填写是正常暂停（任务停在 request_user_input 等表单），不是失败。
+  // Form waiting and missing run data must never imply a failed execution.
   const waitingInput = Boolean(hasPendingInput) && isLast && !endsWithAnswer
-  // 重试只认权威状态：仅 cancelled/error 可重试；completed 一律不给。
-  // 历史数据无 run 时回退旧判据（末尾不是答复即可重试）。
-  const canRetry = !running && isLast && !waitingInput && (
-    runStatus
-      ? (runStatus.status === 'cancelled' || runStatus.status === 'error')
-      : !endsWithAnswer
-  )
-
-  // run 仍 running：后端权威地认为任务在跑，即使本端没接上实时流也不能判“已中断”。
-  const runRunning = runStatus?.status === 'running'
-  const state = running || runRunning ? '处理中'
-    : terminalState === '已停止' ? '已停止'
-    : failures || errorText || terminalState === '执行失败' ? '执行失败'
-    : terminalState === '已完成' ? '已完成'
-    : !endsWithAnswer ? '已中断'
-    : totalSteps ? '已完成' : ''
+  const presentation = runPresentation(runStatus)
+  const canRetry = !running && isLast && !waitingInput && presentation.canRetry
+  const state = presentation.label
   // 编辑条件与桌面端 ChatPanel 完全一致：最后一轮、非运行中、且整轮工具都在只读白名单内。
   // 否则“编辑重发”会把写文件/执行命令等已产生的副作用再跑一遍。
   const turnTools = turn.body.filter((it) => it.kind === 'tool')

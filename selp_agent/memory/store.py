@@ -17,6 +17,8 @@ from .project_store import ProjectStore
 from .session_store import SessionStore
 from .summary_store import SummaryStore
 from .usage_store import UsageStore
+from .session_sync import SessionSync
+from .sync_migration import ATTEMPT_SCHEMA, migrate_session_sync
 
 
 class MemoryStore:
@@ -35,13 +37,30 @@ class MemoryStore:
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
-        self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.execute("PRAGMA busy_timeout=5000")
+        columns = {row[1] for row in self._conn.execute("PRAGMA table_info(messages)")}
+        if columns and "attempt_no" not in columns:
+            try:
+                backup = migrate_session_sync(self._conn, path)
+                self.logger.info("会话同步数据迁移完成，原库备份: %s", backup)
+            except BaseException:
+                self._conn.close()
+                raise
+        self._conn.execute("PRAGMA journal_mode=WAL")
         self._init_tables()
 
         self.projects = ProjectStore(self)
         self.sessions = SessionStore(self)
+        self.sync = SessionSync(self)
+        # Reconnects surviving a backend restart must observe orphan cancellation.
+        with self.transaction() as conn:
+            conn.execute("UPDATE messages SET loading=0 WHERE loading=1")
+            conn.execute("UPDATE sub_messages SET loading=0 WHERE loading=1")
+            conn.execute("UPDATE sub_sessions SET status='stopped' WHERE status='running'")
+            conn.execute("DELETE FROM session_sync_state")
+            for row in conn.execute("SELECT session_id FROM session_sync_heads").fetchall():
+                self.sync.append(conn, row[0], {"type": "reset"})
         self.changes = ChangeStore(self)
         self.summaries = SummaryStore(self)
         self.plans = PlanStore(self)
@@ -65,7 +84,33 @@ class MemoryStore:
                 pass
 
             self._conn.executescript(
-                """
+                ATTEMPT_SCHEMA + """
+                CREATE TABLE IF NOT EXISTS run_file_baselines (
+                    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+                    path TEXT NOT NULL, existed INTEGER NOT NULL, data BLOB,
+                    PRIMARY KEY(run_id, path)
+                );
+                CREATE TABLE IF NOT EXISTS session_sync_heads (
+                    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+                    seq INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS session_sync_events (
+                    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                    seq INTEGER NOT NULL,
+                    payload TEXT NOT NULL,
+                    PRIMARY KEY(session_id, seq)
+                );
+                CREATE TABLE IF NOT EXISTS session_sync_state (
+                    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                    key TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(session_id, key)
+                );
+                CREATE TABLE IF NOT EXISTS session_commands (
+                    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                    request_id TEXT NOT NULL,
+                    operation TEXT NOT NULL,
+                    response TEXT NOT NULL,
+                    PRIMARY KEY(session_id, request_id)
+                );
                 CREATE TABLE IF NOT EXISTS projects (
                     id TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
@@ -146,9 +191,14 @@ class MemoryStore:
                     tool_call_id TEXT,
                     sub_session_id TEXT,
                     created_at REAL NOT NULL,
+                    run_id TEXT,
+                    attempt_no INTEGER NOT NULL DEFAULT 1,
+                    loading INTEGER NOT NULL DEFAULT 0,
+                    client_request_id TEXT,
                     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
                 );
                 CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id);
+                CREATE INDEX IF NOT EXISTS idx_messages_run_id ON messages(run_id, id);
                 /* 全局搜索按 kind 过滤：工具结果占字符量 94%，“只搜人话”靠它避开全表。 */
                 CREATE INDEX IF NOT EXISTS idx_messages_kind ON messages(kind);
 
@@ -178,6 +228,7 @@ class MemoryStore:
                     tool_args_json TEXT,
                     tool_call_id TEXT,
                     created_at REAL NOT NULL,
+                    loading INTEGER NOT NULL DEFAULT 0,
                     FOREIGN KEY (sub_session_id) REFERENCES sub_sessions(id) ON DELETE CASCADE
                 );
                 CREATE INDEX IF NOT EXISTS idx_sub_messages_session_id
@@ -215,6 +266,7 @@ class MemoryStore:
                     error TEXT,
                     started_at REAL NOT NULL,
                     finished_at REAL,
+                    attempt_no INTEGER NOT NULL DEFAULT 1,
                     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
                     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
                 );
@@ -333,24 +385,34 @@ class MemoryStore:
                 "UPDATE runs SET status = 'cancelled', error = ?, finished_at = ? WHERE status = 'running'",
                 ("进程重启，任务中断", now),
             )
+            self._conn.execute("""INSERT OR IGNORE INTO run_attempts
+                (run_id,attempt_no,model_id,status,error,started_at,finished_at)
+                SELECT id,attempt_no,model_id,status,error,started_at,finished_at FROM runs""")
+            self._conn.execute("UPDATE run_attempts SET status='cancelled', error=?, finished_at=? WHERE status='running'",
+                               ("进程重启，任务中断", now))
             self._conn.commit()
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
+            nested = self._conn.in_transaction
             try:
-                if not self._conn.in_transaction:
+                if not nested:
                     self._conn.execute("BEGIN IMMEDIATE")
                 yield self._conn
-                self._conn.commit()
+                if not nested:
+                    self._conn.commit()
             except Exception:
-                self._conn.rollback()
+                if not nested:
+                    self._conn.rollback()
                 raise
 
     def execute(self, sql: str, params: tuple[Any, ...] = ()):
         with self._lock:
+            nested = self._conn.in_transaction
             cursor = self._conn.execute(sql, params)
-            self._conn.commit()
+            if not nested:
+                self._conn.commit()
             return cursor
 
     def fetchone(self, sql: str, params: tuple[Any, ...] = ()):

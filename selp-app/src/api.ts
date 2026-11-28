@@ -189,28 +189,6 @@ export function getRuns(sessionId: string): Promise<{ session_id: string; runs: 
   return req('GET', `/api/sessions/${encodeURIComponent(sessionId)}/runs`)
 }
 
-export function cancel(sessionId: string): Promise<{ status: string }> {
-  return req('POST', `/api/sessions/${encodeURIComponent(sessionId)}/cancel`)
-}
-
-/** 重试未正常结束的最后一轮：不新建用户消息，接着本轮上下文继续请求（与桌面端同一接口）。 */
-export const retryEndpoint = (sessionId: string) => `/api/sessions/${encodeURIComponent(sessionId)}/retry`
-
-
-export function supplement(sessionId: string, text: string, attachments?: { type: string; path: string; name: string }[]): Promise<{ status: string }> {
-  return req('POST', `/api/sessions/${encodeURIComponent(sessionId)}/supplement`, { text, attachments: attachments || [] })
-}
-
-/** 暂停发起新工具批次（已在跑的会跑完）；点「补充」时调用，让任务停住等补充。 */
-export function pauseSession(sessionId: string): Promise<{ status: string }> {
-  return req('POST', `/api/sessions/${encodeURIComponent(sessionId)}/pause`)
-}
-
-/** 恢复发起新工具；取消补充时调用。幂等，没在暂停也返回 ok。 */
-export function resumeSession(sessionId: string): Promise<{ status: string }> {
-  return req('POST', `/api/sessions/${encodeURIComponent(sessionId)}/resume`)
-}
-
 /** 编辑并重新发送：先把该用户消息及之后的消息回退，再正常发新文本。 */
 export function rewindMessage(sessionId: string, messageId: number): Promise<{ status: string; text: string }> {
   return req('POST', `/api/sessions/${encodeURIComponent(sessionId)}/messages/${messageId}/rewind`)
@@ -360,4 +338,9 @@ export function openGlobalEvents(
   signal: AbortSignal,
 ): Promise<void> {
   return streamSSE<GlobalEvent>(`/api/events?after=${after}`, undefined, onEvent, signal)
+}
+
+/** Shared session protocol; the transport is the only platform-specific part. */
+export function sessionFetch(path: string, init: RequestInit): Promise<Response> {
+  return fetch(endpoint(path), { ...init, headers: { ...init.headers, Authorization: `Bearer ${getToken()}` } })
 }

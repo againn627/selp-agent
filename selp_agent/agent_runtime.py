@@ -42,6 +42,7 @@ class RunContext:
     llm: Any
     model_id: str
     llm_factory: Callable[[], Any]
+    attempt_no: int = 1
     runner: Any | None = None
     cancel_requested: bool = False
     started_at: float = field(default_factory=time.time)
@@ -56,13 +57,13 @@ class RunManager:
         self._lock = threading.RLock()
 
     def create(self, project, session_id, memory, tools, llm, model_id: str,
-               llm_factory: Callable[[], Any]) -> RunContext:
+               llm_factory: Callable[[], Any], resume_run_id: str | None = None) -> RunContext:
         with self._lock:
             existing = self._by_session.get(session_id)
             if existing and existing in self._runs:
                 raise ValueError("该会话已有正在运行的任务")
             run = RunContext(
-                run_id=uuid.uuid4().hex,
+                run_id=resume_run_id or uuid.uuid4().hex,
                 project=project,
                 session_id=session_id,
                 memory=memory,
@@ -72,13 +73,23 @@ class RunManager:
                 llm_factory=llm_factory,
                 supplements=SupplementInbox(session_id),
             )
-            self.store.execute(
-                """
-                INSERT INTO runs (id, project_id, session_id, model_id, status, started_at)
-                VALUES (?, ?, ?, ?, 'running', ?)
-                """,
-                (run.run_id, project.project_id, session_id, model_id, run.started_at),
-            )
+            with self.store.transaction() as conn:
+                if resume_run_id:
+                    previous = conn.execute("SELECT * FROM runs WHERE id = ? AND session_id = ?", (resume_run_id, session_id)).fetchone()
+                    if not previous or previous["status"] not in ("error", "cancelled"):
+                        raise ValueError("只有失败或停止的任务可以重试")
+                    run.attempt_no = previous["attempt_no"] + 1
+                    conn.execute("UPDATE runs SET status='running', error=NULL, finished_at=NULL, started_at=?, attempt_no=?, model_id=? WHERE id=?",
+                                 (run.started_at, run.attempt_no, model_id, run.run_id))
+                else:
+                    conn.execute("INSERT INTO runs (id, project_id, session_id, model_id, status, started_at, attempt_no) VALUES (?, ?, ?, ?, 'running', ?, 1)",
+                                 (run.run_id, project.project_id, session_id, model_id, run.started_at))
+                conn.execute("""INSERT INTO run_attempts(run_id,attempt_no,model_id,status,started_at)
+                    VALUES (?, ?, ?, 'running', ?)""", (run.run_id, run.attempt_no, model_id, run.started_at))
+                self.store.sync.run(conn, run.run_id)
+            memory.run_id = run.run_id
+            memory.attempt_no = run.attempt_no
+            self.store.sync.notify()
             self._runs[run.run_id] = run
             self._by_session[session_id] = run.run_id
         return run
@@ -90,28 +101,42 @@ class RunManager:
         if cancel_requested:
             runner.cancel(timeout=0.1)
 
-    def finish(self, run_id: str, status: str, error: str = "") -> None:
+    def finish(self, run_id: str, status: str, error: str = "", attempt_no: int | None = None) -> None:
         with self._lock:
-            run = self._runs.pop(run_id, None)
+            run = self._runs.get(run_id)
+            if run and attempt_no is not None and run.attempt_no != attempt_no:
+                return
+            with self.store.transaction() as conn:
+                row = conn.execute("SELECT attempt_no FROM runs WHERE id = ?", (run_id,)).fetchone()
+                if not row or (attempt_no is not None and row[0] != attempt_no):
+                    return
+                unfinished = conn.execute("SELECT id FROM messages WHERE run_id=? AND loading=1", (run_id,)).fetchall()
+                conn.execute("UPDATE messages SET loading=0 WHERE run_id=?", (run_id,))
+                for message in unfinished:
+                    self.store.sync.message(conn, message[0])
+                conn.execute("DELETE FROM session_sync_state WHERE session_id=(SELECT session_id FROM runs WHERE id=?)", (run_id,))
+                conn.execute("UPDATE runs SET status = ?, error = ?, finished_at = ? WHERE id = ?", (status, error or None, time.time(), run_id))
+                conn.execute("""UPDATE run_attempts SET status=?,error=?,finished_at=(SELECT finished_at FROM runs WHERE id=?)
+                    WHERE run_id=? AND attempt_no=?""", (status, error or None, run_id, run_id, row[0]))
+                self.store.sync.run(conn, run_id)
             if run:
+                self._runs.pop(run_id, None)
                 self._by_session.pop(run.session_id, None)
-        self.store.execute(
-            "UPDATE runs SET status = ?, error = ?, finished_at = ? WHERE id = ?",
-            (status, error or None, time.time(), run_id),
-        )
+            self.store.sync.notify()
 
     def supplement(
         self,
         session_id: str,
         text: str,
         attachments: list[dict[str, Any]] | None = None,
+        item_id: str | None = None,
     ) -> dict[str, Any] | None:
         """把补充消息投递给正在运行的 run；没有 run 或 run 已收口时返回 None。"""
         with self._lock:
             run = self._runs.get(self._by_session.get(session_id) or "")
         if not run:
             return None
-        return run.supplements.submit(text, attachments)
+        return run.supplements.submit(text, attachments, item_id)
 
     def withdraw_supplement(self, session_id: str, item_id: str) -> bool:
         """在生效前撤回一条未交付的补充；已被交付或不存在时返回 False。"""

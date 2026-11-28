@@ -1,7 +1,7 @@
 """远程访问 HTTP 路由。
 
 - /remote/auth/*  唯一的鉴权入口：访问码换发短期令牌（手机端用）。
-- /api/events     全局状态事件流；/api/sessions/{id}/stream 运行事件流。
+- /api/events     全局状态事件流；/api/sessions/{id}/sync 可恢复会话事件流。
   这两条 SSE 挂在 /api/* 下，由 server.py 统一鉴权中间件守护（browser token
   或远程令牌任一有效即可），桌面端与手机端共用同一套接口。
 - /api/remote/*   桌面端设置菜单（browser token 中间件鉴权）。
@@ -25,7 +25,6 @@ from pydantic import BaseModel
 
 from . import auth
 from . import state as listen_state
-from .event_hub import hub
 from .. import global_events
 from .._backend_ref import get_backend
 
@@ -106,48 +105,62 @@ async def global_event_stream(after: int = Query(0, ge=0)) -> StreamingResponse:
     )
 
 
-@events_router.get("/sessions/{session_id}/stream")
-async def session_stream(session_id: str) -> StreamingResponse:
-    """运行事件流：只推订阅建立之后的新事件，不补历史。
-
-    重连流程：先连本端点建订阅，再拉 messages 历史，按 message_id 去重。
-    """
+@events_router.get("/sessions/{session_id}/sync")
+async def session_sync(session_id: str, request: Request, after: int | None = Query(None, ge=0)) -> StreamingResponse:
+    """One continuous protocol for both clients, including idle sessions and replay."""
     backend = get_backend()
-    loop = asyncio.get_running_loop()
+    store = backend.store
+    if not store.sessions.get_session(session_id):
+        from fastapi import HTTPException
+        raise HTTPException(404, "会话不存在")
 
-    q = hub.subscribe(session_id)
-    # run 未运行则直接结束流，App 以拉到的历史为准。
-    if not backend.run_manager.is_running(session_id):
-        hub.unsubscribe(session_id, q)
-        return StreamingResponse(
-            _single_event(loop, {"type": "run_ended"}),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )
+    def snapshot():
+        from ..api.messages import get_messages
+        # The process-wide DB lock covers messages, sub-messages, runs and cursor.
+        with store._lock:
+            data = get_messages(session_id, limit=500, turns=20, before_id=None, after_id=None)
+            return {"type": "snapshot", **data, "seq": store.sync.head(session_id),
+                    "turns": store.sessions.get_user_turns(session_id),
+                    "signals": [json.loads(row[0]) for row in store.fetchall("SELECT payload FROM session_sync_state WHERE session_id=?", (session_id,))]}
 
-    async def event_stream():
+    async def stream():
+        cursor = after
+        loop = asyncio.get_running_loop()
+        wake = store.sync.subscribe(loop)
+        last_sent = loop.time()
         try:
-            while True:
-                event = await loop.run_in_executor(None, q.get)
-                if event is None:
-                    break
-                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n".encode("utf-8")
-                if event.get("type") in ("finished", "error", "cancelled"):
-                    break
-        except asyncio.CancelledError:
-            raise
+            while not await request.is_disconnected():
+                if cursor is None:
+                    data = snapshot()
+                    cursor = data["seq"]
+                    last_sent = loop.time()
+                    yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+                # Clear BEFORE reading. A mutation committed after this read wakes
+                # the wait; one committed before it is already in the replay batch.
+                wake.clear()
+                batch = store.sync.read(session_id, cursor)
+                if (batch and batch[0]["seq"] != cursor + 1) or (not batch and store.sync.head(session_id) != cursor):
+                    cursor = None
+                    continue
+                if not batch:
+                    try:
+                        await asyncio.wait_for(wake.wait(), timeout=max(.001, 10 - (loop.time() - last_sent)))
+                    except asyncio.TimeoutError:
+                        last_sent = loop.time()
+                        yield ": heartbeat\n\n"
+                    continue
+                for event in batch:
+                    if event["type"] == "reset":
+                        cursor = None
+                        break
+                    cursor = event["seq"]
+                    last_sent = loop.time()
+                    yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
         finally:
-            hub.unsubscribe(session_id, q)
+            store.sync.unsubscribe(loop, wake)
 
-    return StreamingResponse(
-        event_stream(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
-
-
-async def _single_event(loop: asyncio.AbstractEventLoop, event: dict[str, Any]):
-    yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n".encode("utf-8")
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
 
 
 # ── /api/remote/* 桌面端管理（browser token 中间件鉴权）──

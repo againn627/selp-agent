@@ -330,7 +330,7 @@ class MemoryJobs:
             boundary = max(int(rows[ROUND_BATCH_TURNS]["id"]) - 1, cursor + 1)
         turn = ConversationHistory(self.backend.store).turn_ending_at(session_id, boundary)
         if turn and turn["status"] != "completed":
-            boundary = max(int(turn["turn_id"]) - 1, cursor)
+            boundary = max(int(turn["anchor_message_id"]) - 1, cursor)
         return boundary
 
     def _oversized_memory(self) -> list[tuple[str, str]]:

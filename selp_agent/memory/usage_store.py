@@ -113,9 +113,20 @@ class UsageStore:
             return {}
         placeholders = ",".join("?" for _ in ids)
         rows = self.db.fetchall(
-            f"SELECT * FROM usage_records WHERE scene='chat' AND run_id IN ({placeholders})", tuple(ids)
+            f"SELECT * FROM usage_records WHERE scene='chat' AND run_id IN ({placeholders}) ORDER BY created_at, id", tuple(ids)
         )
-        return {row["run_id"]: self._row(row) for row in rows}  # type: ignore[misc]
+        grouped: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            record = self._row(row)
+            previous = grouped.get(row["run_id"])
+            if previous:
+                for field in ("prompt_tokens", "completion_tokens", "cached_tokens", "request_count"):
+                    record[field] = (record.get(field) or 0) + (previous.get(field) or 0)
+                for field in ("system_prompt_tokens", "history_tokens", "tools_tokens", "input_user_tokens"):
+                    if record.get(field, -1) < 0:
+                        record[field] = previous.get(field, -1)
+            grouped[row["run_id"]] = record
+        return grouped
 
     def get_run_scenes(self, run_id: str) -> list[dict[str, Any]]:
         """取一轮归属的所有场景账（chat + sub_agent），供展开看子 Agent 消耗。"""
@@ -149,7 +160,7 @@ class UsageStore:
             """SELECT COALESCE(SUM(prompt_tokens), 0)     AS prompt_tokens,
                       COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
                       COALESCE(SUM(cached_tokens), 0)     AS cached_tokens,
-                      COALESCE(SUM(CASE WHEN scene='chat' THEN 1 ELSE 0 END), 0) AS rounds
+                      COUNT(DISTINCT CASE WHEN scene='chat' THEN COALESCE(run_id,owner_key) END) AS rounds
                FROM usage_records WHERE session_id = ?""",
             (session_id,),
         )
@@ -163,7 +174,7 @@ class UsageStore:
             "completion_tokens": int(t.get("completion_tokens") or 0),
             "cached_tokens": int(t.get("cached_tokens") or 0),
             "rounds": int(t.get("rounds") or 0),
-            "latest": self._row(latest),
+            "latest": self.get_by_runs([latest["run_id"]]).get(latest["run_id"]) if latest and latest["run_id"] else self._row(latest),
         }
 
     def _scene_clause(self, scene: str | None, params: list[Any]) -> str:

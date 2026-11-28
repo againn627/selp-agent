@@ -120,6 +120,7 @@ def run_explore_agent(
         failed = True
         result_buffer.append(f"探索失败: {e}")
 
+    sub_memory.live.close()
     stopped = bool(cancelled and cancelled["value"])
     status = "stopped" if stopped else "error" if failed or not result_buffer else "success"
     final_text = "探索已取消" if stopped else (result_buffer[-1] if result_buffer else "")

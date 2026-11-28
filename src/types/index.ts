@@ -83,6 +83,7 @@ export interface RunInfo {
   id: string
   /** running / completed / cancelled / error；历史数据可能是其他字符串。 */
   status: string
+  attempt_no: number
   error?: string | null
   started_at: number
   finished_at?: number | null
@@ -102,7 +103,6 @@ export interface Message {
   event_ids?: string[]
   tool_result?: string
   tool_call_id?: string
-  turn_id?: string
   created_at?: number
   sub_session_id?: string
   sub_agent_status?: string
@@ -113,6 +113,9 @@ export interface Message {
   /** 子 Agent 的工具结果被后端合到 tool_call 消息上，长度标记也挂在这条上。 */
   tool_result_chars?: number
   /** 该消息所属 run（只有每轮的用户消息会绑定），用于查权威终态。 */
+  attempt_no?: number
+  loading?: boolean
+  client_request_id?: string | null
   run_id?: string | null
 }
 
@@ -258,6 +261,7 @@ export interface ChatBubble {
   /** 这一轮执行失败的原因气泡（持久化在 messages.kind='error'）。 */
   error?: boolean
   /** 用户气泡所属 run：据此查后端权威终态渲染这一轮状态。 */
+  client_request_id?: string | null
   run_id?: string | null
 }
 

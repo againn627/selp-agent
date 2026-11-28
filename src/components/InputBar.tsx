@@ -246,9 +246,18 @@ export default function InputBar() {
     setHasText(false)
     setAttachments([])
     useComposerDraftStore.getState().clear(composerKey)
-    useComposerDraftStore.getState().clear(sessionId)
+    // Keep a durable draft until the idempotent command is acknowledged.
+    useComposerDraftStore.getState().save(sessionId, { text: message, attachments })
     autoResize()
-    void sendMessage(sessionId, message, parts)
+    void sendMessage(sessionId, message, parts).catch(() => {
+      useComposerDraftStore.getState().save(sessionId, { text: message, attachments })
+      if (useSessionStore.getState().currentSessionId !== sessionId) return
+      if (textareaRef.current) textareaRef.current.value = message
+      setHasText(Boolean(message))
+      setAttachments(attachments)
+      setTextareaRevision(value => value + 1)
+      autoResize()
+    })
   }
 
   // 任务结束、切换会话或退出补充模式时收起补充输入区。
@@ -504,7 +513,7 @@ export default function InputBar() {
   }
 
   const handleStop = () => {
-    if (currentSessionId) stopMessage(currentSessionId)
+    if (currentSessionId) void stopMessage(currentSessionId).catch(error => showNotice(error instanceof Error ? error.message : '停止失败', 'error'))
   }
 
   // ─── 语音输入 ───────────────────────────

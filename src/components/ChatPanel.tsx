@@ -11,6 +11,7 @@ import InteractionForms from './InteractionForms'
 import InputBar from './InputBar'
 import * as api from '@/services/api'
 import { runStatusForMessage, type RunInfo } from '@/stores/chatStore'
+import { runPresentation } from '../../shared/runPresentation'
 
 const RETRYABLE_TOOLS = new Set([
   'read_file',
@@ -36,22 +37,17 @@ interface ChatTurn {
 
 function groupIntoTurns(bubbles: ChatBubbleType[], previous: ChatTurn[] = []): ChatTurn[] {
   const turns: ChatTurn[] = []
-  let current: ChatTurn | null = null
-
+  const byRun = new Map<string, ChatTurn>()
   for (const bubble of bubbles) {
-    // 补充消息不算新一轮的开始，仍归属当前轮次。
-    if (bubble.role === 'user' && !bubble.supplement) {
-      current = { id: bubble.id, user: bubble, items: [] }
-      turns.push(current)
-      continue
+    const identity = bubble.run_id || `pending:${bubble.client_request_id || bubble.id}`
+    let turn = byRun.get(identity)
+    if (!turn) {
+      turn = { id: bubble.id, items: [] }
+      byRun.set(identity, turn)
+      turns.push(turn)
     }
-
-    if (!current) {
-      current = { id: bubble.id, items: [] }
-      turns.push(current)
-    }
-
-    current.items.push(bubble)
+    if (bubble.role === 'user' && !bubble.supplement) { turn.user = bubble; turn.id = bubble.id }
+    else turn.items.push(bubble)
   }
 
   // 补页和状态同步不应让所有历史轮次的 memo 失效。
@@ -235,10 +231,10 @@ interface TurnUnit {
   afterSupplement: boolean
 }
 
-function buildTurnUnits(segments: TurnSegment[], active: boolean): TurnUnit[] {
+function buildTurnUnits(segments: TurnSegment[]): TurnUnit[] {
   const units: TurnUnit[] = []
   let seenSupplement = false
-  segments.forEach((segment, index) => {
+  segments.forEach((segment) => {
     if (segment.supplement) {
       units.push({ id: segment.id, supplement: segment.supplement, afterSupplement: false })
       seenSupplement = true
@@ -248,11 +244,10 @@ function buildTurnUnits(segments: TurnSegment[], active: boolean): TurnUnit[] {
     const raw = withoutAgentCalls(segment.items || [])
     const errorText = raw.filter((item) => item.error).map((item) => item.content).join('\n').trim()
     const items = raw.filter((item) => !item.error)
-    const isLast = index === segments.length - 1
     const last = items[items.length - 1]
     // 补充前的助手正文已经是完整回应，照常当答案显示；
     // 只有正在运行的最后一段默认把末条当流式输出处理。
-    const answer = last?.role === 'assistant' && !(active && isLast) ? last : undefined
+    const answer = last?.role === 'assistant' ? last : undefined
     units.push({
       id: segment.id,
       process: answer ? items.slice(0, -1) : items,
@@ -268,14 +263,11 @@ function buildTurnUnits(segments: TurnSegment[], active: boolean): TurnUnit[] {
  * 一轮对话只有一个状态标题：状态、用时、总步骤都按整轮算，
  * 补充只把这一轮切成几段过程，不再各自冒出第二个“已完成”。
  */
-function TurnProcess({ segments, active, paused, stopped, failed, endsWithAnswer, runStatus, usage, startedAt, completedAt, canFork, onFork, canRetry, onRetry }: {
+function TurnProcess({ segments, active, paused, runStatus, usage, startedAt, completedAt, canFork, onFork, canRetry, onRetry }: {
   segments: TurnSegment[]
   active: boolean
   paused: boolean
-  stopped: boolean
-  failed: boolean
-  endsWithAnswer: boolean
-  /** 该轮 run 的权威终态；有值时优先于按消息形态推断的 endsWithAnswer。 */
+  /** 该轮 run 的权威状态；尚未到达时展示同步中。 */
   runStatus: RunInfo | null
   usage?: import('@/types').UsageRecord
   startedAt?: number
@@ -309,7 +301,7 @@ function TurnProcess({ segments, active, paused, stopped, failed, endsWithAnswer
 
   // 这几个派生值原来是渲染期现算：整条时间线每次重渲染都要重新分组建轮、数步骤，
   // 滚一下导航高亮就全量算一遍。segments 来自 memo 化的轮次组件，引用稳定，可以直接缓住。
-  const units = useMemo(() => buildTurnUnits(segments, active), [segments, active])
+  const units = useMemo(() => buildTurnUnits(segments), [segments, active])
   const { steps, failures, errorText, supplements } = useMemo(() => {
     const processItems = units.flatMap((unit) => unit.process || [])
     return {
@@ -344,23 +336,7 @@ function TurnProcess({ segments, active, paused, stopped, failed, endsWithAnswer
     const end = active ? now : completedAt
     if (end && end >= startedAt) elapsed = formatElapsed(end - startedAt)
   }
-  // 权威状态优先：run 终态（completed/cancelled/error）是唯一事实，直接按它渲染，
-  // 不再被本地 active/paused 残留覆盖——这是“执行完还显示处理中/假耗时”的根治点。
-  // 只有 run 仍在 running 或历史数据无 run 时，才用本地即时信号与消息形态推断。
-  const terminalState = runStatus
-    ? (runStatus.status === 'completed' ? '已完成'
-      : runStatus.status === 'cancelled' ? '已停止'
-      : runStatus.status === 'error' ? '执行失败'
-      : null)
-    : null
-  const stateLabel = terminalState
-    ? terminalState
-    : paused ? '已暂停'
-    : stopped ? '已停止'
-    : failed || errorText ? '执行失败'
-    : active || runIsRunning ? '处理中'
-    : !endsWithAnswer ? '已中断'
-    : '已完成'
+  const stateLabel = runPresentation(runStatus, paused).label
 
   return (
     <>
@@ -411,7 +387,7 @@ function TurnProcess({ segments, active, paused, stopped, failed, endsWithAnswer
           </Fragment>
         )
       })}
-      {!active && (errorText || canRetry) && (
+      {!active && (canRetry || (runStatus?.status === 'error' && errorText)) && (
         <div className="turn-error" role="status">
           <span className="turn-error__text">{errorText || '这一轮没有正常结束，可以重试继续。'}</span>
           {canRetry && (
@@ -427,9 +403,7 @@ interface TurnSectionProps {
   turn: ChatTurn
   active: boolean
   paused: boolean
-  stopped: boolean
-  failed: boolean
-  /** 该轮 run 的权威终态（由用户消息的 run_id 查得）；历史数据可能为空。 */
+  /** 该轮 run 的权威状态；尚未同步到时为空。 */
   runStatus: RunInfo | null
   /** 该轮的 token 用量（按用户消息 run_id 查得）。 */
   usage?: import('@/types').UsageRecord
@@ -450,7 +424,7 @@ interface TurnSectionProps {
  * 不去重建几百个轮次的 DOM 与派生数据。
  */
 const TurnSection = memo(function TurnSection({
-  turn, active, paused, stopped, failed, runStatus, usage, canEdit, flash, isLastTurn, change, sessionId, registerTurn, onFork, onEdit, onRetry,
+  turn, active, paused, runStatus, usage, canEdit, flash, isLastTurn, change, sessionId, registerTurn, onFork, onEdit, onRetry,
 }: TurnSectionProps) {
   const segments = useMemo(() => segmentTurn(turn.items), [turn.items])
   const lastItem = turn.items[turn.items.length - 1]
@@ -458,22 +432,9 @@ const TurnSection = memo(function TurnSection({
     () => [...turn.items].reverse().find((item) => item.role === 'assistant' && !item.error && item.content.trim()),
     [turn.items],
   )
-  // 这一轮是否以最终答复结尾：最后一条是有内容、非错误、已结束的助手正文。
-  // 停在工具调用/工具结果、失败、停止或半截文本的轮次都算未正常结束，可以重试。
-  const endsWithAnswer = Boolean(
-    lastItem
-    && lastItem.role === 'assistant'
-    && !lastItem.error
-    && !lastItem.loading
-    && lastItem.content?.trim(),
-  )
-  // 重试只认权威状态：有 run 终态时，仅 cancelled/error 可重试；completed 一律不给，
-  // 避免“正常完成但停在工具上”被 endsWithAnswer 误判成可重试。历史数据无 run 时回退旧判据。
-  const canRetry = !active && isLastTurn && (
-    runStatus
-      ? (runStatus.status === 'cancelled' || runStatus.status === 'error')
-      : !endsWithAnswer
-  )
+  // A pending message can precede its run event. Absence is not a failure.
+  const canRetry = !active && isLastTurn && runPresentation(runStatus).canRetry
+
   return (
     <section
       className={`chat-turn ${flash ? 'chat-turn--flash' : ''}`}
@@ -491,9 +452,6 @@ const TurnSection = memo(function TurnSection({
         segments={segments}
         active={active}
         paused={paused && active}
-        stopped={stopped}
-        failed={failed}
-        endsWithAnswer={endsWithAnswer}
         runStatus={runStatus}
         usage={usage}
         startedAt={turn.user?.created_at}
@@ -899,7 +857,7 @@ export default function ChatPanel() {
 
   // 重试也包一层保住引用稳定：它会直接透传给 memo 化的每一轮。
   const retryLastTurn = useCallback(() => {
-    if (currentSessionId) void retryMessage(currentSessionId)
+    if (currentSessionId) void retryMessage(currentSessionId).catch(() => undefined)
   }, [currentSessionId, retryMessage])
 
   const jumpToTurn = async (messageId: number) => {
@@ -977,7 +935,7 @@ export default function ChatPanel() {
           )}
           <div className="chat-thread">
             {turns.map((turn, index) => {
-              const active = loading && index === turns.length - 1
+              const active = runStatusForMessage(runs, turn.user?.run_id)?.status === 'running'
               const canEdit = Boolean(
                 turn.user?.message_id
                 && !loading
@@ -987,16 +945,8 @@ export default function ChatPanel() {
                 )),
               )
 
-              // 被停止的一轮：当场看 statusText；事后重载会话时 statusText 已回到“就绪”，
-              // 还靠落库工具结果里的 CANCELLED 兜住（仅限没有最终回答的轮次，
-              // 避免把“中途取消某个工具、后来又答完”的正常轮次误标成已停止）。
-              const noAnswer = !turn.items.some((item) => item.role === 'assistant' && !item.error && item.content.trim())
               const lastTurn = index === turns.length - 1
-              const stopped = !active
-                && ((lastTurn && statusText === '已停止')
-                  || (noAnswer && turn.items.some((item) => item.role === 'tool' && item.code === 'CANCELLED')))
-              const failed = !active && !stopped && lastTurn && statusText === '错误'
-              // 权威 run 终态：本轮用户消息绑定的 run。历史消息没绑定时返回 null，回退旧判据。
+              // 只使用本轮 run 的状态；尚未同步到时不推断失败。
               const runStatus = runStatusForMessage(runs, turn.user?.run_id)
               return (
                 <TurnSection
@@ -1004,8 +954,6 @@ export default function ChatPanel() {
                   turn={turn}
                   active={active}
                   paused={paused}
-                  stopped={stopped}
-                  failed={failed}
                   runStatus={runStatus}
                   usage={turn.user?.run_id ? usageByRun[turn.user.run_id] : undefined}
                   canEdit={canEdit}

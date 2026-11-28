@@ -146,6 +146,8 @@ def run_agent_sync(
     返回最终助手文本；过程中通过 callbacks 推送增量事件。
     """
     cb = callbacks or {}
+    if hasattr(memory, "live"):
+        cb = memory.live.callbacks(session_id, cb)
     logger = get_logger("selp_agent.agent.loop")
     if cancelled is None:
         cancelled = {"value": False}
@@ -676,21 +678,25 @@ class AgentRunner:
 
     def start(self) -> None:
         def _target():
-            run_agent_sync(
-                llm=self.llm,
-                tools=self.tools,
-                memory=self.memory,
-                session_id=self.session_id,
-                system_prompt=self.system_prompt,
-                user_input=self.user_input,
-                max_turns=self.max_turns,
-                callbacks=self.callbacks,
-                cancelled=self._cancelled,
-                llm_factory=self.llm_factory,
-                register_sub_agent_llm=self._register_child_llm,
-                unregister_sub_agent_llm=self._unregister_child_llm,
-                supplements=self.supplements,
-            )
+            try:
+                run_agent_sync(
+                    llm=self.llm,
+                    tools=self.tools,
+                    memory=self.memory,
+                    session_id=self.session_id,
+                    system_prompt=self.system_prompt,
+                    user_input=self.user_input,
+                    max_turns=self.max_turns,
+                    callbacks=self.callbacks,
+                    cancelled=self._cancelled,
+                    llm_factory=self.llm_factory,
+                    register_sub_agent_llm=self._register_child_llm,
+                    unregister_sub_agent_llm=self._unregister_child_llm,
+                    supplements=self.supplements,
+                )
+            finally:
+                if hasattr(self.memory, "live"):
+                    self.memory.live.close()
 
         self._thread = threading.Thread(target=_target, daemon=True)
         self._thread.start()

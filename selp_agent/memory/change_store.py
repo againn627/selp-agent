@@ -11,10 +11,16 @@ class ChangeStore:
 
     def save(self, run_id: str, session_id: str, user_message_id: int, changes: list[dict], partial: bool) -> None:
         summary = [{key: item[key] for key in ("path", "status", "added", "deleted", "added_chars", "deleted_chars", "note")} for item in changes]
-        self.db.execute(
-            "INSERT INTO run_changes (run_id, session_id, user_message_id, summary_json, details_json, partial) VALUES (?, ?, ?, ?, ?, ?)",
-            (run_id, session_id, user_message_id, json.dumps(summary, ensure_ascii=False), json.dumps(changes, ensure_ascii=False), int(partial)),
-        )
+        summary_json = json.dumps(summary, ensure_ascii=False)
+        details_json = json.dumps(changes, ensure_ascii=False)
+        with self.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO run_changes (run_id, session_id, user_message_id, summary_json, details_json, partial) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(run_id) DO UPDATE SET summary_json=excluded.summary_json, details_json=excluded.details_json, partial=excluded.partial",
+                (run_id, session_id, user_message_id, summary_json, details_json, int(partial)),
+            )
+            conn.execute("""UPDATE run_attempts SET changes_summary_json=?,changes_details_json=?,changes_partial=?
+                WHERE run_id=? AND attempt_no=(SELECT attempt_no FROM runs WHERE id=?)""",
+                         (summary_json, details_json, int(partial), run_id, run_id))
 
     def list(self, session_id: str) -> list[dict]:
         rows = self.db.fetchall(

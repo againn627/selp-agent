@@ -158,7 +158,7 @@ class BackendApp:
         memory.set_tool_registry(tools)
         return tools
 
-    def create_run(self, session_id: str) -> RunContext:
+    def create_run(self, session_id: str, resume_run_id: str | None = None) -> RunContext:
         session = self.store.sessions.get_session(session_id)
         if not session:
             raise ValueError("会话不存在")
@@ -171,7 +171,7 @@ class BackendApp:
             sid, tokens, estimated=False
         )
         # 提取不再跟随压缩：改成每天 0 点一次 + 启动补漏（jobs._schedule_daily）
-        return self.run_manager.create(project, session_id, memory, tools, llm, model_id, llm_factory)
+        return self.run_manager.create(project, session_id, memory, tools, llm, model_id, llm_factory, resume_run_id=resume_run_id)
 
     def build_system_prompt(self, run: RunContext) -> str:
         return self.build_system_prompt_for_project(run.project, run.memory)

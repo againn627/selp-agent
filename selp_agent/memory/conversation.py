@@ -79,20 +79,18 @@ class ConversationHistory:
               after_message_id: int = 0) -> list[dict[str, Any]]:
         """Find whole turns without loading tool bodies or reasoning into memory."""
         rows = self.store.fetchall(
-            """SELECT id, role, kind, created_at FROM messages
+            """SELECT id, role, kind, created_at, run_id FROM messages
                WHERE session_id = ? AND kind != 'thinking' ORDER BY id""", (session_id,),
         )
         runs = self.store.fetchall(
-            "SELECT status, started_at, finished_at FROM runs WHERE session_id = ? ORDER BY started_at",
+            "SELECT id, status, started_at, finished_at FROM runs WHERE session_id = ? ORDER BY started_at",
             (session_id,),
         )
-        run_starts = [run["started_at"] for run in runs]
-        groups: list[list] = []
+        run_map = {run["id"]: run for run in runs}
+        groups_by_run: dict[str, list] = {}
         for row in rows:
-            if row["role"] == "user" and row["kind"] == "user":
-                groups.append([])
-            if groups:
-                groups[-1].append(row)
+            groups_by_run.setdefault(row["run_id"], []).append(row)
+        groups = list(groups_by_run.values())
         turns = []
         for group in groups:
             visible = [row for row in group if row["id"] > after_message_id
@@ -107,15 +105,13 @@ class ConversationHistory:
             last_answer = answered[-1] if answered else last
             terminal = last_answer["kind"] == "assistant" and last_answer["id"] == group[-1]["id"]
             status = "completed" if terminal else "incomplete"
-            run_index = bisect_right(run_starts, user["created_at"]) - 1
-            if run_index >= 0:
-                run = runs[run_index]
-                if run["finished_at"] is None or run["finished_at"] >= user["created_at"]:
-                    status = run["status"]
+            run = run_map.get(user["run_id"])
+            if run:
+                status = run["status"]
             if last["id"] != group[-1]["id"]:
                 status = "partial"
             turns.append({
-                "turn_id": visible[0]["id"], "start_message_id": visible[0]["id"],
+                "run_id": user["run_id"], "anchor_message_id": visible[0]["id"], "start_message_id": visible[0]["id"],
                 "end_message_id": last["id"], "message_count": len(visible), "status": status,
                 "final_message_id": last_answer["id"] if terminal and status == "completed" else None,
                 "error_message_id": last["id"] if failed else None,
@@ -270,7 +266,7 @@ class ConversationHistory:
             if summary and anchor_message_id <= summary_end:
                 selected, summary_only = [], True
             else:
-                position = bisect_right([turn["turn_id"] for turn in turns], anchor_message_id) - 1
+                position = bisect_right([turn["anchor_message_id"] for turn in turns], anchor_message_id) - 1
                 if position < 0:
                     raise ValueError("该消息没有对应的用户轮次")
                 if direction == "forward":
@@ -281,9 +277,9 @@ class ConversationHistory:
         last = turns.index(selected[-1]) if selected else -1
         result = {
             "session_id": session_id,
-            "previous_turn_id": turns[first - 1]["turn_id"] if selected and first > 0 else None,
-            "next_turn_id": turns[0]["turn_id"] if summary_only and turns else (
-                turns[last + 1]["turn_id"] if selected and last + 1 < len(turns) else None),
+            "previous_message_id": turns[first - 1]["anchor_message_id"] if selected and first > 0 else None,
+            "next_message_id": turns[0]["anchor_message_id"] if summary_only and turns else (
+                turns[last + 1]["anchor_message_id"] if selected and last + 1 < len(turns) else None),
             "background_summary": summary if first == 0 else None,
             "summary_boundary_message_id": summary_end or None,
             "history_start_reached": first == 0,
@@ -317,7 +313,7 @@ class ConversationHistory:
             if row["kind"] == "tool_call":
                 name = row["tool_name"] or "未知工具"
                 counts[name] = counts.get(name, 0) + 1
-        return {"turn_id": turn["turn_id"],
+        return {"anchor_message_id": turn["anchor_message_id"],
                 "messages": f"#{turn['start_message_id']}–#{turn['end_message_id']}",
                 "at": self._timestamp(rows[0]["created_at"]) if rows else "",
                 "tools": counts}
@@ -331,7 +327,7 @@ class ConversationHistory:
         if not extract:
             start = summary_end + 1
         current = [turn for turn in turns if turn["end_message_id"] >= start]
-        first = current[0]["turn_id"] if current else start
+        first = current[0]["anchor_message_id"] if current else start
         prior = [turn for turn in turns if turn["end_message_id"] < first]
         selected, size = [], 0
         for turn in reversed(prior):
@@ -345,7 +341,7 @@ class ConversationHistory:
             "background_summary": summary if len(selected) == len(prior) else None,
             "earlier_turns": [self.render(session_id, turn) for turn in reversed(selected)],
             "new_turns" if extract else "turns": [self.render(session_id, turn) for turn in current],
-            "previous_turn_id": prior[-len(selected) - 1]["turn_id"] if len(selected) < len(prior) else None,
+            "previous_message_id": prior[-len(selected) - 1]["anchor_message_id"] if len(selected) < len(prior) else None,
             "summary_boundary_message_id": summary_end or None,
             "history_start_reached": len(selected) == len(prior),
         }
@@ -502,7 +498,7 @@ class ConversationHistory:
             "scope": f"消息 #1–#{scope_end}",
             "total": len(turns),
             "results": [
-                {"turn_id": turn["id"], "preview": turn["content"][:80]}
+                {"anchor_message_id": turn["id"], "preview": turn["content"][:80]}
                 for turn in turns[offset:offset + limit]
             ],
             "next_offset": offset + limit if offset + limit < len(turns) else None,
@@ -564,7 +560,7 @@ class ConversationHistory:
             snippet = self._snippet(str(row["content"] or ""), [term for term, _ in weights])
             if row["kind"] == "supplement":
                 snippet = f"{SUPPLEMENT_PREFIX}{snippet}"
-            results.append({"turn_id": turn_id, "message_id": message_id,
+            results.append({"anchor_message_id": turn_id, "message_id": message_id,
                             "role": row["role"], "kind": row["kind"],
                             "created_at": self._timestamp(row["created_at"]),
                             "snippet": snippet})

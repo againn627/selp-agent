@@ -42,77 +42,16 @@ def get_changes(session_id: str, run_id: str) -> dict:
 
 
 def _enrich_sub_agent(messages: list[dict], sub_memory: SubMemory) -> None:
-    import json
     for item in messages:
-        sub_session_id = item.get("sub_session_id")
-        if not sub_session_id or item.get("tool_name") != "call_agent":
+        sub_id = item.get("sub_session_id")
+        if not sub_id or item.get("kind") != "tool_call":
             continue
-        info = sub_memory.get_session_info(sub_session_id)
+        info = sub_memory.get_session_info(sub_id)
         item["sub_agent_status"] = info["status"]
         item["sub_agent_type"] = info["agent_type"]
-        children: list[dict] = []
-        pending: dict[str, dict] = {}
-        for message in sub_memory.get_messages_since(sub_session_id, result_preview=TOOL_RESULT_PREVIEW_CHARS):
-            kind = message.get("kind") or message.get("role")
-            if kind == "thinking":
-                children.append({
-                    "id": message.get("id"),
-                    "role": "thinking",
-                    "kind": "thinking",
-                    "content": message.get("content", ""),
-                    "created_at": message.get("created_at"),
-                    "attachments": message.get("attachments") or [],
-                })
-            elif kind == "assistant":
-                children.append({
-                    "id": message.get("id"),
-                    "role": "assistant",
-                    "kind": "assistant",
-                    "content": message.get("content", ""),
-                    "created_at": message.get("created_at"),
-                    "attachments": message.get("attachments") or [],
-                    "event_ids": message.get("event_ids") or [],
-                })
-            elif kind == "tool_call":
-                child = {
-                    "id": message.get("id"),
-                    "role": "tool",
-                    "kind": "tool_call",
-                    "content": "",
-                    "tool_name": message.get("tool_name", ""),
-                    "tool_args": json.dumps(message.get("tool_args") or {}, ensure_ascii=False),
-                    "tool_call_id": message.get("tool_call_id", ""),
-                    "created_at": message.get("created_at"),
-                }
-                pending[child["tool_call_id"] or child["tool_name"]] = child
-                children.append(child)
-            elif kind == "tool_result":
-                key = message.get("tool_call_id", "") or message.get("tool_name", "")
-                if key in pending:
-                    pending[key]["tool_result"] = message.get("content", "")
-                    pending[key]["code"] = message.get("code", "OK")
-                    pending[key]["attachments"] = message.get("attachments") or []
-                    # 子 Agent 的工具结果同样被截断，带上完整字符数，前端只显示这个数字。
-                    if message.get("content_chars"):
-                        pending[key]["tool_result_chars"] = message["content_chars"]
-                        # 子 Agent 的结果在 sub_messages 表里，id 与主表不同源，要带 scope 区分。
-                        pending[key]["tool_result_scope"] = "sub"
-                else:
-                    child = {
-                        "id": message.get("id"),
-                        "role": "tool_result",
-                        "kind": "tool_result",
-                        "content": message.get("content", ""),
-                        "tool_name": message.get("tool_name", ""),
-                        "tool_call_id": message.get("tool_call_id", ""),
-                        "created_at": message.get("created_at"),
-                        "code": message.get("code", "OK"),
-                        "attachments": message.get("attachments") or [],
-                    }
-                    if message.get("content_chars"):
-                        child["content_chars"] = message["content_chars"]
-                    children.append(child)
-        item["sub_agent_messages"] = children
+        # Snapshots and live mutations carry the same canonical child messages.
+        # Tool-call/result presentation is handled by each platform's view adapter.
+        item["sub_agent_messages"] = sub_memory.get_messages_since(sub_id, result_preview=TOOL_RESULT_PREVIEW_CHARS)
 
 
 @router.get("/api/sessions/{session_id}/turns")
