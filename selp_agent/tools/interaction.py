@@ -8,8 +8,8 @@ from .status import CODE_CANCELLED, CODE_OK
 
 def register_interaction_tools(registry, backend):
     def wait(seconds: float, reason: str = "", context=None):
-        if not 0 <= seconds <= 60:
-            raise ValueError("单次等待必须在 0 到 60 秒之间")
+        if not 0 <= seconds <= 180:
+            raise ValueError("单次等待必须在 0 到 180 秒之间")
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             if (context or {}).get("cancelled", {}).get("value"):
@@ -17,8 +17,8 @@ def register_interaction_tools(registry, backend):
             time.sleep(min(0.1, max(0, deadline - time.monotonic())))
         return ToolResult(f"已等待 {seconds:g} 秒。请检查目标状态。")
 
-    registry.register(ToolDef("wait", "等待指定秒数（最多60秒），可取消。等待结束不表示目标条件成功。",
-        {"type": "object", "properties": {"seconds": {"type": "number", "minimum": 0, "maximum": 60}, "reason": {"type": "string"}}, "required": ["seconds"], "additionalProperties": False}, wait))
+    registry.register(ToolDef("wait", "等待指定秒数（最多180秒，即3分钟），可取消。等待结束不表示目标条件成功。",
+        {"type": "object", "properties": {"seconds": {"type": "number", "minimum": 0, "maximum": 180}, "reason": {"type": "string"}}, "required": ["seconds"], "additionalProperties": False}, wait))
 
     def request_user_input(title, fields, message="", context=None):
         result = backend.interactions.request(context, title, fields, message)
