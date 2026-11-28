@@ -106,7 +106,7 @@ function MessageMeta({ item, canEdit, onEdit, canFork, onFork, minimal, speechEn
           {copied && <span>已复制</span>}
         </button>
       )}
-      {speechEnabled && onSpeak && item.text && (
+      {!minimal && speechEnabled && onSpeak && item.text && (
         <button
           className={`message-meta__btn message-meta__btn--speak ${speakBusy ? 'message-meta__btn--speak-active' : ''}`}
           onClick={() => { if (speakBusy) stopSpeaking(); else onSpeak(item.text, speakKey) }}
@@ -361,6 +361,7 @@ function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onRetry, runs
   // Execution state comes exclusively from the server run.
   const runStatus = runStatusOf(runs, turn.user?.runId)
   const running = runStatus?.status === 'running'
+  const settled = ['completed', 'cancelled', 'error'].includes(runStatus?.status || '')
 
   const segments = useMemo(() => segmentTurnBody(turn.body), [turn.body])
   const units = useMemo(() => buildUnits(segments), [segments, running])
@@ -465,7 +466,7 @@ function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onRetry, runs
             {unit.answer && (
               <div className="bubble bubble--assistant">
                 {unit.answer.text ? <MarkdownContent content={unit.answer.text} /> : phase === 'streaming' ? <span className="typing-dot">正在生成…</span> : null}
-                {unit.answer.text && (
+                {settled && !unit.answer.loading && unit.answer.text && (
                   <MessageMeta
                     item={unit.answer}
                     canEdit={false}

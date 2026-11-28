@@ -1,9 +1,64 @@
 param(
     [Parameter(Mandatory = $true)] [string] $InstallDir,
-    [Parameter(Mandatory = $true)] [string] $AppExecutable
+    [Parameter(Mandatory = $true)] [string] $AppExecutable,
+    [string] $UninstallerExecutable = '',
+    [switch] $CheckFiles,
+    [string] $LogPath = (Join-Path $env:TEMP 'Selp-Agent-install.log')
 )
 
 $ErrorActionPreference = 'Stop'
+
+function Write-InstallLog {
+    param([string] $Message)
+    try { Add-Content -LiteralPath $LogPath -Value "$(Get-Date -Format o) $Message" -Encoding UTF8 } catch { }
+}
+
+function Get-InstalledFileProblem {
+    param([string] $Root, [string] $Uninstaller)
+    if (-not ('SelpInstaller.FileAccess' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+namespace SelpInstaller {
+    public static class FileAccess {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+        public static int DeleteAccessError(string path) {
+            // Request rename/delete access without deleting or modifying anything.
+            using (var handle = CreateFile(path, 0x10000, 7, IntPtr.Zero, 3, 0x80, IntPtr.Zero)) {
+                return handle.IsInvalid ? Marshal.GetLastWin32Error() : 0;
+            }
+        }
+    }
+}
+'@
+    }
+    if (-not (Test-Path -LiteralPath $Root -PathType Container)) { return }
+    foreach ($file in Get-ChildItem -LiteralPath $Root -Recurse -File) {
+        # An uninstaller can run from its own installation directory. NSIS
+        # removes its own image separately; it must not wait on itself here.
+        if ($Uninstaller -and $file.FullName -eq (Join-Path $Root $Uninstaller)) { continue }
+        $code = [SelpInstaller.FileAccess]::DeleteAccessError($file.FullName)
+        if ($code -ne 0 -and $code -ne 2 -and $code -ne 3) {
+            return [pscustomobject]@{ Path = $file.FullName; Code = $code }
+        }
+    }
+}
+
+function Wait-InstalledAppFiles {
+    param([string] $Root, [string] $Uninstaller, [double] $TimeoutSeconds = 20)
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $problem = Get-InstalledFileProblem $Root $Uninstaller
+        if (-not $problem) { return }
+        Write-InstallLog "File not ready: $($problem.Path); Win32=$($problem.Code)"
+        if ($timer.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+            throw "Cannot replace file: $($problem.Path) (Windows error $($problem.Code)). See $LogPath"
+        }
+        Start-Sleep -Milliseconds 500
+    } while ($true)
+}
 
 function Test-InstalledAppProcess {
     param($Candidate, [string] $Root, [string] $Executable)
@@ -91,9 +146,13 @@ function Invoke-InstalledAppShutdown {
 # Dot-sourcing exposes the functions to isolated tests without touching processes.
 if ($MyInvocation.InvocationName -ne '.') {
     try {
+        Write-InstallLog "Checking installation: $InstallDir"
         Invoke-InstalledAppShutdown -Root $InstallDir -Executable $AppExecutable
+        if ($CheckFiles) { Wait-InstalledAppFiles -Root $InstallDir -Uninstaller $UninstallerExecutable }
+        Write-InstallLog "Installation ready: $InstallDir"
         exit 0
     } catch {
+        Write-InstallLog "FAILED: $($_.Exception.Message)"
         Write-Output $_.Exception.Message
         exit 1
     }

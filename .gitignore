@@ -20,6 +20,7 @@ htmlcov/
 !/scripts/prepare-package.mjs
 !/scripts/installer.nsh
 !/scripts/stop-installed-app.ps1
+!/scripts/installer-templates.mjs
 
 # Node / Electron build output
 node_modules/

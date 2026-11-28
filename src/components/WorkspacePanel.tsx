@@ -280,7 +280,7 @@ export default function WorkspacePanel() {
   const projectId = useAppStore(s=>s.currentProjectHashId)||'default'
   const tabs = allTabs.filter(tab=>tab.kind==='file'||browser.tabs.some(web=>web.id===tab.id&&web.projectId===projectId&&web.sessionId===sessionId))
   const [wide,setWide] = useState(false)
-  const [width, setWidth] = useState(()=>Math.max(360,Math.min(960,window.innerWidth-640)))
+  const [width, setWidth] = useState(()=>Math.max(360,Math.min(960,window.innerWidth-720)))
   const [wideWidth, setWideWidth] = useState<number | null>(null)
   const [resizeRevisions,setResizeRevisions] = useState<Record<string,number>>({})
   // 拖拽时关掉宽度过渡，否则面板会追着鼠标慢慢缩、手感发黏。

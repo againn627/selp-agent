@@ -344,7 +344,7 @@ function hideTrayMenu(): void {
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
-    width: 1140, height: 760, minWidth: 760, minHeight: 500,
+    width: 1180, height: 760, minWidth: 760, minHeight: 500,
     title: isDev ? 'Selp Agent · 开发版' : 'Selp Agent',
     icon: isDev ? path.join(__dirname, '../public/icon.png') : path.join(__dirname, '../dist/icon.png'),
     frame: false, show: false,

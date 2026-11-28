@@ -1,8 +1,10 @@
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { patchInstallerTemplates } from './installer-templates.mjs'
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+await patchInstallerTemplates(projectRoot)
 const appDir = path.join(projectRoot, '.packaging', 'app')
 
 await rm(appDir, { recursive: true, force: true })

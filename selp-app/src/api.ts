@@ -54,7 +54,7 @@ function endpoint(path: string): string {
   return `${base}${path}`
 }
 
-async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const headers: Record<string, string> = {}
   const token = getToken()
   if (token) headers.Authorization = `Bearer ${token}`
@@ -63,6 +63,7 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal,
   })
   if (!res.ok) {
     const failure = await res.json().catch(() => null)
@@ -143,11 +144,13 @@ export interface RemoteFile {
   path: string
   name: string
   size?: number
+  cache_key?: string
+  version?: string
   url?: string
 }
 
-export async function openDesktopFile(path: string): Promise<RemoteFile> {
-  const result = await req<RemoteFile>('POST', '/api/fs/open', { path })
+export async function openDesktopFile(path: string, signal?: AbortSignal): Promise<RemoteFile> {
+  const result = await req<RemoteFile>('POST', '/api/fs/open', { path }, signal)
   return { ...result, url: result.url ? endpoint(result.url) : undefined }
 }
 

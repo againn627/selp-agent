@@ -8,6 +8,7 @@ No file copies or persistent registration records are made.
 from __future__ import annotations
 
 import hmac
+import hashlib
 import mimetypes
 import os
 import secrets
@@ -105,6 +106,8 @@ def open_file(body: FileRequest, request: Request) -> dict:
         if kind == 'html':
             url += '/' + quote(target.name, safe='')
         return {'kind': kind, 'path': str(target), 'name': target.name, 'size': info.st_size,
+                'cache_key': hashlib.sha256(os.path.normcase(str(target)).encode('utf-8')).hexdigest(),
+                'version': f'{info.st_mtime_ns}:{info.st_size}',
                 'url': url}
     except PermissionError:
         raise HTTPException(403, '没有权限读取此文件') from None
