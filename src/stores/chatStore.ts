@@ -46,7 +46,7 @@ let bubbleId = 0
 const nextId = () => ++bubbleId
 const chats = new Map<string, SessionChat>()
 const replicas = new Map<string, SessionReplica>()
-let attached: { sessionId: string; off: () => void } | null = null
+const attached = new Map<string, () => void>()
 const submitting = new Set<string>()
 const pausedTargets = new Map<string, { run_id: string; attempt_no: number }>()
 function emptyChat(): SessionChat {
@@ -299,11 +299,13 @@ export const useChatStore = create<ChatState>((set, get) => {
     sync(sessionId)
   }
   const attach = (sessionId: string) => {
-    // Async work for a previous session must never take over the visible stream.
-    if (useSessionStore.getState().currentSessionId !== sessionId) return
-    if (attached?.sessionId === sessionId) { replicaFor(sessionId).start(); return }
-    attached?.off()
+    // Running sessions keep their subscription when the user switches away.
+    // sync() alone decides which session may update the visible conversation.
+    const sessions = useSessionStore.getState()
+    if (sessions.currentSessionId !== sessionId && !sessions.sessions.some(s => s.id === sessionId && s.running)) return
+    if (attached.has(sessionId)) { replicaFor(sessionId).start(); return }
     const off = replicaFor(sessionId).subscribe((state, event) => {
+      const previousRuns = chatFor(sessionId).runs
       project(sessionId, state)
       if (event?.type === 'message.upsert' && event.message.kind === 'user') {
         useSessionStore.getState().markSessionTalked(sessionId)
@@ -313,21 +315,30 @@ export const useChatStore = create<ChatState>((set, get) => {
         sync(sessionId)
       }
       if (event?.type === 'signal' && event.signal.type === 'interaction_updated') window.dispatchEvent(new Event('selp-interactions'))
-      if (event?.type === 'run.upsert') {
-        const run = event.run
-        useSessionStore.getState().setSessionRunning(sessionId, run.status === 'running', run.status === 'error' ? 'error' : run.status === 'cancelled' ? 'stopped' : 'completed')
-        if (run.status !== 'running') {
+      if (event?.type === 'run.upsert' || event?.type === 'snapshot') {
+        const ended = state.runs.filter(run => {
+          if (run.status === 'running') return false
+          const previous = previousRuns.find(item => item.id === run.id && item.attempt_no === run.attempt_no)
+          return previous?.status === 'running' || (event.type === 'run.upsert' && event.run.id === run.id
+            && (!previous || previous.status !== run.status))
+        })
+        const lastEnded = ended[ended.length - 1]
+        useSessionStore.getState().setSessionRunning(sessionId, state.runs.some(run => run.status === 'running'),
+          lastEnded ? lastEnded.status === 'error' ? 'error' : lastEnded.status === 'cancelled' ? 'stopped' : 'completed' : undefined)
+        if (ended.length) {
           chatFor(sessionId).changesVersion++
+          sync(sessionId)
           void get().refreshContextTokens(sessionId)
           void useSessionStore.getState().fetchSessions()
-          if (run.status === 'error') {
-            const title = useSessionStore.getState().sessions.find(s => s.id === sessionId)?.title || '会话任务执行失败'
-            window.electronAPI?.notifyTaskFailed(sessionId, title, isSessionWatched(sessionId))
+          for (const run of ended) {
+            const title = useSessionStore.getState().sessions.find(s => s.id === sessionId)?.title || '会话任务'
+            if (run.status === 'completed') window.electronAPI?.notifyTaskCompleted(sessionId, title, isSessionWatched(sessionId))
+            else if (run.status === 'error') window.electronAPI?.notifyTaskFailed(sessionId, title, isSessionWatched(sessionId))
           }
         }
       }
     })
-    attached = { sessionId, off }
+    attached.set(sessionId, off)
   }
   const command = async (sessionId: string, operation: 'messages' | 'retry', body: Record<string, unknown>) => {
     if (submitting.has(sessionId)) return
@@ -534,8 +545,6 @@ export const useChatStore = create<ChatState>((set, get) => {
         project(current, replicaFor(current).view)
         return
       }
-      attached?.off()
-      attached = null
       set({ ...view(emptyChat(), ''), editingMessage: null })
     },
     setStatusText: (text) => {
@@ -545,9 +554,25 @@ export const useChatStore = create<ChatState>((set, get) => {
   }
 })
 
-// Selection owns the visible replica, including changes made by list refreshes
-// and draft creation. Callers no longer have to remember to attach separately.
+// Keep one stream per visible/running session. Reconcile after store callbacks
+// finish, so subscribing to a cached snapshot cannot reenter attachment setup.
+let reconcileQueued = false
+const reconcileSubscriptions = () => {
+  if (reconcileQueued) return
+  reconcileQueued = true
+  queueMicrotask(() => {
+    reconcileQueued = false
+    const state = useSessionStore.getState()
+    const wanted = new Set(state.sessions.filter(session => session.running).map(session => session.id))
+    if (state.currentSessionId) wanted.add(state.currentSessionId)
+    for (const id of wanted) useChatStore.getState().followExternalRun(id)
+    for (const [id, off] of attached) {
+      if (!wanted.has(id) && !submitting.has(id)) { off(); attached.delete(id) }
+    }
+  })
+}
 const offSessionSelection = useSessionStore.subscribe((state, previous) => {
+  if (state.sessions !== previous.sessions || state.currentSessionId !== previous.currentSessionId) reconcileSubscriptions()
   if (state.currentSessionId === previous.currentSessionId) return
   if (state.currentSessionId) void useChatStore.getState().loadMessages(state.currentSessionId)
   else useChatStore.getState().clearBubbles()
@@ -555,6 +580,6 @@ const offSessionSelection = useSessionStore.subscribe((state, previous) => {
 
 import.meta.hot?.dispose(() => {
   offSessionSelection()
-  attached?.off()
-  attached = null
+  for (const off of attached.values()) off()
+  attached.clear()
 })

@@ -79,7 +79,7 @@ export default function App() {
       if (type === 'resync' || type === 'config.changed' || type.startsWith('project.')) {
         void useAppStore.getState().fetchAll()
       }
-      if (type.startsWith('session.') || type.startsWith('run.') || type.startsWith('message.')) {
+      if (type === 'resync' || type.startsWith('session.') || type.startsWith('run.') || type.startsWith('message.')) {
         void useSessionStore.getState().fetchSessions().then(() => {
           // 全局事件刷新侧栏；内容和回退始终由当前会话的有序事件流处理。
           const relevant = type === 'run.started' || type === 'message.created'
