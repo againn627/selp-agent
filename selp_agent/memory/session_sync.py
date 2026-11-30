@@ -60,6 +60,8 @@ class SessionSync:
                 conn.execute("DELETE FROM session_sync_state WHERE session_id=? AND key=?", (session_id, "supplement:" + signal["id"]))
             elif kind == "paused":
                 conn.execute("INSERT OR REPLACE INTO session_sync_state VALUES (?, 'paused', ?)", (session_id, json.dumps(signal)))
+            elif kind == "stopping":
+                conn.execute("INSERT OR REPLACE INTO session_sync_state VALUES (?, 'stopping', ?)", (session_id, json.dumps(signal)))
         self.notify()
 
     def head(self, session_id):

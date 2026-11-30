@@ -4,11 +4,13 @@ import base64
 import json
 import subprocess
 import tempfile
+import time
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from .base import ToolDef, ToolRegistry, ToolResult
 from ..config import resolve_project_path
+from ..process_utils import popen_group_options, terminate_process_tree
 
 # ripgrep 二进制路径（项目自带，无需用户安装）
 _VENDOR_DIR = Path(__file__).parent.parent / "vendor"
@@ -164,9 +166,11 @@ def _result_page(entries: Iterable[dict], *, root: Path, pattern: str, mode: str
 def _run_search(args: list[str], root: Path, *, pattern: str, mode: str,
                 offset: int, head_limit: int, include_hidden: bool, respect_ignore: bool,
                 search_path: Path | None = None, use_default_exclude: bool = True,
-                exclude: str | None = None) -> ToolResult:
+                exclude: str | None = None, cancelled=None) -> ToolResult:
     if offset < 0 or not 1 <= head_limit <= _MAX_PAGE_SIZE:
         return ToolResult.error("offset 必须 >= 0，head_limit 必须在 1 到 500 之间。", "INVALID_ARGUMENT")
+    if cancelled and cancelled.get("value"):
+        return ToolResult("搜索已停止", code="CANCELLED")
     flags = ["--color", "never", "--sort", "path"]
     if include_hidden:
         flags.append("--hidden")
@@ -199,10 +203,22 @@ def _run_search(args: list[str], root: Path, *, pattern: str, mode: str,
         # Spool rg output instead of accumulating an entire repository search in
         # memory. Only the requested, bounded page is returned to the model.
         with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
-            result = subprocess.run(
+            process = subprocess.Popen(
                 [_rg_bin(), *flags, *args], cwd=str(root), stdout=output, stderr=errors,
-                timeout=60, creationflags=_SUBPROCESS_CREATION_FLAGS,
+                **popen_group_options(),
             )
+            deadline = time.monotonic() + 60
+            try:
+                while process.poll() is None:
+                    if cancelled and cancelled.get("value"):
+                        return ToolResult("搜索已停止", code="CANCELLED")
+                    if time.monotonic() >= deadline:
+                        raise subprocess.TimeoutExpired(process.args, 60)
+                    time.sleep(.05)
+            finally:
+                if process.poll() is None:
+                    terminate_process_tree(process)
+            result = process
             if result.returncode not in (0, 1):
                 errors.seek(0)
                 detail = errors.read(8000).decode("utf-8", errors="replace").strip()
@@ -240,7 +256,8 @@ def _glob_files(pattern: str, path: str = ".", offset: int = 0, head_limit: int 
     return _run_search(["--files", "--glob", pattern, "--", "."], p,
                        pattern=pattern, mode="files_with_matches", offset=offset, head_limit=head_limit,
                        include_hidden=include_hidden, respect_ignore=respect_ignore,
-                       use_default_exclude=use_default_exclude, exclude=exclude)
+                       use_default_exclude=use_default_exclude, exclude=exclude,
+                       cancelled=(context or {}).get("cancelled"))
 
 
 def _grep_files(
@@ -303,7 +320,8 @@ def _grep_files(
     return _run_search(args, root, pattern=pattern, mode=output_mode,
                        offset=offset, head_limit=head_limit,
                        include_hidden=include_hidden, respect_ignore=respect_ignore, search_path=p,
-                       use_default_exclude=use_default_exclude, exclude=exclude)
+                       use_default_exclude=use_default_exclude, exclude=exclude,
+                       cancelled=(context or {}).get("cancelled"))
 
 
 def register_search_tools(registry: ToolRegistry) -> None:

@@ -613,8 +613,13 @@ async def _web_fetch(url: str, raw_html: bool = False) -> ToolResult:
         return _fetch_error(error, url, attempts)
 
 
-def _web_fetch_sync(url: str, raw_html: bool = False) -> ToolResult:
-    return asyncio.run(_web_fetch(url, raw_html=raw_html))
+def _web_fetch_sync(url: str, raw_html: bool = False, context=None) -> ToolResult:
+    from ..async_io import cancellable, OperationCancelled
+    cancelled = (context or {}).get("cancelled") or {}
+    try:
+        return asyncio.run(cancellable(_web_fetch(url, raw_html=raw_html), lambda: cancelled.get("value", False)))
+    except OperationCancelled:
+        return ToolResult("网页读取已停止", code="CANCELLED")
 
 
 def register_web_tools(registry: ToolRegistry) -> None:

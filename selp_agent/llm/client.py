@@ -1,12 +1,12 @@
 """LLM 客户端 — openai SDK 封装，支持流式 + 工具调用"""
 
 import json
-import threading
-import time
 from typing import Any
 
 import openai
-from openai import OpenAI
+from openai import AsyncOpenAI
+
+from ..async_io import AsyncIO, OperationCancelled
 
 from ..logging_utils import get_logger
 from .provider import DEFAULT_MAX_TOKENS, cached_prompt_tokens, completion_tokens as usage_completion_tokens
@@ -29,10 +29,8 @@ class LLMClient:
         self.reasoning_effort = reasoning_effort
         self.temperature = temperature
         self.max_tokens = max_tokens
-        self.client = OpenAI(api_key=api_key.strip() or "not-needed", base_url=base_url)
-        self._stream_lock = threading.Lock()
-        self._current_stream = None
-        self._cancel_requested = False
+        self._client_options = {"api_key": api_key.strip() or "not-needed", "base_url": base_url}
+        self._io = AsyncIO()
         self.logger = get_logger("selp_agent.llm.client")
 
     @staticmethod
@@ -68,15 +66,21 @@ class LLMClient:
             self.MAX_RETRIES,
             error,
         )
-        time.sleep(delay)
+        if self._io.cancelled.wait(delay):
+            raise OperationCancelled()
 
     def cancel_current(self):
-        """关闭当前流式响应，尽快中断后续 token 输出。"""
-        with self._stream_lock:
-            self._cancel_requested = True
-            stream = self._current_stream
-        if stream is not None:
-            stream.close()
+        self._io.cancel()
+
+    async def _request(self, kwargs):
+        async with AsyncOpenAI(**self._client_options) as client:
+            response = await client.chat.completions.create(**kwargs)
+            if kwargs.get("stream"):
+                async with response:
+                    async for chunk in response:
+                        yield chunk
+            else:
+                yield response
 
     def chat(self, messages: list[dict], tools: list[dict] | None = None):
         """同步流式调用，yield 事件 dict"""
@@ -99,13 +103,9 @@ class LLMClient:
         if tools:
             kwargs["tools"] = tools
 
-        with self._stream_lock:
-            self._cancel_requested = False
-
         for attempt in range(self.MAX_RETRIES + 1):
-            with self._stream_lock:
-                if self._cancel_requested:
-                    return
+            if self._io.cancelled.is_set():
+                return
             stream = None
             emitted_event = False
             usage_reported = False
@@ -113,14 +113,11 @@ class LLMClient:
             # 累积 tool_calls（流式模式下 delta 是增量）
             tool_calls_map: dict[int, dict] = {}
             try:
-                stream = self.client.chat.completions.create(**kwargs)
-                with self._stream_lock:
-                    self._current_stream = stream
+                stream = self._io.iterate(lambda: self._request(kwargs))
 
                 for chunk in stream:
-                    with self._stream_lock:
-                        if self._cancel_requested:
-                            return
+                    if self._io.cancelled.is_set():
+                        return
 
                     usage = getattr(chunk, "usage", None)
                     if isinstance(usage, dict):
@@ -218,9 +215,8 @@ class LLMClient:
                     )
                 return
             except Exception as error:
-                with self._stream_lock:
-                    if self._cancel_requested:
-                        return
+                if self._io.cancelled.is_set():
+                    return
                 # 部分 OpenAI 兼容服务不支持 stream_options，降级后继续使用流式响应。
                 if "stream_options" in kwargs and isinstance(error, openai.BadRequestError):
                     kwargs.pop("stream_options", None)
@@ -241,12 +237,9 @@ class LLMClient:
                         stream.close()
                     except Exception:
                         pass
-                    with self._stream_lock:
-                        if self._current_stream is stream:
-                            self._current_stream = None
 
     def _reasoning_body(self) -> dict:
-        if "deepseek" in self.model.lower() or "deepseek" in str(self.client.base_url).lower():
+        if "deepseek" in self.model.lower() or "deepseek" in str(self._client_options["base_url"]).lower():
             if self.reasoning_effort in ("none", "off"):
                 return {"thinking": {"type": "disabled"}}
             return {"thinking": {"type": "enabled"}, "reasoning_effort": self.reasoning_effort}
@@ -281,9 +274,11 @@ class LLMClient:
             kwargs["response_format"] = response_format
         for attempt in range(self.MAX_RETRIES + 1):
             try:
-                response = self.client.chat.completions.create(**kwargs)
+                response = next(self._io.iterate(lambda: self._request(kwargs)))
                 break
             except Exception as error:
+                if self._io.cancelled.is_set():
+                    raise OperationCancelled() from None
                 if attempt >= self.MAX_RETRIES or not self._is_retryable_error(error):
                     self.logger.exception("非流式模型调用异常")
                     raise

@@ -942,7 +942,7 @@ export default function InputBar() {
             )}
 
             {loading ? (
-              <button className="input-bar__send input-bar__send--stop" onClick={handleStop} disabled={compacting} title={compacting ? '上下文压缩中' : '停止'} aria-label={compacting ? '上下文压缩中' : '停止'}>
+              <button className="input-bar__send input-bar__send--stop" onClick={handleStop} disabled={statusText === '正在停止…'} title={statusText === '正在停止…' ? '正在停止…' : '停止'} aria-label={statusText === '正在停止…' ? '正在停止…' : '停止'}>
                 <svg width="10" height="10" viewBox="0 0 10 10"><rect width="10" height="10" fill="currentColor"/></svg>
               </button>
             ) : (

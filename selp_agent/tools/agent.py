@@ -65,6 +65,7 @@ def register_agent_tools(registry: ToolRegistry) -> None:
                 cancelled=cancelled,
                 record_usage=context.get("_record_usage"),
                 parent_run_id=context.get("_parent_run_id"),
+                resume_session_id=context.get("resume_sub_session_id"),
             )
         finally:
             if unregister_llm:

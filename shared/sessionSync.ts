@@ -144,6 +144,7 @@ export class SessionReplica {
         if (!old || old.attempt_no <= run.attempt_no) this.runs.set(run.id, run)
         if (run.status !== 'running') {
           this.signals.delete('paused')
+          this.signals.delete('stopping')
           this.signals.delete('compact')
           for (const key of this.signals.keys()) if (key.startsWith('supplement:')) this.signals.delete(key)
         }
@@ -180,6 +181,7 @@ export class SessionReplica {
     if (kind === 'supplement_received') this.signals.set(`supplement:${signal.id}`, signal)
     else if (['supplement_applied', 'supplement_rejected', 'supplement_withdrawn'].includes(kind)) this.signals.delete(`supplement:${signal.id}`)
     else if (kind === 'paused') this.signals.set('paused', signal)
+    else if (kind === 'stopping') this.signals.set('stopping', signal)
     else if (kind === 'compact_start') this.signals.set('compact', signal)
     else if (kind === 'compact_end') this.signals.delete('compact')
   }

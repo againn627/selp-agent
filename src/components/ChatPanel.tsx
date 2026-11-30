@@ -389,9 +389,9 @@ function TurnProcess({ segments, active, paused, runStatus, usage, startedAt, co
       })}
       {!active && (canRetry || (runStatus?.status === 'error' && errorText)) && (
         <div className="turn-error" role="status">
-          <span className="turn-error__text">{errorText || '这一轮没有正常结束，可以重试继续。'}</span>
+          <span className="turn-error__text">{errorText || (runStatus?.status === 'cancelled' ? '任务已停止，可以继续。' : '这一轮没有正常结束，可以重试继续。')}</span>
           {canRetry && (
-            <button type="button" className="turn-error__retry" onClick={onRetry} title="沿本轮上下文继续请求">重试</button>
+            <button type="button" className="turn-error__retry" onClick={onRetry} title="沿本轮上下文继续执行未完成的任务">{runStatus?.status === 'cancelled' ? '继续' : '重试'}</button>
           )}
         </div>
       )}

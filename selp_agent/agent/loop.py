@@ -25,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
 from ..logging_utils import get_logger
-from ..llm.provider import ModelProvider
+from ..llm.provider import DEFAULT_MAX_TOKENS, ModelProvider
 from ..llm.vision import render_content
 from ..timefmt import with_timestamp
 from ..memory.citation import MemoryCitationStream, citation_ids, existing_event_ids
@@ -58,9 +58,21 @@ PARALLEL_READ_TOOLS = frozenset({
 
 
 # 安全上限，防止异常情况下无限循环
+MAX_OUTPUT_RECOVERIES = 2
+
+
 class _StopLoop(Exception):
     """内部哨兵：正常结束循环"""
-    pass
+    def __init__(self, text: str = ""):
+        super().__init__(text)
+        self.text = text
+
+
+class _OutputLimit(Exception):
+    def __init__(self, text: str, tool_call_truncated: bool):
+        super().__init__("模型输出达到上限")
+        self.text = text
+        self.tool_call_truncated = tool_call_truncated
 
 
 def _format_error(e: Exception) -> str:
@@ -152,9 +164,26 @@ def run_agent_sync(
     if cancelled is None:
         cancelled = {"value": False}
 
+    limit = getattr(llm, "max_tokens", DEFAULT_MAX_TOKENS)
+    system_prompt += f"\n单次输出上限为 {limit} tokens（含工具参数）。请留足余量，长内容分批输出或分批写入。"
+    output_prefixes: list[str] = []
+    finished_callback = cb.get("finished")
+    cb = {**cb, "finished": lambda text: _emit(finished_callback, "".join(output_prefixes) + text)}
+    output_recoveries = 0
+    recovery_hint: str | None = None
     messages: list[dict] = []
 
     try:
+        if cancelled.get("value"):
+            return ""
+        if not is_sub_agent and getattr(memory, "attempt_no", 1) > 1:
+            from .resume import resume_children
+            resume_children(memory, tools, session_id, cb, cancelled, llm_factory,
+                            register_sub_agent_llm, unregister_sub_agent_llm)
+            if cancelled.get("value"):
+                return ""
+            system_prompt += ("\n这是同一任务停止或失败后的继续执行。复用已有工具结果，不重复已完成步骤。"
+                              "被中断的命令不代表回滚：重新执行写入或其他有副作用的操作前，先检查实际结果。")
         memory.on_compact_start = lambda: _emit(cb.get("compact_start"))
         memory.on_compact_end = lambda: _emit(cb.get("compact_end"))
 
@@ -165,6 +194,8 @@ def run_agent_sync(
             llm=llm,
         )
     except Exception as e:
+        if cancelled.get("value"):
+            return ""
         logger.exception("上下文构建失败")
         _emit(cb.get("error"), _format_error(e))
         return ""
@@ -218,15 +249,38 @@ def run_agent_sync(
                                     break
                 if delivered and not compacted:
                     messages.extend(_supplement_messages(delivered))
+                if recovery_hint:
+                    messages.append({"role": "user", "content": recovery_hint})
+                    recovery_hint = None
                 turn_final = _execute_turn(
                     llm, tools, memory, session_id, messages, cb, cancelled, logger,
                     is_sub_agent, llm_factory, register_sub_agent_llm, unregister_sub_agent_llm,
                     supplements=supplements,
                 )
                 if turn_final is not None:
-                    final_text = turn_final
+                    final_text = "".join(output_prefixes) + turn_final
                     break
-            except _StopLoop:
+                # A completed tool batch makes preceding prose progress text,
+                # rather than a prefix of the eventual final answer.
+                output_prefixes.clear()
+            except _OutputLimit as truncated:
+                if cancelled.get("value"):
+                    return final_text
+                if output_recoveries >= MAX_OUTPUT_RECOVERIES or (max_turns is not None and turn >= max_turns):
+                    _emit(cb.get("error"), f"模型输出仍达到 Max Tokens 上限（{limit}），已停止自动恢复。请减少单次输出后重试。")
+                    return ""
+                output_recoveries += 1
+                if truncated.text:
+                    messages.append({"role": "assistant", "content": truncated.text})
+                if truncated.tool_call_truncated:
+                    output_prefixes.clear()
+                    recovery_hint = "上一轮输出超限，截断的工具调用未执行。请缩小每次工具参数，分批写入，保留已完成操作。"
+                else:
+                    output_prefixes.append(truncated.text)
+                    recovery_hint = "上一轮输出超限。请从已输出内容之后继续，不重复已有内容；长内容分批输出或分批写入。"
+                logger.info("输出超限，自动恢复: session_id=%s attempt=%s/%s", session_id, output_recoveries, MAX_OUTPUT_RECOVERIES)
+            except _StopLoop as stopped:
+                final_text = "".join(output_prefixes) + stopped.text
                 break
             except Exception as e:
                 if cancelled["value"]:
@@ -393,13 +447,8 @@ def _execute_turn(
                 _persist_assistant(final)
                 if text_started:
                     _emit(cb.get("text_end"))
-                limit = getattr(llm, "max_tokens", None)
-                limit_text = str(limit) if limit else "当前设置"
-                _emit(cb.get("error"),
-                    f"模型输出达到 Max Tokens 上限（{limit_text}），本轮内容可能未完成。"
-                    "请提高 Max Tokens，或将任务拆分后重试。",
-                )
-                raise _StopLoop
+                # Truncated arguments never enter the executable tool batch.
+                raise _OutputLimit(final, bool(tool_calls))
 
             if reason == "tool_calls" and tool_calls:
                 full_text = _finish_text()
@@ -625,7 +674,7 @@ def _execute_turn(
                 _persist_assistant(final)
                 logger.info("Agent 执行结束: final_length=%s", len(final))
                 _emit(cb.get("finished"), final)
-                raise _StopLoop
+                raise _StopLoop(final)
 
     return None
 

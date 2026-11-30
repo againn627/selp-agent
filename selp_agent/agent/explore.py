@@ -36,6 +36,7 @@ def run_explore_agent(
     cancelled: dict[str, bool] | None = None,
     record_usage: Callable | None = None,
     parent_run_id: str | None = None,
+    resume_session_id: str | None = None,
 ) -> ToolResult:
     """运行探索型子 Agent，返回最终文本和执行状态。
 
@@ -47,11 +48,15 @@ def run_explore_agent(
         memory.store,
         project_context=getattr(memory, "project_context", None),
     )
-    sub_session_id = sub_memory.create_session(
-        parent_session_id=session_id,
-        agent_type="explore",
-    )
-    sub_memory.record_user_message(sub_session_id, task)
+    if resume_session_id:
+        row = memory.store.fetchone("SELECT * FROM sub_sessions WHERE id=? AND parent_session_id=? AND agent_type='explore' AND status='stopped'", (resume_session_id, session_id))
+        if not row:
+            return ToolResult.error("子任务已变化，无法继续", "AGENT_FAILED")
+        sub_session_id = resume_session_id
+        sub_memory.update_status(sub_session_id, "running")
+    else:
+        sub_session_id = sub_memory.create_session(parent_session_id=session_id, agent_type="explore")
+        sub_memory.record_user_message(sub_session_id, task)
     result_buffer: list[str] = []
     failed = False
 
@@ -109,7 +114,7 @@ def run_explore_agent(
             memory=sub_memory,
             session_id=sub_session_id,
             system_prompt=EXPLORE_PROMPT,
-            user_input="",
+            user_input=("继续原来的探索任务，复用上面的已完成工具结果，只补齐未完成的工作。" if resume_session_id else ""),
             max_turns=None,
             callbacks=make_callbacks(),
             cancelled=cancelled,

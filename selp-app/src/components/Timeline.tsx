@@ -493,10 +493,10 @@ function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onRetry, runs
           <span className="turn-error__text">
             {waitingInput
               ? '等待填写表单，完成后任务会继续'
-              : errorText || '这一轮没有正常结束，可以重试继续。'}
+              : errorText || (runStatus?.status === 'cancelled' ? '任务已停止，可以继续。' : '这一轮没有正常结束，可以重试继续。')}
           </span>
           {canRetry && (
-            <button type="button" className="turn-error__retry" onClick={onRetry}>重试</button>
+            <button type="button" className="turn-error__retry" onClick={onRetry}>{runStatus?.status === 'cancelled' ? '继续' : '重试'}</button>
           )}
         </div>
       )}

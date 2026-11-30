@@ -6,6 +6,7 @@ provider. This module maintains an independent selp-agent credential.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import threading
@@ -114,6 +115,7 @@ class CodeBuddySession:
     def __init__(self, path: Path = AUTH_PATH):
         self.path = path
         self._lock = threading.RLock()
+        self._identity_lock = threading.Lock()
         self._pending: dict[str, tuple[str, float]] = {}
 
     def _load(self) -> dict[str, Any] | None:
@@ -227,35 +229,44 @@ class CodeBuddySession:
             self.path.unlink(missing_ok=True)
 
     def identity(self) -> dict[str, Any]:
-        with self._lock:
-            data = self._load()
+        return asyncio.run(self.identity_async())
+
+    async def identity_async(self) -> dict[str, Any]:
+        # Thread-shared lock with cancellable waiting across model event loops.
+        while not self._identity_lock.acquire(blocking=False):
+            await asyncio.sleep(.05)
+        try:
+            with self._lock:
+                data = self._load()
             if data is None:
                 raise CodeBuddyError("CodeBuddy 尚未登录，请先在模型设置中登录")
             auth = _object(data["auth"])
             if time.time() >= float(auth.get("expiresAt", 0)) - 60:
                 if time.time() >= float(auth.get("refreshExpiresAt", 0)):
                     raise CodeBuddyError("CodeBuddy 登录已过期，请重新登录")
-                account = _object(data["account"])
                 headers = self._headers(data)
                 headers["X-Refresh-Token"] = auth["refreshToken"]
                 try:
-                    with httpx.Client(timeout=20) as client:
-                        fresh = _envelope(client.post(
+                    async with httpx.AsyncClient(timeout=20) as client:
+                        fresh = _envelope(await client.post(
                             f"{SITES[data['site']]}/v2/plugin/auth/token/refresh", headers=headers,
                         ), "刷新登录")
                 except (httpx.HTTPError, CodeBuddyError) as exc:
                     raise CodeBuddyError("CodeBuddy 登录刷新失败，请稍后重试或重新登录") from exc
                 now = time.time()
-                data["auth"] = {
-                    "accessToken": fresh["accessToken"],
-                    "refreshToken": fresh["refreshToken"],
-                    "expiresAt": now + float(fresh["expiresIn"]),
-                    "refreshExpiresAt": now + float(fresh["refreshExpiresIn"]),
-                    "domain": fresh["domain"],
-                }
-                data["account"] = account
-                self._save(data)
+                with self._lock:
+                    current = self._load()
+                    if current is None or current["auth"] != auth:
+                        raise CodeBuddyError("CodeBuddy 登录已变化，请重试")
+                    data["auth"] = {
+                        "accessToken": fresh["accessToken"], "refreshToken": fresh["refreshToken"],
+                        "expiresAt": now + float(fresh["expiresIn"]),
+                        "refreshExpiresAt": now + float(fresh["refreshExpiresIn"]), "domain": fresh["domain"],
+                    }
+                    self._save(data)
             return data
+        finally:
+            self._identity_lock.release()
 
     @staticmethod
     def _headers(identity: dict[str, Any]) -> dict[str, str]:

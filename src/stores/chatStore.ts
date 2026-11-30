@@ -288,7 +288,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     chat.loading = state.runs.some(run => run.status === 'running') || submitting.has(sessionId)
     chat.hasMoreMessages = state.hasMore
     chat.oldestMessageId = state.messages.find(m => m.id > 0)?.id ?? null
-    chat.statusText = state.error || (state.connection === 'reconnecting' ? '正在恢复连接…' : chat.loading ? '处理中…' : '就绪')
+    chat.statusText = state.error || (state.connection === 'reconnecting' ? '正在恢复连接…' : state.signals.some(signal => signal.type === 'stopping') ? '正在停止…' : chat.loading ? '处理中…' : '就绪')
     chat.paused = state.signals.some(signal => signal.type === 'paused' && signal.value)
     const queued = state.signals.filter(signal => signal.type === 'supplement_received')
     const local = chat.pendingSupplements.filter(item => !item.confirmed && !queued.some(signal => signal.id === item.remoteId))

@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import json
-import threading
-import time
 from typing import Any, Iterator
 
 import httpx
 
 from ...logging_utils import get_logger
+from ...async_io import AsyncIO, OperationCancelled
 from ..provider import DEFAULT_MAX_TOKENS, cached_prompt_tokens, completion_tokens as usage_completion_tokens
 from .session import CodeBuddyError, IDE_USER_AGENT, SITES, session
 
@@ -30,11 +29,11 @@ class _TransientError(CodeBuddyError):
     """传输层抖动（超时、连接中断、服务端 5xx）：尚未产出内容时可以重试。"""
 
 
-def _events(response: httpx.Response) -> Iterator[str]:
+async def _events(response: httpx.Response):
     """Read SSE data records; an unfinished stream is never a successful reply."""
     data: list[str] = []
     done = False
-    for line in response.iter_lines():
+    async for line in response.aiter_lines():
         if line == "":
             if data:
                 payload = "\n".join(data)
@@ -86,17 +85,34 @@ class CodeBuddyClient:
         self.reasoning_effort = reasoning_effort
         self.temperature = temperature
         self.max_tokens = max_tokens
-        self._stream_lock = threading.Lock()
-        self._cancel_requested = False
-        self._current_response: httpx.Response | None = None
+        self._io = AsyncIO()
         self.logger = get_logger("selp_agent.llm.codebuddy")
 
     def cancel_current(self) -> None:
-        with self._stream_lock:
-            self._cancel_requested = True
-            response = self._current_response
-        if response is not None:
-            response.close()
+        self._io.cancel()
+
+    async def _request(self, payload):
+        identity = await session.identity_async()
+        headers = session._headers(identity)
+        headers.update({
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+            "User-Agent": IDE_USER_AGENT,
+            "X-Model-ID": self.model,
+        })
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
+            async with client.stream(
+                "POST", f"{SITES[identity['site']]}/v2/chat/completions",
+                headers=headers, json=payload,
+            ) as response:
+                if response.status_code >= 400:
+                    await response.aread()
+                    error = _message_error(response)
+                    if response.status_code >= 500:
+                        raise _TransientError(f"CodeBuddy 服务异常（HTTP {response.status_code}）：{error}") from error
+                    raise error
+                async for record in _events(response):
+                    yield record
 
     def _generate(
         self,
@@ -107,16 +123,19 @@ class CodeBuddyClient:
     ) -> Iterator[dict]:
         """网络抖动时重试；已经吐出内容就绝不重放，避免前端收到重复文本。"""
         for attempt in range(MAX_RETRIES + 1):
+            if self._io.cancelled.is_set():
+                return
             produced = False
             try:
                 for event in self._stream_once(messages, tools, temperature, max_tokens):
                     produced = True
                     yield event
                 return
+            except OperationCancelled:
+                return
             except _TransientError as exc:
-                with self._stream_lock:
-                    if self._cancel_requested:
-                        return
+                if self._io.cancelled.is_set():
+                    return
                 if produced or attempt >= MAX_RETRIES:
                     # 对外仍是 CodeBuddyError，文案保持原样，界面照样显示根因。
                     raise CodeBuddyError(str(exc)) from exc
@@ -125,10 +144,10 @@ class CodeBuddyClient:
                     "CodeBuddy 请求失败，%.0f 秒后重试 (%s/%s): %s",
                     delay, attempt + 1, MAX_RETRIES, exc,
                 )
-                time.sleep(delay)
-                with self._stream_lock:
-                    if self._cancel_requested:
-                        return
+                if self._io.cancelled.wait(delay):
+                    return
+                if self._io.cancelled.is_set():
+                    return
 
     def _stream_once(
         self,
@@ -137,14 +156,6 @@ class CodeBuddyClient:
         temperature: float,
         max_tokens: int,
     ) -> Iterator[dict]:
-        identity = session.identity()
-        headers = session._headers(identity)
-        headers.update({
-            "Content-Type": "application/json",
-            "Accept": "text/event-stream",
-            "User-Agent": IDE_USER_AGENT,
-            "X-Model-ID": self.model,
-        })
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -157,80 +168,62 @@ class CodeBuddyClient:
             payload["reasoning_effort"] = self.reasoning_effort
         if tools:
             payload["tools"] = tools
-        with self._stream_lock:
-            self._cancel_requested = False
         tool_calls: dict[int, dict[str, Any]] = {}
         finish: str | None = None
         usage: int | None = None
         cached: int | None = None
         completion: int | None = None
         try:
-            with httpx.Client(timeout=HTTP_TIMEOUT) as client:
-                with client.stream(
-                    "POST", f"{SITES[identity['site']]}/v2/chat/completions",
-                    headers=headers, json=payload,
-                ) as response:
-                    if response.status_code >= 400:
-                        response.read()
-                        error = _message_error(response)
-                        if response.status_code >= 500:
-                            raise _TransientError(
-                                f"CodeBuddy 服务异常（HTTP {response.status_code}）：{error}"
-                            ) from error
-                        raise error
-                    with self._stream_lock:
-                        self._current_response = response
-                    for record in _events(response):
-                        with self._stream_lock:
-                            if self._cancel_requested:
-                                return
-                        if record == "[DONE]":
-                            break
-                        try:
-                            chunk = json.loads(record)
-                        except ValueError as exc:
-                            raise CodeBuddyError("CodeBuddy 返回了无效流数据") from exc
-                        if not isinstance(chunk, dict):
+            for record in self._io.iterate(lambda: self._request(payload)):
+                if self._io.cancelled.is_set():
+                    return
+                if record == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(record)
+                except ValueError as exc:
+                    raise CodeBuddyError("CodeBuddy 返回了无效流数据") from exc
+                if not isinstance(chunk, dict):
+                    continue
+                raw_usage = chunk.get("usage")
+                if isinstance(raw_usage, dict) and isinstance(raw_usage.get("prompt_tokens"), int):
+                    usage = raw_usage["prompt_tokens"]
+                    cached = cached_prompt_tokens(raw_usage)
+                    completion = usage_completion_tokens(raw_usage)
+                for choice in chunk.get("choices") or []:
+                    if not isinstance(choice, dict):
+                        continue
+                    delta = choice.get("delta") or {}
+                    if not isinstance(delta, dict):
+                        continue
+                    reasoning = delta.get("reasoning_content") or delta.get("reasoning") or delta.get("thinking")
+                    if isinstance(reasoning, str) and reasoning:
+                        yield {"type": "thinking_delta", "text": reasoning, "reasoning_content": True}
+                    content = delta.get("content")
+                    if isinstance(content, str) and content:
+                        yield {"type": "text_delta", "text": content}
+                    for call in delta.get("tool_calls") or []:
+                        if not isinstance(call, dict):
                             continue
-                        raw_usage = chunk.get("usage")
-                        if isinstance(raw_usage, dict) and isinstance(raw_usage.get("prompt_tokens"), int):
-                            usage = raw_usage["prompt_tokens"]
-                            cached = cached_prompt_tokens(raw_usage)
-                            completion = usage_completion_tokens(raw_usage)
-                        for choice in chunk.get("choices") or []:
-                            if not isinstance(choice, dict):
-                                continue
-                            delta = choice.get("delta") or {}
-                            if not isinstance(delta, dict):
-                                continue
-                            reasoning = delta.get("reasoning_content") or delta.get("reasoning") or delta.get("thinking")
-                            if isinstance(reasoning, str) and reasoning:
-                                yield {"type": "thinking_delta", "text": reasoning, "reasoning_content": True}
-                            content = delta.get("content")
-                            if isinstance(content, str) and content:
-                                yield {"type": "text_delta", "text": content}
-                            for call in delta.get("tool_calls") or []:
-                                if not isinstance(call, dict):
-                                    continue
-                                idx = call.get("index")
-                                if not isinstance(idx, int):
-                                    continue
-                                current = tool_calls.setdefault(idx, {
-                                    "id": "", "type": "function", "function": {"name": "", "arguments": ""},
-                                })
-                                function = call.get("function") or {}
-                                if not isinstance(function, dict):
-                                    function = {}
-                                if isinstance(call.get("id"), str) and call["id"]:
-                                    current["id"] = call["id"]
-                                if isinstance(function.get("name"), str) and function["name"]:
-                                    if not current["function"]["name"]:
-                                        yield {"type": "tool_call_start", "name": function["name"], "tool_call_id": current["id"]}
-                                    current["function"]["name"] = function["name"]
-                                if isinstance(function.get("arguments"), str):
-                                    current["function"]["arguments"] += function["arguments"]
-                            if isinstance(choice.get("finish_reason"), str):
-                                finish = choice["finish_reason"]
+                        idx = call.get("index")
+                        if not isinstance(idx, int):
+                            continue
+                        current = tool_calls.setdefault(idx, {
+                            "id": "", "type": "function", "function": {"name": "", "arguments": ""},
+                        })
+                        function = call.get("function") or {}
+                        if not isinstance(function, dict):
+                            function = {}
+                        if isinstance(call.get("id"), str) and call["id"]:
+                            current["id"] = call["id"]
+                        if isinstance(function.get("name"), str) and function["name"]:
+                            if not current["function"]["name"]:
+                                yield {"type": "tool_call_start", "name": function["name"], "tool_call_id": current["id"]}
+                            current["function"]["name"] = function["name"]
+                        if isinstance(function.get("arguments"), str):
+                            current["function"]["arguments"] += function["arguments"]
+                    if isinstance(choice.get("finish_reason"), str):
+                        finish = choice["finish_reason"]
             if usage is not None:
                 yield {
                     "type": "usage", "prompt_tokens": usage,
@@ -242,9 +235,8 @@ class CodeBuddyClient:
                 raise CodeBuddyError(f"CodeBuddy 结束原因不受支持：{finish}")
             yield {"type": "finish", "reason": finish, "tool_calls": [tool_calls[i] for i in sorted(tool_calls)]}
         except httpx.TimeoutException as exc:
-            with self._stream_lock:
-                if self._cancel_requested:
-                    return
+            if self._io.cancelled.is_set():
+                return
             if isinstance(exc, httpx.ReadTimeout):
                 raise _TransientError(
                     f"CodeBuddy 响应超时（等待 {READ_TIMEOUT_SECONDS} 秒未收到数据），请稍后重试"
@@ -253,15 +245,11 @@ class CodeBuddyClient:
                 f"CodeBuddy 连接超时（{CONNECT_TIMEOUT_SECONDS} 秒内未建立连接），请检查网络后重试"
             ) from exc
         except httpx.HTTPError as exc:
-            with self._stream_lock:
-                if self._cancel_requested:
-                    return
+            if self._io.cancelled.is_set():
+                return
             raise _TransientError(
                 f"CodeBuddy 请求失败（{type(exc).__name__}），请检查网络后重试"
             ) from exc
-        finally:
-            with self._stream_lock:
-                self._current_response = None
 
     def chat(self, messages: list[dict], tools: list[dict] | None = None) -> Iterator[dict]:
         yield from self._generate(messages, tools, self.temperature, self.max_tokens)
@@ -286,4 +274,6 @@ class CodeBuddyClient:
                     "cached_tokens": event.get("cached_tokens"),
                     "completion_tokens": event.get("completion_tokens"),
                 })
+        if self._io.cancelled.is_set():
+            raise OperationCancelled()
         return "".join(parts)

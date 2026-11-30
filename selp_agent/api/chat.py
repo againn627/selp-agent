@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from contextlib import contextmanager
 from ..attachments import AttachmentError, store_image
+from ..async_io import OperationCancelled
 from ..llm.vision import IMAGE_EXTENSIONS
 from ..llm.vision_image import MAX_IMAGES_PER_MESSAGE
 import json
@@ -303,6 +304,8 @@ def _stream_run(
         status = "completed"
         error = ""
         try:
+            if run.cancel_requested:
+                raise OperationCancelled()
             system_prompt = backend.build_system_prompt(run)
             bridge.system_prompt = system_prompt
             plan = run.memory.store.plans.get_current_plan(session_id)
@@ -312,6 +315,8 @@ def _stream_run(
                 plan = None
             if plan_context := build_plan_context(plan):
                 system_prompt += f"\n\n{plan_context}"
+            if run.cancel_requested:
+                raise OperationCancelled()
             runner = run_agent_in_thread(
                 llm=run.llm,
                 llm_factory=run.llm_factory,
@@ -327,7 +332,7 @@ def _stream_run(
             backend.run_manager.attach(run, runner)
             if runner._thread:
                 runner._thread.join()
-            if runner.is_cancelled():
+            if runner.is_cancelled() or run.cancel_requested:
                 status = "cancelled"
                 bridge._put({"type": "cancelled"})
             elif not bridge.terminal:
@@ -337,6 +342,8 @@ def _stream_run(
             elif bridge.error_text:
                 status = "error"
                 error = bridge.error_text
+        except OperationCancelled:
+            status = "cancelled"
         except Exception as exc:
             status = "error"
             error = str(exc)
@@ -528,7 +535,13 @@ def resume_session(session_id: str, req: TargetReq) -> dict[str, Any]:
 @router.post("/api/sessions/{session_id}/cancel")
 def cancel_session(session_id: str, req: TargetReq) -> dict[str, Any]:
     with _target(session_id, req) as (backend, run):
+        run.cancel_requested = True
+        runner = run.runner
         run.supplements.reject_all("cancelled")
-        cancelled = backend.run_manager.cancel_session(session_id)
+        backend.store.sync.emit(session_id, {"type": "signal", "signal": {"type": "stopping", "run_id": run.run_id, "attempt_no": run.attempt_no}})
         events.publish("run.cancel_requested", session_id=session_id)
-        return {"status": "cancelled" if cancelled else "stopping"}
+    # Never wait for a worker while holding the manager lock. The authoritative
+    # terminal status is written only after the main and child workers exit.
+    if runner:
+        runner.cancel(timeout=0)
+    return {"status": "stopping"}
