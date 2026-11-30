@@ -108,20 +108,9 @@ def _read_file(path: str, lines: int = 200, offset: int = 1, column: int = 1, co
         return ToolResult.error(f"读取失败: {e}")
 
 
-def _read_image(path: str = "", paths: list[str] | None = None, merge: bool = True, context=None) -> str | ToolResult:
-    """读一张或多张图片交给模型看。
-
-    - paths 每项可以是本地路径，也可以是 http(s) 图片 URL；path（单张）为兼容旧调用保留；
-    - 一次最多 MAX_IMAGES_PER_MESSAGE 张；默认 merge=True 自动分组（每组最多 6 张）合并成多张，最省 token；
-    - 模型读不清时可传 merge=False 逐张重读原图（未经压缩、最清晰，不合并）。
-    - 内容相同的图会自动去重，回执只列实际发出的图。
-    """
-    from ..llm.vision_image import (
-        MAX_IMAGES_PER_MESSAGE,
-        available as vision_available,
-        merge_images,
-        resize_image,
-    )
+def _read_image(path: str = "", paths: list[str] | None = None, context=None) -> str | ToolResult:
+    """读取原始附件引用；发送时统一按每张 8192 块的预算处理，不合并。"""
+    from ..llm.vision_image import MAX_IMAGES_PER_MESSAGE
 
     sources = [s for s in ([path] if path else []) + list(paths or []) if s]
     if not sources:
@@ -157,34 +146,10 @@ def _read_image(path: str = "", paths: list[str] | None = None, merge: bool = Tr
 
     dedup_note = f"（{dedup_count} 张内容相同已去重）" if dedup_count else ""
 
-    # 没有 Pillow 时无法合并/降分辨率，仍把原图逐张返回，功能不中断。
-    if vision_available() and len(resolved) > 1 and merge:
-        sheets = merge_images([str(p) for p in resolved])
-        if sheets:
-            return ToolResult(
-                f"已读取 {len(resolved)} 张图片{dedup_note}，合并为 {len(sheets)} 张（序号对应原图顺序，"
-                "每组最多 6 张）；如需看清某一张，请用 paths 传单张并设 merge=false 重读原图。",
-                # 打 no_merge：合并图已是最终形态，render_content 不得再合并。
-                attachments=[{"type": "image", "path": str(sheet), "name": f"合并图片{i+1}",
-                              "no_merge": True}
-                             for i, sheet in enumerate(sheets)],
-            )
-
-    # 单张或明确不合并：
-    # - merge=false 是模型"看不清、要看原图"的显式信号，发未压缩原图（no_resize）；
-    # - 其余情况走 resize_image 降分辨率，长边 <=1024。
-    parts = []
-    for p, label in zip(resolved, labels):
-        if not merge:
-            out = p
-        else:
-            out = resize_image(str(p)) if vision_available() else p
-        part = {"type": "image", "path": str(out), "name": label}
-        # 模型显式要求不合并时打标记，render_content 会据此保留逐张发送、不再二次缩放。
-        if not merge:
-            part["no_merge"] = True
-            part["no_resize"] = True
-        parts.append(part)
+    parts = [
+        {"type": "image", "path": str(p), "name": label}
+        for p, label in zip(resolved, labels)
+    ]
     label_text = "已读取图片：" + "，".join(labels)
     return ToolResult(label_text + dedup_note, attachments=parts)
 
@@ -399,14 +364,12 @@ def register_file_tools(registry: ToolRegistry) -> None:
             "读取一张或多张图片并把图片内容交给模型查看。paths 是图片路径数组（最多 30 张），"
             "单张就传只有一个元素的数组；每项均可是本地路径或 http(s) 图片 URL；"
             "PNG/JPEG/WebP/GIF/BMP，单张最大 20 MB。"
-            "默认 merge=true：多张保持比例、带序号、每组最多 6 张自动合并成多张（画布长边<=2048），最省 token；"
-            "若合并后看不清，可传 merge=false 或减少张数逐张重读原图（未经压缩，最清晰）。"
+            "多张图片按顺序逐张发送；每张预算内保留原图，超过 8192 个 32×32 像素块时等比缩小。"
         ),
         parameters={
             "type": "object",
             "properties": {
                 "paths": {"type": "array", "items": {"type": "string"}, "description": "图片路径或 URL 数组，最多 30 张；单张传 [\"xxx\"]"},
-                "merge": {"type": "boolean", "description": "多张时是否合并为一张，默认 true；看不清时传 false 逐张读", "default": True},
             },
             "required": ["paths"],
             "additionalProperties": False,

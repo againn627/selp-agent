@@ -6,17 +6,13 @@ import json
 import os
 from ..logging_utils import get_logger
 from ..llm.vision import render_content
-from ..llm.vision_image import merged_image_count
 from ..timefmt import format_timestamp, with_timestamp
 from .supplement import format_supplement_text
 
 logger = get_logger("selp_agent.agent.context")
 
-# 模型上下文里保留图片的上限，单位是"合并后实际发出的图数"（见 merged_image_count）：
-# 6 张源图合成 1 张，就只占 1 个额度。早先按原始附件数记、上限 5，会和合并机制打架——
-# 发 6 张源图时第 1 张被降级、拼图只剩 5 张，模型问"第六张"就找不到。现在合成算一张、
-# 上限放宽到 10，既不妨碍合并，又能在真正的跨轮历史图堆积时兜底。
-# 降级只发生在构建请求时，数据库和界面仍保留原图。
+# 历史轮次最多保留最近 10 张图片，按消息整组保留；当前用户轮次的图片全部保留。
+# 仅筛选模型请求副本，数据库和界面保留全部原始附件。
 CONTEXT_IMAGE_KEEP = 10
 
 
@@ -153,57 +149,39 @@ def _replace_image_lines(content: str, note: str) -> str:
 
 
 def _offload_old_images(messages: list[dict]) -> list[dict]:
-    """把超出最近 CONTEXT_IMAGE_KEEP 张（合并后口径）的图片降级为文字引用。
-
-    计数口径与 render_content 的合并结果一致：一条消息里的 N 张源图会合成
-    merged_image_count(N) 张图，就占这么多额度。降级以"消息"为单位——一条消息的
-    图片要么全留、要么全降级，绝不拆开，否则会破坏合并、出现"发 6 张拼图只剩 5 张"。
-
-    只改构建请求时的副本，不碰数据库：前端历史气泡仍从 bubble.attachments 渲染原图。
-    """
+    """只淘汰旧轮次图片；最新 user 及其补充、工具结果不占历史额度。"""
     if CONTEXT_IMAGE_KEEP < 0:
         return messages
-
-    # 每条消息按"合并后图数"计额度。
-    counts = [merged_image_count(len(_image_attachment_paths(m))) for m in messages]
-    total_units = sum(counts)
-    if total_units <= CONTEXT_IMAGE_KEEP:
-        return messages
-
-    # 从后往前保留最近的 CONTEXT_IMAGE_KEEP 张（合并后口径）；更早的消息整体降级。
-    keep_units = total_units - CONTEXT_IMAGE_KEEP
-    result: list[dict] = []
-    seen_units = 0
+    current_start = next(
+        (i for i in range(len(messages) - 1, -1, -1)
+         if messages[i].get("kind", messages[i].get("role")) == "user"),
+        0,
+    )
+    remaining = CONTEXT_IMAGE_KEEP
+    result = list(messages)
     offloaded_images = 0
-    for message, units in zip(messages, counts):
-        if units == 0:
-            result.append(message)
-            continue
-
+    for i in range(current_start - 1, -1, -1):
+        message = messages[i]
         paths = _image_attachment_paths(message)
-        if seen_units < keep_units:
-            # 这条消息整体降级：图片附件全部移除，正文换成可重读的文字引用。
-            offloaded_images += len(paths)
-            seen_units += units
-            replacement = dict(message)
-            replacement["attachments"] = [
-                p for p in (message.get("attachments") or [])
-                if not (isinstance(p, dict) and p.get("type") == "image")
-            ]
-            replacement["content"] = _replace_image_lines(
-                message.get("content", "") or "", _render_image_offload_text(paths),
-            )
-            result.append(replacement)
-        else:
-            seen_units += units
-            result.append(message)
-
-    if offloaded_images:
-        logger.info(
-            "历史图片降级为文字引用: offloaded_src=%s keep_units=%s",
-            offloaded_images,
-            CONTEXT_IMAGE_KEEP,
+        if not paths:
+            continue
+        if len(paths) <= remaining:
+            remaining -= len(paths)
+            continue
+        # 最新一组放不下后，更早的组也移出，保留连续的最近图片而非跳组凑数。
+        remaining = 0
+        offloaded_images += len(paths)
+        replacement = dict(message)
+        replacement["attachments"] = [
+            p for p in (message.get("attachments") or [])
+            if not (isinstance(p, dict) and p.get("type") == "image")
+        ]
+        replacement["content"] = _replace_image_lines(
+            message.get("content", "") or "", _render_image_offload_text(paths),
         )
+        result[i] = replacement
+    if offloaded_images:
+        logger.info("历史图片降级为文字引用: offloaded_src=%s keep=%s", offloaded_images, CONTEXT_IMAGE_KEEP)
     return result
 
 
@@ -334,7 +312,7 @@ def build_context(
         # 放在 system 里会得到高于用户陈述的权重，摘要写错时反而压过后续真实用户消息。
         messages.append({"role": "user", "content": notice})
 
-    # 只保留最近 N 张原图；更早的图片附件降级为带路径的文字引用。降级在渲染副本上做，
+    # 当前轮次图片全部保留；旧轮次按额度降级为带路径的文字引用。只改渲染副本，
     # 不改 recent_messages、数据库或前端气泡。
     rendered_messages = _offload_old_images(list(recent_messages or []))
 
@@ -353,7 +331,7 @@ def build_context(
             # 没有时间戳的消息（如子 Agent 临时拼接的输入）不加前缀。
             messages.append({
                 "role": "user",
-                "content": with_timestamp(render_content(content, item.get("attachments"), user_upload=True), item.get("created_at")),
+                "content": with_timestamp(render_content(content, item.get("attachments")), item.get("created_at")),
             })
 
         elif kind == "assistant":

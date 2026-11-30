@@ -12,6 +12,7 @@ from typing import Any, Callable
 import tiktoken
 
 from ..agent.context import build_context
+from ..llm.vision_image import estimate_image_tokens
 from ..config import USER_DATA_DIR, COMPACT_THRESHOLD, KEEP_TOKENS
 from ..logging_utils import get_logger
 from .file_memory import MemoryFileStore
@@ -29,39 +30,11 @@ def _is_turn_start(message: dict[str, Any]) -> bool:
     return message.get("role") == "user" and message.get("kind", "user") == "user"
 
 
-def _count_image_attachments(message: dict[str, Any]) -> int:
-    """消息里实际会发出的图片张数（合并后口径）；图片成本不体现在正文中，须单独记账。
-
-    多张源图会合成 merged_image_count(N) 张图，1~6 张只算 1 张。用与 render_content
-    同一套口径，才能跟实际发送一致——否则"发 6 张合成 1 张"会被误算成 6 张成本。
-    """
-    from ..llm.vision_image import merged_image_count
-    source_count = sum(
-        1
-        for part in (message.get("attachments") or [])
-        if isinstance(part, dict) and part.get("type") == "image"
-    )
-    # 已合并过的图（如 read_image 返回的合并图）带 no_merge 标记，每项是独立一张。
-    has_merged = any(
-        isinstance(part, dict) and part.get("type") == "image" and part.get("no_merge")
-        for part in (message.get("attachments") or [])
-    )
-    return source_count if has_merged else merged_image_count(source_count)
-
-
 # 工具结果持久化阈值：超过此字符数则写入磁盘
 MAX_TOOL_RESULT_CHARS = 50_000
 
 # Skill 注入的 token 上限，超过则只注入名称
 SKILL_MAX_TOKENS = 2000
-
-# 图片的视觉 token 单价。图片挂在 attachments 上，正文只有一句“已读取图片：…”，
-# 不单独记账就等于把整张图的成本算成 0。
-# 旧口径是未经处理的原图（2560×1440）约 3200 token/张。现在所有图片发模型前
-# 会降分辨率到长边 <=1024、多张还会合并成一张，实际视觉 token 大幅下降；
-# 这里按处理后的尺寸取保守单价。张数来自渲染后的 image_url part 数——合并后
-# 多张只算一张，所以预算随合并自动下降，不必单独处理。
-IMAGE_TOKEN_ESTIMATE = 1100
 
 # 幂等工具：同参数重复调用时只保留最后一次结果
 DEDUP_TOOLS = {
@@ -535,19 +508,18 @@ class MemoryManager:
         只累加模型真正会读到的文本内容：各 role 的正文、工具调用的函数名与参数。
         不再把整条消息 json.dumps 后计数——那样会把 role / tool_call_id / 引号 /
         花括号等 JSON 结构外壳也算进去，长会话里可虚高 14% 以上，导致过早压缩。
-        图片不按正文计价，仍按固定单价单独记账。
+        图片按最终尺寸单独估算，不把 base64 当成文本。
         """
         total = 0
-        image_count = 0
         for message in messages:
             content = message.get("content", "")
             if isinstance(content, list):
-                # 多模态正文：文本片段按 text 计数，图片片段只数张数、按单价记账。
+                # 图片与原附件使用相同的尺寸预算和估算函数。
                 for part in content:
                     if not isinstance(part, dict):
                         continue
                     if part.get("type") == "image_url":
-                        image_count += 1
+                        total += estimate_image_tokens(part.get("image_url", {}).get("url", ""))
                     else:
                         text = part.get("text")
                         if isinstance(text, str):
@@ -565,7 +537,7 @@ class MemoryManager:
                     total += len(_tiktoken_enc.encode_ordinary(name))
                 if isinstance(arguments, str):
                     total += len(_tiktoken_enc.encode_ordinary(arguments))
-        return total + image_count * IMAGE_TOKEN_ESTIMATE
+        return total
 
     @staticmethod
     def _truncate_text_tokens(text: str, limit: int) -> str:
@@ -711,30 +683,13 @@ class MemoryManager:
             compacted_dropped=compacted_dropped,
         )
 
-        def text_tokens(message: dict) -> int:
-            content = message.get("content", "")
-            n = 0
-            if isinstance(content, list):
-                for part in content:
-                    if isinstance(part, dict) and isinstance(part.get("text"), str):
-                        n += len(_tiktoken_enc.encode_ordinary(part["text"]))
-            elif isinstance(content, str):
-                n += len(_tiktoken_enc.encode_ordinary(content))
-            for call in message.get("tool_calls") or []:
-                if isinstance(call, dict):
-                    fn = call.get("function") or {}
-                    if isinstance(fn, dict):
-                        n += len(_tiktoken_enc.encode_ordinary(str(fn.get("name") or "")))
-                        n += len(_tiktoken_enc.encode_ordinary(str(fn.get("arguments") or "")))
-            return n
-
         system_tokens = 0
         dialogue_tokens = 0
         for message in messages:
             if message.get("role") == "system":
-                system_tokens += text_tokens(message)
+                system_tokens += self._estimate_prompt_tokens([message])
             else:
-                dialogue_tokens += text_tokens(message)
+                dialogue_tokens += self._estimate_prompt_tokens([message])
 
         tools_tokens = 0
         if self.tool_registry is not None:
@@ -857,7 +812,11 @@ class MemoryManager:
         tokens = max(1, len(_tiktoken_enc.encode_ordinary(content)))
         # 图片挂在 attachments 上，正文只有一句“已读取图片：…”，只看正文会把整张图的
         # 视觉成本算成 0（build_context 渲染后的路径由 _estimate_prompt_tokens 记账）。
-        return tokens + _count_image_attachments(msg) * IMAGE_TOKEN_ESTIMATE
+        return tokens + sum(
+            estimate_image_tokens(part.get("path", ""))
+            for part in (msg.get("attachments") or [])
+            if isinstance(part, dict) and part.get("type") == "image"
+        )
 
     def _clear_old_tool_results(
         self,

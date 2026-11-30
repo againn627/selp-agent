@@ -125,7 +125,7 @@ def _supplement_messages(items: list[dict]) -> list[dict]:
         {
             "role": "user",
             "content": with_timestamp(
-                render_content(format_supplement_text(item["text"]), item.get("attachments"), user_upload=True),
+                render_content(format_supplement_text(item["text"]), item.get("attachments")),
                 item.get("created_at"),
             ),
         }
