@@ -28,7 +28,6 @@ from ..logging_utils import get_logger
 from ..llm.provider import DEFAULT_MAX_TOKENS, ModelProvider
 from ..llm.vision import render_content
 from ..timefmt import with_timestamp
-from ..memory.citation import MemoryCitationStream, citation_ids, existing_event_ids
 from ..tools.base import ToolRegistry, ToolResult
 from ..tools.status import CODE_CANCELLED
 from ..tools.agent import runs_in_parallel
@@ -319,53 +318,19 @@ def _execute_turn(
     thinking_buffer: list[str] = []
     reasoning_content_buffer: list[str] = []
     emitted_text = ""
-    used_event_ids: list[str] = []
-    automatic_memory = getattr(memory, "automatic_memory", False)
-    citation_stream = MemoryCitationStream()
 
     def _stream_text(chunk: str) -> None:
-        """只把可见文本推给 SSE，引用标记（含跨分片的半个标记）扣住。"""
-        nonlocal emitted_text, citation_stream
-        if not automatic_memory:
-            emitted_text += chunk
-            _emit(cb.get("text_delta"), chunk)
-            return
-        visible = citation_stream.push(chunk)
-        if visible:
-            emitted_text += visible
-            _emit(cb.get("text_delta"), visible)
+        """把可见文本推给 SSE。"""
+        nonlocal emitted_text
+        emitted_text += chunk
+        _emit(cb.get("text_delta"), chunk)
 
     def _finish_text() -> str:
-        """用同一个解析结果完成清理和计数；返回可持久化的可见文本。
-
-        每条 assistant 消息都单独解析：中间轮写了引用块也按实际引用计数。
-        """
-        nonlocal emitted_text, used_event_ids, citation_stream
-        used_event_ids = []
-        if not automatic_memory:
-            text = emitted_text
-            emitted_text = ""
-            return text
-        tail = citation_stream.flush()
-        if tail:
-            emitted_text += tail
-            _emit(cb.get("text_delta"), tail)
-        cleaned = emitted_text.rstrip() if citation_stream.blocks else emitted_text
-        cited = citation_ids(citation_stream.blocks)
-        if cited:
-            valid = existing_event_ids(getattr(memory, "events", None), cited)
-            if valid:
-                used_event_ids = valid
-                if raw_cb := cb.get("_raw"):
-                    raw_cb({"type": "memory_used", "event_ids": valid})
-                try:
-                    memory.events.record_use(valid)
-                    logger.info("记录事件记忆引用: session_id=%s event_ids=%s", session_id, ",".join(valid))
-                except Exception:
-                    logger.exception("记录事件记忆引用失败")
+        """返回本轮可持久化的可见文本。"""
+        nonlocal emitted_text
+        text = emitted_text
         emitted_text = ""
-        citation_stream = MemoryCitationStream()
-        return cleaned
+        return text
 
     def _persist_thinking() -> None:
         if thinking_buffer:
@@ -377,7 +342,7 @@ def _execute_turn(
     def _persist_assistant(text: str) -> None:
         if text:
             try:
-                memory.record_assistant_message(session_id, text, event_ids=used_event_ids or None)
+                memory.record_assistant_message(session_id, text)
             except Exception:
                 logger.exception("持久化 assistant 消息失败")
 
@@ -536,6 +501,10 @@ def _execute_turn(
                 # 同一批工具的 tool_call_start 先全推完，再推 tool_call：前端一次收齐，
                 # 整批一起出现，不会看着像在陆续冒新工具。
                 prepared: list[dict[str, Any]] = []
+                # 同批 call_agent 并发上限：只放行前 3 个，其余以错误返回让模型按主题合并重排。
+                # 放在参数错误之后、执行之前，复用现有 error 字段和 record_result 链路。
+                max_call_agents = 3
+                call_agent_seen = 0
                 for tc in tool_calls:
                     function = tc["function"]
                     name = function["name"]
@@ -543,9 +512,17 @@ def _execute_turn(
                     args = json.loads(function["arguments"] or "{}")
                     logger.info("Agent 准备执行工具: name=%s tool_call_id=%s", name, tool_call_id)
                     _emit(cb.get("tool_call_start"), name, tool_call_id)
+                    call_agent_error = ""
+                    if name == "call_agent" and not tool_call_argument_errors.get(tool_call_id):
+                        call_agent_seen += 1
+                        if call_agent_seen > max_call_agents:
+                            call_agent_error = (
+                                f"单次最多派发 {max_call_agents} 个 call_agent，本批第 {call_agent_seen} 个未执行。"
+                                "任务过多容易重复：请把高度相关的查询合并给同一个子 Agent，按主题重新安排后再调用。"
+                            )
                     prepared.append({
                         "name": name, "id": tool_call_id, "args": args,
-                        "error": tool_call_argument_errors.get(tool_call_id, ""),
+                        "error": tool_call_argument_errors.get(tool_call_id, "") or call_agent_error,
                         "parallel": (
                             # run_shell 能否并行取决于命令本身：由模型在调用上标 mode。
                             # 不标就是串行，模型拿不准时退回安全的一侧。
@@ -577,6 +554,7 @@ def _execute_turn(
                     try:
                         tool_context: dict[str, Any] = {
                             "session_id": session_id,
+                            "history_session_id": getattr(memory, "parent_session_id", "") or session_id,
                             "tool_call_id": tool_call_id,
                             "on_event": cb.get("_raw"),
                             "cancelled": cancelled,

@@ -15,10 +15,12 @@ from .live_messages import LiveMessages
 class SubMemory:
     """使用 sub_sessions/sub_messages，避免子 Agent 污染主会话列表。"""
 
-    def __init__(self, store, project_context=None):
+    def __init__(self, store, project_context=None, parent_session_id: str = "", user_instructions: str = ""):
         self.store = store
         self.live = LiveMessages(self, sub=True)
         self.project_context = project_context
+        self.parent_session_id = parent_session_id
+        self.user_instructions = user_instructions
         self.logger = get_logger("selp_agent.memory.sub_manager")
         self.on_compact_start = None
         self.on_compact_end = None
@@ -112,7 +114,8 @@ class SubMemory:
         recent = self.get_messages_since(session_id)
         if user_input:
             recent.append({"role": "user", "kind": "user", "content": user_input})
-        return build_context(system_prompt=system_prompt, user_input="", recent_messages=recent)
+        return build_context(system_prompt=system_prompt, user_input="", recent_messages=recent,
+                             user_instructions=self.user_instructions)
 
     def get_messages_since(self, session_id: str, after_message_id: int = 0,
                            result_preview: int | None = None) -> list[dict[str, Any]]:

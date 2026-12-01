@@ -10,8 +10,8 @@ from ..text_edit import TEXT_EDITS_SCHEMA
 
 def register_memory_tools(registry: ToolRegistry, memory_manager) -> None:
     def read_memory(scope: str) -> str | ToolResult:
-        """读取记忆维护规范、全局记忆或当前项目记忆。"""
-        if scope not in {"rules", "global", "project"}:
+        """读取全局记忆或当前项目记忆。用户指令由用户维护，不在本工具范围。"""
+        if scope not in {"global", "project"}:
             return ToolResult.error(f"未知的记忆范围: {scope}")
         store = memory_manager.file_store
         path = store.path_for(scope)
@@ -33,14 +33,14 @@ def register_memory_tools(registry: ToolRegistry, memory_manager) -> None:
     registry.register(
         ToolDef(
             name="read_memory",
-            description="读取记忆维护规范、全局记忆或当前项目记忆。修改记忆前应先读取 rules 和目标范围。",
+            description="读取全局记忆或当前项目记忆。修改记忆前应先读取目标记忆取得 revision。用户指令已常驻上下文，由用户维护，模型不能修改。",
             parameters={
                 "type": "object",
                 "properties": {
                     "scope": {
                         "type": "string",
-                        "enum": ["rules", "global", "project"],
-                        "description": "rules=维护规范，global=全局记忆，project=当前项目记忆",
+                        "enum": ["global", "project"],
+                        "description": "global=全局记忆，project=当前项目记忆",
                     },
                 },
                 "required": ["scope"],
@@ -52,7 +52,7 @@ def register_memory_tools(registry: ToolRegistry, memory_manager) -> None:
     registry.register(
         ToolDef(
             name="save_memory",
-            description="保存全局或当前项目记忆，content 全文与 edits 片段替换二选一；局部修改优先 edits。先读取 rules 和目标范围，传入读取到的 revision。执行字符限制和原子写入。",
+            description="保存全局或当前项目记忆，content 全文与 edits 片段替换二选一；局部修改优先 edits。先用 read_memory 读取目标范围，传入读取到的 revision。执行字符限制和原子写入。用户指令由用户维护，不能写入。",
             parameters={
                 "type": "object",
                 "properties": {

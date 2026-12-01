@@ -64,9 +64,9 @@ def _message_error(response: httpx.Response) -> CodeBuddyError:
         if not message and isinstance(nested, dict):
             data = nested.get("data")
             message = data.get("msg") if isinstance(data, dict) else None
-    if response.status_code in (401, 403):
+    if not message and response.status_code in (401, 403):
         message = "CodeBuddy 登录已失效，请重新登录"
-    if response.status_code == 429:
+    if not message and response.status_code == 429:
         message = "CodeBuddy 请求过于频繁，请稍后重试"
     return CodeBuddyError(str(message or f"CodeBuddy 请求失败（HTTP {response.status_code}）"))
 

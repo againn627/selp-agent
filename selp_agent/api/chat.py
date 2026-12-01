@@ -157,6 +157,7 @@ class _EventBridge:
         run_id: str | None = None,
         push_sse: bool = False,
         model_ref: str | None = None,
+        extra: dict | None = None,
     ) -> None:
         """把一次模型用量记入账本（按 scene+owner_key 幂等累加）。
 
@@ -206,6 +207,7 @@ class _EventBridge:
                 input_user_tokens=breakdown.get("input_user_tokens"),
                 scene=scene,
                 owner_key=owner_key or (f"{self.run_id}:{self.run.attempt_no}" if scene == "chat" and self.run else None),
+                extra=extra,
             )
         except Exception:
             backend.logger.exception("保存 token 用量失败: scene=%s owner=%s", scene, owner_key or self.run_id)

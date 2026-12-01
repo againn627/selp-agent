@@ -13,12 +13,14 @@ from .loop import run_agent_sync
 logger = get_logger("selp_agent.agent.explore")
 
 EXPLORE_PROMPT = """\
-你是代码探索 Agent。你的任务是为主 Agent 查明指定问题，并提供足以复核的证据。
+你是代码探索 Agent。你的任务是为主 Agent 查明指定问题，并提供足以复核的证据。你只做本地项目探索，无联网能力，无法访问网页或在线文档。
 
 规则：
-- 只使用提供的只读工具，不修改文件。
+- 只使用提供的只读工具（本地文件读取/搜索），不修改文件。
 - 先明确要确认的行为、数值或原因；用 glob_files / grep_files 根据关键词定位候选文件，不盲目扩大检索范围，再有针对性地 read_file。
-- 互不依赖的读取、搜索在同一轮一次全部发出，会并行执行；需要先看结果才能决定下一个路径时，先发这一步再说。
+- 互不依赖的读取、搜索在同一轮一次全部发出，会并行执行；但注意不要盲目读取，以免不必要的token浪费。
+- 只找文件位置时用 glob_files 或 grep_files(output_mode="files_with_matches")；确认实现时才用 content，按命中行读取必要范围，避免反复整文件读取。
+- 任务要求的证据齐全就收口；不要额外全仓巡检，也不要只为增加把握重复同一搜索。
 - 搜索命中只是线索。沿影响结论的入口、调用方、关键分支、配置和返回值继续阅读；范围以回答问题所需为准，避免无关探索。
 - 每项关键发现标注文件路径和行号，并说明相关代码如何支持结论。不要仅凭名称、注释或单个片段推断实际行为。
 - 区分已由代码确认的事实、需要运行验证的推断和未查明之处。工具失败或证据不足时如实报告，不补造结论。
@@ -47,6 +49,8 @@ def run_explore_agent(
     sub_memory = SubMemory(
         memory.store,
         project_context=getattr(memory, "project_context", None),
+        parent_session_id=session_id,
+        user_instructions=memory.file_store.read_instructions(),
     )
     if resume_session_id:
         row = memory.store.fetchone("SELECT * FROM sub_sessions WHERE id=? AND parent_session_id=? AND agent_type='explore' AND status='stopped'", (resume_session_id, session_id))
@@ -87,6 +91,7 @@ def run_explore_agent(
                 run_id=parent_run_id,
                 push_sse=False,
                 model_ref=getattr(llm, "model", None),
+                extra={"kind": "explore"},
             )
 
         return {

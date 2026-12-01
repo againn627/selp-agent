@@ -40,8 +40,6 @@ const DISPLAY: Record<string, ToolDisplay> = {
   read_skill: { label: '读取技能', icon: 'book' },
   read_memory: { label: '读取记忆', icon: 'book' },
   save_memory: { label: '保存记忆', icon: 'wrench' },
-  ask_memory: { label: '查询记忆', icon: 'book' },
-  remember_memory: { label: '提交记忆', icon: 'wrench' },
   history_search: { label: '检索历史', icon: 'search' },
   read_conversation_turns: { label: '读取历史轮次', icon: 'book' },
   read_call_records: { label: '读取调用记录', icon: 'file' },
@@ -55,7 +53,7 @@ const DISPLAY: Record<string, ToolDisplay> = {
  */
 export const RETRYABLE_TOOLS = new Set([
   'read_file', 'read_image', 'list_files', 'glob_files', 'grep_files',
-  'web_fetch', 'read_memory', 'ask_memory', 'read_skill', 'call_agent',
+  'web_fetch', 'read_memory', 'read_skill', 'call_agent',
   'history_search', 'read_conversation_turns', 'read_call_records',
 ])
 
@@ -102,8 +100,6 @@ export function toolSummary(toolName?: string): string {
     read_skill: '读取技能',
     read_memory: '读取记忆',
     save_memory: '保存记忆',
-    remember_memory: '提交记忆',
-    ask_memory: '查询记忆',
     history_search: '检索历史',
     read_conversation_turns: '读取历史轮次',
     read_call_records: '读取调用记录',
@@ -132,7 +128,6 @@ function joinPreview(...values: unknown[]): string {
 }
 
 function formatMemoryScope(scope: unknown): string {
-  if (scope === 'rules') return '维护规范'
   if (scope === 'global') return '全局记忆'
   if (scope === 'project') return '项目记忆'
   return previewValue(scope)

@@ -119,8 +119,6 @@ class MemoryManager:
         project_context: Any | None = None,
         compact_threshold: int = COMPACT_THRESHOLD,
         keep_tokens: int = KEEP_TOKENS,
-        automatic_memory: bool = False,
-        events: Any | None = None,
     ):
         self._owns_store = store is None
         self.store = store or MemoryStore(db_path=db_path)
@@ -131,8 +129,6 @@ class MemoryManager:
         self.project_context = project_context
         self.compact_threshold = compact_threshold
         self.keep_tokens = keep_tokens
-        self.automatic_memory = automatic_memory
-        self.events = events
         self.file_store = MemoryFileStore(project_id=project_id, max_chars=2000)
         self.skill_store = SkillFileStore()
         self.logger = get_logger("selp_agent.memory.manager")
@@ -158,7 +154,7 @@ class MemoryManager:
     def _add_message(self, **kwargs):
         kind = kwargs.get("kind")
         if kind in ("assistant", "thinking"):
-            mid = self.live.final(kind, kwargs.get("content", ""), kwargs.get("event_ids"))
+            mid = self.live.final(kind, kwargs.get("content", ""))
             if mid is not None:
                 return mid
         return self._insert_message(**kwargs)
@@ -190,14 +186,12 @@ class MemoryManager:
         session_id: str,
         content: str,
         llm: Any | None = None,
-        event_ids: list[str] | None = None,
     ) -> int:
         return self._add_message(
             session_id=session_id,
             role="assistant",
             kind="assistant",
             content=content,
-            event_ids=event_ids,
         )
 
     def record_error_message(self, session_id: str, content: str) -> int:
@@ -755,7 +749,8 @@ class MemoryManager:
             session_id, summary_scope_end,
         )
 
-        # 读取文件化长期记忆
+# 读取用户指令（用户维护、常驻、最高优先级）与文件化长期记忆
+        user_instructions = self.file_store.read_instructions()
         global_memory = self.file_store.read("global")
         project_memory = self.file_store.read("project")
 
@@ -778,6 +773,7 @@ class MemoryManager:
             user_input="",
             session_summary=combined_summary_text,
             summary_scope_end=summary_scope_end,
+            user_instructions=user_instructions,
             global_memory=global_memory,
             project_memory=project_memory,
             skills=skills,
@@ -953,7 +949,8 @@ class MemoryManager:
                 return existing_summary.strip()
             return (
                 "（本段历史只有工具调用、记忆查询和推理过程，没有用户提问或助手答复正文；"
-                "需要细节时用 history_search、read_conversation_turns 和 read_call_records 检索原文。）"
+                "需要细节时用 history_search(session='this')、read_conversation_turns(session='this') 和 "
+                "read_call_records(session='this') 检索原文。）"
             )
 
         if existing_summary and existing_summary.strip():
@@ -1020,8 +1017,9 @@ class MemoryManager:
             # 模型返回空正文时不能把空摘要写库，否则摘要注入直接失效、旧摘要也丢了。
             self.logger.warning("摘要模型返回空正文，沿用原摘要")
             return (existing_summary or "").strip() or (
-                "（本段历史的摘要生成失败，仅有工具调用和推理过程；需要细节时用 history_search、"
-                "read_conversation_turns 和 read_call_records 检索原文。）"
+                "（本段历史的摘要生成失败，仅有工具调用和推理过程；需要细节时用 "
+                "history_search(session='this')、read_conversation_turns(session='this') 和 "
+                "read_call_records(session='this') 检索原文。）"
             )
         # 只存正文；展示时的【当前会话摘要】标题与检索提示由 build_context 统一添加。
         return cleaned

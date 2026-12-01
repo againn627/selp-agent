@@ -19,7 +19,15 @@ def _run_explore(**kwargs: Any) -> ToolResult:
     return run_explore_agent(**kwargs)
 
 
-AGENT_TYPES = {"explore": AgentType("parallel", _run_explore)}
+def _run_history(**kwargs: Any) -> ToolResult:
+    from ..agent.history import run_history_agent
+    return run_history_agent(**kwargs)
+
+
+AGENT_TYPES = {
+    "explore": AgentType("parallel", _run_explore),
+    "history": AgentType("parallel", _run_history),
+}
 
 
 def runs_in_parallel(agent_type: str) -> bool:
@@ -35,7 +43,8 @@ def register_agent_tools(registry: ToolRegistry) -> None:
             return ToolResult.error("错误：子 Agent 不能继续调用子 Agent")
         spec = AGENT_TYPES.get(agent_type)
         if spec is None:
-            return ToolResult.error(f"不支持的 agent 类型: {agent_type}，目前仅支持 explore", "INVALID_ARGUMENT")
+            return ToolResult.error(
+                f"不支持的 agent 类型: {agent_type}，目前支持: {', '.join(AGENT_TYPES)}", "INVALID_ARGUMENT")
         if not task:
             return ToolResult.error("错误：task 参数不能为空", "INVALID_ARGUMENT")
 
@@ -74,8 +83,10 @@ def register_agent_tools(registry: ToolRegistry) -> None:
     registry.register(ToolDef(
         name="call_agent",
         description=(
-            "调用子 Agent 执行独立任务。agent_type 决定能力：explore 为只读代码探索，"
-            "返回带文件行号的结论。子 Agent 看不到当前会话，且不能再调用其他 Agent。"
+            "调用子 Agent 执行独立任务。agent_type 决定能力：explore 为只读代码探索（返回带行号的结论，仅本地项目探索、无联网能力），"
+            "history 为跨会话历史汇总（读多会话原文、只返回归纳结论，适合宽泛归纳而非精确定位）。"
+            "子 Agent 看不到当前会话上下文，且不能再调用其他 Agent。"
+            "一次最多派发 3 个 call_agent：高度相关、需要互相参照的查询合并给同一个子 Agent（在 task 里一次列全），只有彼此独立、主题不同的任务才拆成多个；超出 3 个会报错，请按主题合并后重新安排。"
         ),
         parameters={
             "type": "object",

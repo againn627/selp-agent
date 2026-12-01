@@ -41,7 +41,6 @@ const SCENE_META: Record<UsageScene, { label: string; cls: string }> = {
   sub_agent: { label: '子 Agent', cls: 'sub' },
   title: { label: '标题生成', cls: 'title' },
   compact: { label: '上下文压缩', cls: 'compact' },
-  memory: { label: '记忆任务', cls: 'memory' },
 }
 
 function rangeParams(key: RangeKey): { date_from?: string; date_to?: string } {
@@ -52,7 +51,7 @@ function rangeParams(key: RangeKey): { date_from?: string; date_to?: string } {
 }
 
 function sceneOf(s: string): UsageScene {
-  return (['chat', 'sub_agent', 'title', 'compact', 'memory'] as string[]).includes(s) ? s as UsageScene : 'chat'
+  return (['chat', 'sub_agent', 'title', 'compact'] as string[]).includes(s) ? s as UsageScene : 'chat'
 }
 
 /** 每日 token 趋势柱状图：输入/输出堆叠，纯 CSS。 */
@@ -87,14 +86,14 @@ function DailyChart({ days }: { days: UsageDaily[] }) {
   )
 }
 
-/** 场景分布条：五类场景全展示（含 0），点击某行筛选下方明细，再点取消。 */
+/** 场景分布条：四类场景全展示（含 0），点击某行筛选下方明细，再点取消。 */
 function SceneBars({ stats, total, activeScene, onSelect }: {
   stats: UsageSceneStat[]
   total: number
   activeScene: UsageScene | null
   onSelect: (scene: UsageScene | null) => void
 }) {
-  // 后端只返回有数据的场景；补齐五类固定场景，保证占比视图稳定、无数据的场景也可见。
+  // 后端只返回有数据的场景；补齐四类固定场景，保证占比视图稳定、无数据的场景也可见。
   const sumBy = useMemo(() => {
     const m = new Map<UsageScene, number>()
     for (const s of stats) m.set(sceneOf(s.scene), s.prompt_tokens + s.completion_tokens)

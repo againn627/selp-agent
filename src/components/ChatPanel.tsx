@@ -21,7 +21,6 @@ const RETRYABLE_TOOLS = new Set([
   'grep_files',
   'web_fetch',
   'read_memory',
-  'ask_memory',
   'read_skill',
   'call_agent',
   'history_search',
@@ -105,8 +104,6 @@ const TOOL_SUMMARIES: Record<string, string> = {
   read_skill: '读取技能',
   read_memory: '读取记忆',
   save_memory: '保存记忆',
-  remember_memory: '提交记忆',
-  ask_memory: '查询记忆',
   history_search: '检索历史',
   read_conversation_turns: '读取历史轮次',
   read_call_records: '读取调用记录',
@@ -488,7 +485,6 @@ export default function ChatPanel() {
   const messageSessionId = useChatStore((state) => state.messageSessionId)
   const currentSessionId = useSessionStore((state) => state.currentSessionId)
   const draftActive = useNewSessionDraftStore((state) => state.active)
-  const openMemoryActivity = useUIStore((state) => state.openMemoryActivity)
   const memorySourceTarget = useSessionStore((state) => state.memorySourceTarget)
   const clearMemorySourceTarget = useSessionStore((state) => state.clearMemorySourceTarget)
   const searchTarget = useUIStore((state) => state.searchTarget)
@@ -510,13 +506,6 @@ export default function ChatPanel() {
   const flashTimer = useRef(0)
   const [changes, setChanges] = useState<Record<number, api.ChangeSummary>>({})
   const [hoveredTurn, setHoveredTurn] = useState<{ text: string; top: number; left: number } | null>(null)
-  const [memoryNotice, setMemoryNotice] = useState<{ text: string; jobId: string } | null>(null)
-  const memoryJobCursor = useRef(new Map<string, number>())
-  const rememberJobIds = useMemo(() => bubbles
-    .filter((bubble) => bubble.tool_name === 'remember_memory')
-    .map((bubble) => bubble.tool_result?.match(/记忆任务已异步提交（([0-9a-f]{32})）/)?.[1])
-    .filter(Boolean)
-    .join(','), [bubbles])
   const previousTurns = useRef<ChatTurn[]>([])
   const turns = useMemo(() => groupIntoTurns(bubbles, previousTurns.current), [bubbles])
   useEffect(() => { previousTurns.current = turns }, [turns])
@@ -537,37 +526,6 @@ export default function ChatPanel() {
     }).catch(() => undefined)
     return () => { current = false }
   }, [currentSessionId, changesVersion])
-
-  useEffect(() => {
-    if (!currentSessionId) return
-    const sessionId = currentSessionId
-    if (!memoryJobCursor.current.has(sessionId)) memoryJobCursor.current.set(sessionId, Date.now() / 1000)
-    if (messageSessionId !== sessionId || !rememberJobIds) return
-    let disposed = false
-    let timer: number | undefined
-    const check = async () => {
-      try {
-        const result = await api.getMemoryJobNotifications(sessionId, memoryJobCursor.current.get(sessionId) || 0)
-        if (disposed) return
-        if (result.jobs.length) {
-          memoryJobCursor.current.set(sessionId, Math.max(...result.jobs.map((job) => job.updated_at)))
-          const lastJob = result.jobs[result.jobs.length - 1]
-          setMemoryNotice({ text: lastJob.status === 'completed' ? '记忆提取完成' : '记忆提取失败，请稍后重试', jobId: lastJob.id })
-        }
-        if (result.pending) timer = window.setTimeout(() => void check(), 5000)
-      } catch {
-        if (!disposed) timer = window.setTimeout(() => void check(), 15000)
-      }
-    }
-    void check()
-    return () => { disposed = true; window.clearTimeout(timer) }
-  }, [currentSessionId, messageSessionId, rememberJobIds])
-
-  useEffect(() => {
-    if (!memoryNotice) return
-    const timer = window.setTimeout(() => setMemoryNotice(null), 4500)
-    return () => window.clearTimeout(timer)
-  }, [memoryNotice])
 
   const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
     const element = scrollRef.current
@@ -989,7 +947,6 @@ export default function ChatPanel() {
           <span>上下文压缩中</span>
         </div>
       )}
-      {memoryNotice && <button className="chat-memory-notice" onClick={() => openMemoryActivity(memoryNotice.jobId)} title="查看记忆 Agent 执行记录">{memoryNotice.text} · 查看过程</button>}
       <InteractionForms />
       <InputBar />
     </div>

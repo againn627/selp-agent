@@ -185,7 +185,6 @@ class MemoryStore:
                     content TEXT,
                     code TEXT NOT NULL DEFAULT 'OK',
                     attachments TEXT NOT NULL DEFAULT '[]',
-                    event_ids TEXT NOT NULL DEFAULT '[]',
                     tool_name TEXT,
                     tool_args_json TEXT,
                     tool_call_id TEXT,
@@ -293,67 +292,6 @@ class MemoryStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_run_changes_session_id ON run_changes(session_id);
 
-                CREATE TABLE IF NOT EXISTS memory_jobs (
-                    id TEXT PRIMARY KEY,
-                    kind TEXT NOT NULL,
-                    session_id TEXT,
-                    project_id TEXT,
-                    until_message_id INTEGER NOT NULL DEFAULT 0,
-                    task TEXT NOT NULL DEFAULT '',
-                    status TEXT NOT NULL DEFAULT 'queued',
-                    notify_user INTEGER NOT NULL DEFAULT 0,
-                    error TEXT,
-                    created_at REAL NOT NULL,
-                    updated_at REAL NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_memory_jobs_status ON memory_jobs(status, created_at);
-
-                CREATE TABLE IF NOT EXISTS memory_job_steps (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    job_id TEXT NOT NULL REFERENCES memory_jobs(id) ON DELETE CASCADE,
-                    kind TEXT NOT NULL,
-                    content TEXT NOT NULL DEFAULT '',
-                    tool_name TEXT NOT NULL DEFAULT '',
-                    tool_args_json TEXT NOT NULL DEFAULT '',
-                    tool_call_id TEXT NOT NULL DEFAULT '',
-                    created_at REAL NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_memory_job_steps_job_id ON memory_job_steps(job_id, id);
-
-                CREATE TABLE IF NOT EXISTS memory_extraction_state (
-                    session_id TEXT PRIMARY KEY,
-                    last_extracted_message_id INTEGER NOT NULL DEFAULT 0,
-                    event_extracted_message_id INTEGER NOT NULL DEFAULT 0,
-                    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
-                );
-
-                CREATE TABLE IF NOT EXISTS memory_job_state (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS event_steps (
-                    id TEXT PRIMARY KEY,
-                    prev_id TEXT NOT NULL DEFAULT '',
-                    title TEXT NOT NULL,
-                    body TEXT NOT NULL,
-                    keywords_json TEXT NOT NULL,
-                    project_id TEXT NOT NULL DEFAULT '',
-                    session_id TEXT NOT NULL DEFAULT '',
-                    start_message_id INTEGER NOT NULL DEFAULT 0,
-                    end_message_id INTEGER NOT NULL DEFAULT 0,
-                    start_at REAL NOT NULL DEFAULT 0,
-                    end_at REAL NOT NULL DEFAULT 0,
-                    use_count INTEGER NOT NULL DEFAULT 0,
-                    last_used_at REAL,
-                    created_at REAL NOT NULL,
-                    updated_at REAL NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_event_prev ON event_steps(prev_id);
-                CREATE INDEX IF NOT EXISTS idx_event_session
-                    ON event_steps(session_id, start_message_id);
-                CREATE INDEX IF NOT EXISTS idx_event_time ON event_steps(start_at DESC);
-
                 """
             )
             if legacy_usage:
@@ -378,7 +316,6 @@ class MemoryStore:
                 )
             # 旧库补列：表已存在时 CREATE 不会加列。加不上说明已有该列，忽略。
             for statement in (
-                "ALTER TABLE memory_extraction_state ADD COLUMN event_extracted_message_id INTEGER NOT NULL DEFAULT 0",
                 # 每条消息归属的 run：用于按 run 权威终态渲染轮次状态。
                 "ALTER TABLE messages ADD COLUMN run_id TEXT",
             ):

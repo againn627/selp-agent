@@ -8,7 +8,6 @@ import {
   Atom,
   Bot,
   Coins,
-  Brain,
   BookOpen,
   ChevronDown,
   ChevronUp,
@@ -267,8 +266,6 @@ const TOOL_DISPLAY: Record<string, ToolDisplayConfig> = {
   read_skill: { label: '读取技能', icon: BookOpen },
   read_memory: { label: '读取记忆', icon: BookOpen },
   save_memory: { label: '保存记忆', icon: Save },
-  ask_memory: { label: '查询记忆', icon: BookOpen },
-  remember_memory: { label: '提交记忆', icon: Save },
   history_search: { label: '检索历史', icon: Search },
   read_conversation_turns: { label: '读取历史轮次', icon: BookOpen },
   read_call_records: { label: '读取调用记录', icon: FileText },
@@ -290,7 +287,6 @@ function joinPreview(...values: unknown[]): string {
 }
 
 function formatMemoryScope(scope: unknown): string {
-  if (scope === 'rules') return '维护规范'
   if (scope === 'global') return '全局记忆'
   if (scope === 'project') return '项目记忆'
   return previewValue(scope)
@@ -489,12 +485,11 @@ function formatMessageTime(timestamp?: number): string {
   return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
 }
 
-function MessageMeta({ content, timestamp, canEdit, onEdit, eventIds, canFork, onFork, assistant = false, usage }: {
+function MessageMeta({ content, timestamp, canEdit, onEdit, canFork, onFork, assistant = false, usage }: {
   content: string
   timestamp?: number
   canEdit?: boolean
   onEdit?: () => void
-  eventIds?: string[]
   canFork?: boolean
   onFork?: () => void
   assistant?: boolean
@@ -518,10 +513,6 @@ function MessageMeta({ content, timestamp, canEdit, onEdit, eventIds, canFork, o
   return (
     <div className="message-meta">
       <time>{formatMessageTime(timestamp)}</time>
-      {!!eventIds?.length && <span className="message-meta__memory" role="img" aria-label="已引用事件记忆">
-        <Brain size={12} strokeWidth={1.8} aria-hidden="true" />
-        <span>引用记忆</span>
-      </span>}
       <button className="message-meta__copy" onClick={handleCopy} title="复制内容" aria-label="复制内容">
         <span className="message-meta__copy-icon" aria-hidden="true" />
         <span>{copied ? '已复制' : '复制'}</span>
@@ -573,7 +564,7 @@ function ChatBubbleInner({ bubble, showMeta = true, canEdit, onEdit, canFork, on
     return (
       <div className="bubble bubble--assistant">
         <MarkdownContent content={content} className="bubble__text" />
-        {showMeta && !bubble.loading && <MessageMeta content={bubble.content} timestamp={bubble.created_at} eventIds={bubble.event_ids} canFork={canFork} onFork={onFork} usage={usage} assistant />}
+        {showMeta && !bubble.loading && <MessageMeta content={bubble.content} timestamp={bubble.created_at} canFork={canFork} onFork={onFork} usage={usage} assistant />}
       </div>
     )
   }
@@ -708,11 +699,6 @@ function StepList({ steps }: { steps: PlanStep[] }) {
 
 function ToolCard({ bubble }: { bubble: ChatBubbleType }) {
   const [expanded, setExpanded] = useState(false)
-  const openMemoryActivity = useUIStore((state) => state.openMemoryActivity)
-  const memoryTool = bubble.tool_name === 'remember_memory' || bubble.tool_name === 'ask_memory'
-  const memoryJobId = bubble.tool_name === 'remember_memory'
-    ? bubble.tool_result?.match(/记忆任务已异步提交（([0-9a-f]{32})）/)?.[1]
-    : undefined
   // 截断只由后端做：列表只返回前 2000 字符，并带出完整字符数，这里只把事实标出来。
   const truncated = Boolean(bubble.tool_result_chars && bubble.tool_result_chars > (bubble.tool_result?.length || 0))
 
@@ -727,7 +713,6 @@ function ToolCard({ bubble }: { bubble: ChatBubbleType }) {
           {bubble.tool_result && <><span className="process-item__label">结果</span><pre>{bubble.tool_result}</pre></>}
           {truncated && <span className="process-item__truncated">已截断，共 {bubble.tool_result_chars} 字符</span>}
           {bubble.attachments?.length ? <ContentImages parts={bubble.attachments}/> : null}
-          {memoryTool && <button className="process-item__memory-link" onClick={() => openMemoryActivity(memoryJobId)}>查看记忆 Agent 执行记录</button>}
         </div>
       )}
     </div>

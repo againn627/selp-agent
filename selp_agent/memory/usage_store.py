@@ -2,10 +2,10 @@
 
 scene 取值：
 - chat       主对话一轮（run_id = 自己）
-- sub_agent  主轮内子 Agent（记忆查询/探索等），run_id = 父 run，单独成条便于分析
+- sub_agent  主轮内子 Agent（explore 探索 / history 历史汇总），run_id = 父 run，
+             按 extra.kind 细分类型，单独成条便于分析
 - title      会话标题生成（后台，无 run_id）
 - compact    上下文压缩摘要（后台，无 run_id）
-- memory     记忆提取/整理等后台任务（无 run_id）
 
 同一 (scene, owner_key) 多次模型请求 token 累加；上下文拆分是快照，取最近一次。
 run_id 是归属主轮：汇总一轮消耗时 = chat 记录 + 所有 run_id 相同的 sub_agent 记录。
@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-SCENES = ("chat", "sub_agent", "title", "compact", "memory")
+SCENES = ("chat", "sub_agent", "title", "compact")
 
 
 class UsageStore:

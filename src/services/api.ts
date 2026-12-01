@@ -1,4 +1,4 @@
-import type { Session, ProviderConfig, ProviderModel, ActiveModel, ProjectConfig, AppConfig, Skill, AppStatus, Message, MemoryOverview, MemoryScope, MemoryJobRecord, MemoryJobStep, EventMemory, EventMemorySummary, EventMemoryThreadDetail, RuntimeComponentId, RuntimeStatus, CodeBuddyStatus, CodeBuddyCatalogModel, CodeBuddyUsage, ContentPart, ServiceCapability, ServiceConfig, ServiceStatus } from '@/types'
+import type { Session, ProviderConfig, ProviderModel, ActiveModel, ProjectConfig, AppConfig, Skill, AppStatus, Message, MemoryOverview, MemoryScope, MemoryQueryRecord, MemoryQueryStep, RuntimeComponentId, RuntimeStatus, CodeBuddyStatus, CodeBuddyCatalogModel, CodeBuddyUsage, ContentPart, ServiceCapability, ServiceConfig, ServiceStatus } from '@/types'
 
 // 用量类型在此重导出，供 chatStore 以 api.Xxx 形式引用。
 export type { UsageRecord, UsageSummary, UsageDaily } from '@/types'
@@ -305,46 +305,6 @@ export function saveMemory(scope: MemoryScope, content: string, projectId = 'def
   return put(`/api/memories/${scope}?project_id=${encodeURIComponent(projectId)}`, { content, expected_revision: expectedRevision })
 }
 
-export function listEventMemories(query = '', offset = 0, limit = 100, since = '', until = ''): Promise<{ items: EventMemorySummary[]; total: number }> {
-  const params = new URLSearchParams({ query, offset: String(offset), limit: String(limit) })
-  if (since) params.set('since', since)
-  if (until) params.set('until', until)
-  return get(`/api/event-memories?${params.toString()}`)
-}
-export function getEventMemory(id: string): Promise<EventMemory> {
-  return get(`/api/event-memories/${id}`)
-}
-export function getEventThread(id: string, limit = 40): Promise<EventMemoryThreadDetail> {
-  return get(`/api/event-memories/${id}/thread?limit=${limit}`)
-}
-export function createEventMemory(item: Partial<EventMemory>): Promise<EventMemory> {
-  return post('/api/event-memories', item)
-}
-export function saveEventMemory(id: string, item: Partial<EventMemory>): Promise<EventMemory> {
-  return put(`/api/event-memories/${id}`, item)
-}
-export function reconnectEventMemory(id: string, prevId: string): Promise<{ status: string }> {
-  return put(`/api/event-memories/${id}/reconnect`, { prev_id: prevId })
-}
-export function deleteEventMemory(id: string): Promise<{ status: string }> {
-  return del(`/api/event-memories/${id}`)
-}
-export function getMemoryJobNotifications(sessionId: string, after: number): Promise<{ jobs: { id: string; status: string; error?: string; updated_at: number }[]; pending: boolean }> {
-  return get(`/api/sessions/${sessionId}/memory-jobs?after=${after}`)
-}
-
-export function listMemoryJobs(limit = 30, offset = 0): Promise<{ jobs: MemoryJobRecord[] }> {
-  return get(`/api/memory-jobs?limit=${limit}&offset=${offset}`)
-}
-
-export function getMemoryJob(jobId: string): Promise<MemoryJobRecord> {
-  return get(`/api/memory-jobs/${encodeURIComponent(jobId)}`)
-}
-
-export function getMemoryJobSteps(jobId: string, after = 0): Promise<{ steps: MemoryJobStep[] }> {
-  return get(`/api/memory-jobs/${encodeURIComponent(jobId)}/steps?after=${after}`)
-}
-
 // ─── Skill ────────────────────────────────────
 export function listSkills(): Promise<{ skills: Skill[] }> {
   return get('/api/skills')
@@ -527,4 +487,11 @@ export const getUsageRecords = (params: { day?: string; session_id?: string; pro
   for (const [key, value] of Object.entries(params)) if (value !== undefined && value !== '') q.set(key, String(value))
   const suffix = q.toString()
   return get<{ total: number; page: number; page_size: number; records: import('@/types').UsageRecord[] }>(`/api/usage/records${suffix ? '?' + suffix : ''}`)
+}
+
+export function listMemoryQueries(before = 0): Promise<{ records: MemoryQueryRecord[]; has_more: boolean }> {
+  return get(`/api/memory-queries?before=${before}`)
+}
+export function getMemoryQuerySteps(id: number, after = 0): Promise<{ steps: MemoryQueryStep[]; has_more: boolean; outcome: string }> {
+  return get(`/api/memory-queries/${id}/steps?after=${after}`)
 }

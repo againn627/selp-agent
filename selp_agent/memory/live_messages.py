@@ -102,7 +102,7 @@ class LiveMessages:
                     self._publish(conn, mid)
                 self.store.sync.notify()
 
-    def final(self, kind, content, event_ids=None):
+    def final(self, kind, content):
         with self.write_lock:
             mid = self.slots.get(kind)
             if not mid:
@@ -110,8 +110,6 @@ class LiveMessages:
             self.flush()
             with self.store.transaction() as conn:
                 conn.execute(f"UPDATE {self.table} SET content = ?, loading = 0 WHERE id = ?", (content, mid))
-                if not self.sub and event_ids is not None:
-                    conn.execute("UPDATE messages SET event_ids = ? WHERE id = ?", (json.dumps(event_ids), mid))
                 self._publish(conn, mid)
             self.store.sync.notify()
             return mid

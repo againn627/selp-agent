@@ -47,7 +47,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "db_path": str(DATABASE_PATH),
         "compact_threshold": 150_000,
         "keep_tokens": 70_000,
-        "automatic_enabled": True,
     },
 }
 

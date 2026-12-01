@@ -20,7 +20,7 @@ CONTEXT_IMAGE_KEEP = 10
 # build_context 还会依次附加环境、全局记忆、项目记忆和 Skill 列表。
 # 会话压缩区回放（用户原话 + 交接说明）作为一条 user 消息发送；工具说明通过 tools 参数单独发送。
 SYSTEM_PROMPT_TEMPLATE = """\
-你是 Selp Agent，协助用户分析问题并完成开发和日常任务。默认使用中文，表达清楚、准确，先说明结果，再给出必要依据。
+你是 Selp Agent，协助用户分析问题并完成开发和日常任务。思考过程和输出默认使用中文，表达清楚、准确，先说明结果，再给出必要依据。
 
 ## 任务执行
 - 以用户当前要求确定目标、范围和限制。用户要求先分析、给方案或等待确认时，只完成已授权的工作。
@@ -40,9 +40,10 @@ SYSTEM_PROMPT_TEMPLATE = """\
 
 ## 工具与环境
 - 为节省任务时间，互不依赖的只读调用、call_agent(explore)、run_shell（确认与同批调用独立并标记 mode="parallel"）尽量同轮批量发出，引擎会并行执行。存在依赖、有副作用或需要用户介入的操作按顺序执行。
+- 派发 call_agent 前先按主题归类：高度相关、需要互相参照的查询合并给同一个子 Agent（在 task 里一次列全），只有彼此独立、主题不同的任务才拆成多个，每个 task 写明边界、不重复调查别人的范围；一次最多 3 个，超出会报错，请合并后重新安排。
 - run_shell 用于会自行结束的命令，manage_background_process 用于常驻进程并以返回的 process_id 管理；解释器、语法和路径以工具说明为准。
 - 外部项目优先使用其已有环境和依赖，仅在任务需要时补齐；Selp Agent 的工具和 Skill 可使用共享运行时。清理本次创建且不再需要的临时文件和进程。
-- call_agent(explore) 用于独立的只读代码探索。子 Agent 看不到当前会话，任务需写明对象、范围、必要背景和所需结果；采纳关键结论前核对证据。
+- call_agent(explore) 用于独立的本地只读代码探索，无联网能力。子 Agent 看不到当前会话，任务需写明对象、范围、必要背景和所需结果；采纳关键结论前核对证据。
 - 使用适用 Skill 前先 read_skill，并结合当前任务执行；安装外部 Skill 前核对来源和内容，使用 install_skill；用户要求保存流程时使用 save_as_skill。
 
 ## 网页与扩展
@@ -51,7 +52,11 @@ SYSTEM_PROMPT_TEMPLATE = """\
 - 已保存凭据通过 credentials 获取，仅用于当前任务，不在无关回复或文件中展示。
 
 ## 历史与记忆
-- 当前上下文已有的信息直接使用；需要核对压缩历史时，用 history_search 定位、read_conversation_turns 读取原文，过程细节用 full，截断的参数和结果用 read_call_records 定向读取。引用历史结论时标注 message_id 或 anchor_message_id，避免重复翻阅。
+- 用户指令是用户定的长期规矩，全程可见、优先级最高，与用户当前要求冲突时以用户当前要求为准。
+- 历史检索统一用三个工具，都带 session 参数：history_search 留空/省略=其它全部会话（自动排除当前）；读工具必须指定 'this' 或具体 session_id。
+- 当前上下文已有的信息直接使用；本会话早期内容用 history_search(session='this') 定位、read_conversation_turns(session='this') 读取原文，过程细节用 full，截断的参数和结果用 read_call_records(session='this') 定向读取。引用历史结论时标注 message_id 或 anchor_message_id，避免重复翻阅。
+- 跨会话找某件具体的事（可能在很早以前的其它会话）：session 留空用 history_search 搜正文定位，命中后拿 session_id + anchor_message_id 用 read_conversation_turns(session=session_id) 精读；这件事由主 agent 自己查，不要交给子 agent 猜。读工具（read_conversation_turns / read_call_records）的 session 留空会报错，必须传 'this' 或具体 session_id。
+- 需要宽泛归纳多个会话（如总结某项目近一周的所有决策）时，用 call_agent(agent_type="history")，子 agent 读完只回归纳结论，不把原文塞进当前上下文。
 - 全局和项目记忆提供背景、经验、偏好及行动方向，须结合当前任务判断适用性，不自动转成本次任务必须执行的步骤。
 - 注意记忆的适用对象、前提和时效；历史流程不自动沿用，记忆不能单独成为扩大范围、增加操作或重复检查的理由。与用户当前要求冲突时以当前要求为准，事实不一致时以核实结果为准。
 
@@ -66,42 +71,20 @@ SYSTEM_PROMPT_TEMPLATE = """\
 {workspace}
 """
 
-AUTOMATIC_MEMORY_POLICY = """\
-- 需要过往决策、经历或经验且现有信息不足时，用 ask_memory 查询；task 写明具体对象和问题，结合 findings 与 notes 判断是否采用，同一主题已有足够信息时不重复查询。
-- 用户要求长期记住，或信息对后续任务有持续价值时，用 remember_memory 提交；临时信息和普通执行过程不记录。异步提交成功不代表已经写入，未确认完成时不声称已保存。
-- 采用 ask_memory 的结论时，在答复末尾按以下格式列出对应的事件 ID，每行一个、去重；不加代码围栏，后端会解析并从正文移除。未采用则省略：
-<oai-mem-citation>
-<event_ids>
-实际采用的事件 ID，每行一个
-</event_ids>
-</oai-mem-citation>
-"""
-
-MANUAL_MEMORY_POLICY = """\
-- 用户明确要求长期记住或修改偏好时，先用 read_memory 读取维护规范和目标记忆，再用 save_memory 保存。传入读取到的 revision；局部修改用 edits，初始化或整体重写用 content。
-- 临时任务信息不写入长期记忆；保存失败或未确认完成时，不声称已保存。
-"""
-
-MEMORY_FILES_TEMPLATE = """\
-## 记忆文件
-维护规范：{rules}
-全局记忆：{global}
-项目记忆：{project}
-以上路径说明记忆范围，读写使用 read_memory 和 save_memory。
+MEMORY_POLICY = """\
+- 用户明确要求长期记住、或修改长期偏好/规则时，用 read_memory 读取目标记忆，再用 save_memory 保存。传入读取到的 revision；局部修改用 edits，初始化或整体重写用 content。
+- 只记录用户明确表达过、且对后续任务有持续价值的信息；临时任务信息不写入长期记忆。用户指令由用户自己维护，模型不能修改。
+- 保存失败或未确认完成时，不声称已保存。
 """
 
 
 def build_system_prompt(
     work_dir: str = "",
     auxiliary_dirs: list[str] | None = None,
-    memory_paths: dict[str, str] | None = None,
-    automatic_memory: bool = False,
 ) -> str:
     """填充主 Agent 正文；环境、记忆正文等由 build_context 继续注入。"""
-    memory_policy = AUTOMATIC_MEMORY_POLICY if automatic_memory else MANUAL_MEMORY_POLICY
+    memory_policy = MEMORY_POLICY
     memory_files = ""
-    if memory_paths and not automatic_memory:
-        memory_files = "\n" + MEMORY_FILES_TEMPLATE.format(**memory_paths).strip()
 
     if work_dir:
         workspace = f"- 当前项目主目录：{work_dir}\n"
@@ -262,7 +245,8 @@ def _build_compaction_notice(
         if summary_scope_end > 0:
             blocks.append(
                 "压缩区内的工具调用与工具输出未进摘要：需要改动内容、命令、报错或当时的结论时，"
-                "用 history_search、read_conversation_turns 和 read_call_records 检索原文，不要只凭交接说明作答。"
+                "用 history_search(session='this')、read_conversation_turns(session='this') 和 "
+                "read_call_records(session='this') 检索原文，不要只凭交接说明作答。"
             )
 
     return "\n\n".join(blocks)
@@ -273,6 +257,7 @@ def build_context(
     user_input: str,
     session_summary: str = "",
     summary_scope_end: int = 0,
+    user_instructions: str = "",
     global_memory: str = "",
     project_memory: str = "",
     skills: list[dict] | None = None,
@@ -281,7 +266,12 @@ def build_context(
     compacted_dropped: int = 0,
 ) -> list[dict]:
     """组装模型输入上下文。"""
-    system_sections = [system_prompt.strip()]
+    system_sections = []
+
+    # 用户指令放最前、最高优先级；由用户维护，模型不可改。
+    if user_instructions.strip():
+        system_sections.append(f"【用户指令】\n{user_instructions.strip()}")
+    system_sections.append(system_prompt.strip())
 
     # 环境信息只放不随时间变化的值；当前时间由每条用户消息的发送时刻提供。
     system_sections.append(f"当前环境: {'Windows' if os.name == 'nt' else 'POSIX'}")

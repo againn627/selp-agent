@@ -13,7 +13,7 @@ from .base import ToolDef, ToolRegistry, ToolResult
 from .status import CODE_CANCELLED
 from ..attachments import AttachmentError, fetch_image_url, store_image
 from ..config import resolve_project_path
-from ..memory.file_memory import RULES_PATH
+from ..memory.file_memory import INSTRUCTIONS_PATH
 from ..path_guard import write_blocked
 from ..text_edit import compare_text, replace_text
 
@@ -21,16 +21,16 @@ from ..text_edit import compare_text, replace_text
 _MAX_READ_CHARS = 20_000
 
 
-def _is_memory_rules_path(p: Path) -> bool:
-    """检查路径是否为记忆维护规范文件（只读）。"""
-    return p.resolve() == RULES_PATH.resolve()
+def _is_user_instructions_path(p: Path) -> bool:
+    """检查路径是否为用户指令文件（模型只读）。"""
+    return p.resolve() == INSTRUCTIONS_PATH.resolve()
 
 
 def _read_file(path: str, lines: int = 200, offset: int = 1, column: int = 1, context=None) -> ToolResult:
     if not 1 <= lines <= 500 or offset < 1 or column < 1:
         return ToolResult.error("lines 必须在 1 到 500 之间，offset 和 column 必须 >= 1。", "INVALID_ARGUMENT")
     requested = Path(path).expanduser().resolve()
-    if _is_memory_rules_path(requested):
+    if _is_user_instructions_path(requested):
         p = requested
     else:
         try:
@@ -192,8 +192,8 @@ def _write_file(path: str, content: str, context=None) -> str | ToolResult:
         return ToolResult.error(str(exc))
     if write_blocked(p):
         return ToolResult.error(f"不允许修改 selp-agent 自身程序目录: {p}")
-    if _is_memory_rules_path(p):
-        return ToolResult.error(f"不允许修改记忆维护规范文件: {p}")
+    if _is_user_instructions_path(p):
+        return ToolResult.error(f"不允许修改用户指令文件: {p}")
     recorder = (context or {}).get("change_recorder")
     p.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -232,8 +232,8 @@ def _prepare_file_edits(edits: list[dict], project) -> tuple[dict[Path, bytes | 
             path = resolve_project_path(label, project)
             if write_blocked(path):
                 raise ValueError(f"不允许修改 selp-agent 自身程序目录: {path}")
-            if _is_memory_rules_path(path):
-                raise ValueError(f"不允许修改记忆维护规范文件: {path}")
+            if _is_user_instructions_path(path):
+                raise ValueError(f"不允许修改用户指令文件: {path}")
             if path.is_dir():
                 raise ValueError(f"路径是目录: {path}")
             if path not in before:

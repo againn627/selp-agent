@@ -115,13 +115,6 @@ class SessionStore:
                 "UPDATE sessions SET project_id = ? WHERE id = ?",
                 (project_id, session_id),
             )
-            if cursor.rowcount > 0:
-                # Unfinished memory work follows its source session; completed
-                # records keep the project where they actually ran.
-                conn.execute(
-                    "UPDATE memory_jobs SET project_id = ? WHERE session_id = ? AND status IN ('queued', 'running')",
-                    (project_id, session_id),
-                )
         if cursor.rowcount > 0:
             self.logger.info("移动会话: session_id=%s project_id=%s", session_id, project_id)
         return cursor.rowcount > 0
@@ -138,7 +131,6 @@ class SessionStore:
         sub_session_id: str | None = None,
         code: str = "OK",
         attachments: list[dict[str, Any]] | None = None,
-        event_ids: list[str] | None = None,
         created_at: float | None = None,
         run_id: str | None = None,
         attempt_no: int = 1,
@@ -150,13 +142,13 @@ class SessionStore:
         with self.db.transaction() as conn:
             cursor = conn.execute(
                 """INSERT INTO messages (
-                    session_id, role, kind, content, code, attachments, event_ids,
+                    session_id, role, kind, content, code, attachments,
                     tool_name, tool_args_json, tool_call_id, sub_session_id, created_at,
                     run_id, attempt_no, loading, client_request_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (session_id, role, kind, content, code, json.dumps(attachments or [], ensure_ascii=False),
-                 json.dumps(event_ids or [], ensure_ascii=False), tool_name, args_json, tool_call_id,
-                 sub_session_id, now, run_id, attempt_no, int(loading), client_request_id),
+                 tool_name, args_json, tool_call_id, sub_session_id, now, run_id, attempt_no,
+                 int(loading), client_request_id),
             )
             self.db.sync.message(conn, int(cursor.lastrowid))
         self.db.sync.notify()
@@ -197,7 +189,7 @@ class SessionStore:
         # 还没有任何提问（或点到会话开头之前）时 start_id 为 None，就按普通分页取最新的几条。
         start_id = int(turn_rows[-1]["id"]) if turn_rows else None
         sql = """
-            SELECT id, role, kind, code, attachments, event_ids, tool_name, tool_args_json,
+            SELECT id, role, kind, code, attachments, tool_name, tool_args_json,
                    tool_call_id, sub_session_id, created_at, run_id, attempt_no, loading, client_request_id,
                    LENGTH(content) AS content_chars,
                    CASE WHEN kind = 'tool_result' THEN SUBSTR(content, 1, ?) ELSE content END AS content
@@ -237,7 +229,7 @@ class SessionStore:
         因此返回结构与全量快照完全相同，前端可无差别复用 messagesToBubbles。
         """
         sql = """
-            SELECT id, role, kind, code, attachments, event_ids, tool_name, tool_args_json,
+            SELECT id, role, kind, code, attachments, tool_name, tool_args_json,
                    tool_call_id, sub_session_id, created_at, run_id, attempt_no, loading, client_request_id,
                    LENGTH(content) AS content_chars,
                    CASE WHEN kind = 'tool_result' THEN SUBSTR(content, 1, ?) ELSE content END AS content
@@ -319,7 +311,7 @@ class SessionStore:
     def get_first_user_message(self, session_id: str) -> dict[str, Any] | None:
         row = self.db.fetchone(
             """
-            SELECT id, role, kind, content, code, attachments, event_ids, tool_name, tool_args_json, tool_call_id, sub_session_id, created_at, run_id, attempt_no, loading, client_request_id
+            SELECT id, role, kind, content, code, attachments, tool_name, tool_args_json, tool_call_id, sub_session_id, created_at, run_id, attempt_no, loading, client_request_id
             FROM messages
             WHERE session_id = ? AND role = 'user' AND kind = 'user'
             ORDER BY id ASC
@@ -333,7 +325,7 @@ class SessionStore:
         """取最近一条用户消息：重试要沿用它作为这一轮的起点。"""
         row = self.db.fetchone(
             """
-            SELECT id, role, kind, content, code, attachments, event_ids, tool_name, tool_args_json, tool_call_id, sub_session_id, created_at, run_id, attempt_no, loading, client_request_id
+            SELECT id, role, kind, content, code, attachments, tool_name, tool_args_json, tool_call_id, sub_session_id, created_at, run_id, attempt_no, loading, client_request_id
             FROM messages
             WHERE session_id = ? AND role = 'user' AND kind = 'user'
             ORDER BY id DESC
@@ -515,7 +507,7 @@ class SessionStore:
             raise ValueError("会话不存在")
         rows = self.db.fetchall(
             """
-            SELECT id, role, kind, content, code, attachments, event_ids, tool_name,
+            SELECT id, role, kind, content, code, attachments, tool_name,
                    tool_args_json, tool_call_id, sub_session_id, created_at, run_id, attempt_no, loading, client_request_id
             FROM messages
             WHERE session_id = ? AND id <= ?
@@ -604,20 +596,19 @@ class SessionStore:
                     cursor = conn.execute(
                         """
                         INSERT INTO messages (
-                            session_id, role, kind, content, code, attachments, event_ids,
+                            session_id, role, kind, content, code, attachments,
                             tool_name, tool_args_json, tool_call_id, sub_session_id, created_at, run_id, attempt_no
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             new_session_id, row["role"], row["kind"],
                             rewrite_result_paths(row["content"] or "", old_path, new_path),
-                            row["code"], row["attachments"], row["event_ids"], row["tool_name"],
+                            row["code"], row["attachments"], row["tool_name"],
                             row["tool_args_json"], row["tool_call_id"],
                             sub_map.get(row["sub_session_id"]), row["created_at"], run_map.get(row["run_id"]), row["attempt_no"],
                         ),
                     )
                     id_map[int(row["id"])] = int(cursor.lastrowid)
-                last_id = id_map[message_id]
                 for old_run, new_run in run_map.items():
                     copied = [item for item in rows if item["run_id"] == old_run]
                     full_end = conn.execute("SELECT MAX(id) FROM messages WHERE session_id=? AND run_id=?", (session_id, old_run)).fetchone()[0]
@@ -653,26 +644,6 @@ class SessionStore:
                             (new_session_id, summary["summary_text"], boundary, now),
                         )
 
-                # 复制范围内的历史已经由原会话提取过，新会话从末尾继续，避免重复提取。
-                conn.execute(
-                    """
-                    INSERT INTO memory_extraction_state (session_id, last_extracted_message_id)
-                    VALUES (?, ?)
-                    ON CONFLICT(session_id) DO UPDATE SET
-                        last_extracted_message_id = excluded.last_extracted_message_id
-                    """,
-                    (new_session_id, last_id),
-                )
-                # 分支来源：新会话的事件都记在新会话 id 上，原会话那些步骤只能沿这条
-                # 记录回去取；分支点用原会话的消息 id，事件里的区间也是原会话的。
-                conn.execute(
-                    """
-                    INSERT INTO memory_job_state(key, value) VALUES(?, ?)
-                    ON CONFLICT(key) DO UPDATE SET value = excluded.value
-                    """,
-                    (f"fork_from:{new_session_id}",
-                     json.dumps({"session_id": session_id, "message_id": message_id}, ensure_ascii=False)),
-                )
         except Exception:
             if created_dir:
                 shutil.rmtree(new_dir, ignore_errors=True)
@@ -759,7 +730,7 @@ class SessionStore:
         limit: int | None = None,
     ) -> list[dict[str, Any]]:
         sql = """
-            SELECT id, role, kind, content, code, attachments, event_ids, tool_name, tool_args_json, tool_call_id, sub_session_id, created_at, run_id, attempt_no, loading, client_request_id
+            SELECT id, role, kind, content, code, attachments, tool_name, tool_args_json, tool_call_id, sub_session_id, created_at, run_id, attempt_no, loading, client_request_id
             FROM messages
             WHERE session_id = ? AND id > ?
             ORDER BY id ASC
@@ -782,7 +753,7 @@ class SessionStore:
         只要用户亲手输入的内容，不含 thinking、工具调用和工具输出。
         """
         sql = """
-            SELECT id, role, kind, content, code, attachments, event_ids, tool_name, tool_args_json, tool_call_id, sub_session_id, created_at, run_id, attempt_no, loading, client_request_id
+            SELECT id, role, kind, content, code, attachments, tool_name, tool_args_json, tool_call_id, sub_session_id, created_at, run_id, attempt_no, loading, client_request_id
             FROM messages
             WHERE session_id = ? AND role = 'user' AND kind IN ('user', 'supplement')
         """
@@ -794,16 +765,20 @@ class SessionStore:
         rows = self.db.fetchall(sql, tuple(params))
         return [self._row_to_message(row) for row in rows]
 
-    def list_sessions(self, limit: int = 100, project_id: str | None = None, archived: bool | None = False) -> list[dict[str, Any]]:
+    def list_sessions(self, limit: int = 100, project_id: str | None = None, archived: bool | None = False,
+                      *, offset: int = 0, exclude_session_id: str = "") -> list[dict[str, Any]]:
         conditions = []
         params: list[Any] = []
         if project_id:
             conditions.append("s.project_id = ?")
             params.append(project_id)
+        if exclude_session_id:
+            conditions.append("s.id != ?")
+            params.append(exclude_session_id)
         if archived is not None:
             conditions.append("s.archived_at IS NOT NULL" if archived else "s.archived_at IS NULL")
         where = "WHERE " + " AND ".join(conditions) if conditions else ""
-        params.append(limit)
+        params.extend((limit, offset))
         rows = self.db.fetchall(
             f"""
             SELECT s.id, s.project_id, s.title, s.created_at, s.updated_at, s.archived_at,
@@ -816,8 +791,8 @@ class SessionStore:
                     ORDER BY id ASC LIMIT 1) AS preview
             FROM sessions s
             {where}
-            ORDER BY {'s.archived_at' if archived else 'last_message_at'} DESC
-            LIMIT ?
+            ORDER BY {'s.archived_at' if archived else 'last_message_at'} DESC, s.id DESC
+            LIMIT ? OFFSET ?
             """,
             tuple(params),
         )
@@ -860,7 +835,6 @@ class SessionStore:
             "content": content,
             "code": row["code"],
             "attachments": json.loads(row["attachments"] or "[]"),
-            "event_ids": json.loads(row["event_ids"] or "[]"),
             "tool_name": row["tool_name"],
             "tool_args": json.loads(row["tool_args_json"] or "{}"),
             "tool_call_id": row["tool_call_id"],

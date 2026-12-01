@@ -1,75 +1,24 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import * as api from '@/services/api'
-import type { MemoryJobRecord, MemoryJobStep } from '@/types'
+import type { MemoryQueryRecord, MemoryQueryStep } from '@/types'
 import { MarkdownContent } from './ChatBubble'
 
-const KIND_LABEL: Record<MemoryJobRecord['kind'], string> = {
-  remember: '主动记忆',
-  extract_memory: '记忆提取',
-  extract_event: '事件提取',
-  maintenance_memory: '记忆整理',
-  maintenance_events: '事件整理',
-  recall: '记忆查询',
-}
-
-// 提取任务的 task 存的是触发原因，不是任务描述。
-const EXTRACT_TRIGGER_LABEL: Record<string, string> = {
-  idle: '闲置',
-  catchup: '补提',
-}
-
-const STATUS_LABEL: Record<MemoryJobRecord['status'], string> = {
-  queued: '排队中',
-  running: '执行中',
-  completed: '已完成',
-  error: '失败',
-  cancelled: '已取消',
-}
-
-function isExtract(job: MemoryJobRecord): boolean {
-  return job.kind === 'extract_memory' || job.kind === 'extract_event'
-}
-
-function jobTitle(job: MemoryJobRecord): string {
-  const label = KIND_LABEL[job.kind]
-  if (isExtract(job)) return `${EXTRACT_TRIGGER_LABEL[job.task] || ''}${label}`.trim()
-  return label
-}
-
-function jobDescription(job: MemoryJobRecord): string {
-  if (job.kind === 'maintenance_memory') return '超容量记忆文件压回上限'
-  if (job.kind === 'maintenance_events') return '事件链分批体检'
-  if (isExtract(job)) return job.session_title || '处理新增会话内容'
-  return job.task || job.session_title || '处理会话记忆'
-}
+const STATUS = { running: '执行中', success: '已完成', error: '失败', stopped: '已停止' }
+const STATUS_CLASS = { running: 'running', success: 'completed', error: 'error', stopped: 'cancelled' }
 
 function formatTime(timestamp: number): string {
   return new Date(timestamp * 1000).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
 }
 
-function stepTitle(step: MemoryJobStep): string {
-  if (step.kind === 'task') return '任务输入'
-  if (step.kind === 'thinking') return '思考'
-  if (step.kind === 'assistant') return '模型输出'
-  if (step.kind === 'error') return '执行错误'
-  if (step.kind === 'tool_call') return `调用工具 · ${step.tool_name}`
-  return `工具结果 · ${step.tool_name}`
+function mergeSteps(current: MemoryQueryStep[], incoming: MemoryQueryStep[]): MemoryQueryStep[] {
+  const rows = new Map(current.map(step => [step.id, step]))
+  for (const step of incoming) rows.set(step.id, step)
+  return [...rows.values()].sort((a, b) => a.id - b.id)
 }
 
-function stepContent(step: MemoryJobStep): string {
-  if (step.kind !== 'tool_call') return step.content
-  try { return JSON.stringify(JSON.parse(step.tool_args_json), null, 2) }
-  catch { return step.tool_args_json }
-}
-
-interface DisplayStep {
-  step: MemoryJobStep
-  result?: MemoryJobStep
-}
-
-function groupSteps(steps: MemoryJobStep[]): DisplayStep[] {
-  const grouped: DisplayStep[] = []
-  const pending = new Map<string, DisplayStep>()
+function groupSteps(steps: MemoryQueryStep[]) {
+  const grouped: { step: MemoryQueryStep; result?: MemoryQueryStep }[] = []
+  const pending = new Map<string, (typeof grouped)[number]>()
   for (const step of steps) {
     if (step.kind === 'tool_call') {
       const item = { step }
@@ -86,151 +35,156 @@ function groupSteps(steps: MemoryJobStep[]): DisplayStep[] {
   return grouped
 }
 
-export default function MemoryActivity({ requestedJobId }: { requestedJobId: string | null }) {
-  const [records, setRecords] = useState<MemoryJobRecord[]>([])
-  const [requestedRecord, setRequestedRecord] = useState<MemoryJobRecord | null>(null)
-  const [selectedId, setSelectedId] = useState<string | null>(requestedJobId)
-  const [steps, setSteps] = useState<MemoryJobStep[]>([])
-  const [hasMore, setHasMore] = useState(false)
-  const [loadingMore, setLoadingMore] = useState(false)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-  const [stepsError, setStepsError] = useState('')
+function stepTitle(step: MemoryQueryStep): string {
+  if (step.kind === 'tool_call') return `工具 · ${step.tool_name}`
+  if (step.kind === 'tool_result') return `工具结果 · ${step.tool_name}`
+  if (step.kind === 'user') return '任务输入'
+  if (step.kind === 'thinking') return '思考'
+  if (step.kind === 'error') return '执行错误'
+  return '模型输出'
+}
 
+function toolArgs(step: MemoryQueryStep): string {
+  try { return JSON.stringify(JSON.parse(step.tool_args_json), null, 2) }
+  catch { return step.tool_args_json }
+}
+
+function QueryDetails({ record }: { record: MemoryQueryRecord }) {
+  const [steps, setSteps] = useState<MemoryQueryStep[]>([])
+  const [more, setMore] = useState(false)
+  const [busy, setBusy] = useState(true)
+  const [error, setError] = useState('')
+  const [outcome, setOutcome] = useState('')
+  const page = useRef({ last: 0, more: false })
+  const inFlight = useRef(false)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   useEffect(() => {
     let disposed = false
-    let fetching = false
-    let firstPage = true
     const refresh = async () => {
-      if (fetching) return
-      fetching = true
+      if (inFlight.current) return
+      inFlight.current = true
+      const from = page.current.more ? 0 : Math.max(0, page.current.last - 1)
       try {
-        const result = await api.listMemoryJobs()
-        let requested: MemoryJobRecord | null = null
-        if (firstPage && requestedJobId && !result.jobs.some((job) => job.id === requestedJobId)) {
-          try { requested = await api.getMemoryJob(requestedJobId) } catch { /* 记录可能已被清理 */ }
+        const result = await api.getMemoryQuerySteps(record.id, from)
+        if (disposed) return
+        setSteps(current => mergeSteps(current, result.steps))
+        if (from || !page.current.last) {
+          page.current = { last: result.steps.at(-1)?.id || page.current.last, more: result.has_more }
+          setMore(result.has_more)
         }
-        if (!disposed) {
-          setRecords((current) => {
-            const latestIds = new Set(result.jobs.map((job) => job.id))
-            return [...result.jobs, ...current.filter((job) => !latestIds.has(job.id))]
-          })
-          if (firstPage) setHasMore(result.jobs.length === 30)
-          if (requested) setRequestedRecord(requested)
-          firstPage = false
-          setSelectedId((current) => current && (current !== requestedJobId || requested || result.jobs.some((job) => job.id === current))
-            ? current : result.jobs[0]?.id || null)
-          setError('')
-        }
-      } catch (reason) {
-        if (!disposed) setError(reason instanceof Error ? reason.message : '无法加载执行记录')
-      } finally {
-        fetching = false
-        if (!disposed) setLoading(false)
-      }
+        setOutcome(result.outcome); setError('')
+      } catch (reason) { if (!disposed) setError(String(reason)) }
+      finally { inFlight.current = false; if (!disposed) setBusy(false) }
     }
     void refresh()
     const timer = window.setInterval(() => void refresh(), 3000)
     return () => { disposed = true; window.clearInterval(timer) }
-  }, [requestedJobId])
-
+  }, [record.id])
   const loadMore = async () => {
-    if (loadingMore) return
-    setLoadingMore(true)
+    if (inFlight.current) return
+    inFlight.current = true; setBusy(true)
     try {
-      const result = await api.listMemoryJobs(30, records.length)
-      setRecords((current) => {
-        const existing = new Set(current.map((job) => job.id))
-        return [...current, ...result.jobs.filter((job) => !existing.has(job.id))]
-      })
-      setHasMore(result.jobs.length === 30)
-      setError('')
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '无法加载更早记录')
-    } finally { setLoadingMore(false) }
+      const result = await api.getMemoryQuerySteps(record.id, page.current.last)
+      if (!mounted.current) return
+      setSteps(current => mergeSteps(current, result.steps))
+      page.current = { last: result.steps.at(-1)?.id || page.current.last, more: result.has_more }
+      setMore(result.has_more); setOutcome(result.outcome); setError('')
+    } catch (reason) { if (mounted.current) setError(String(reason)) }
+    finally { inFlight.current = false; if (mounted.current) setBusy(false) }
   }
+  const grouped = groupSteps(steps)
+  return <>
+    <div className="memory-activity__detail-header">
+      <div><strong>记忆查询</strong><span>{formatTime(record.created_at)} · {STATUS[record.status]}</span></div>
+      <span className="memory-activity__step-count">{grouped.length}{more ? '+' : ''} 步</span>
+    </div>
+    {error && <div className="memory-message memory-message--error" role="alert">{error}</div>}
+    {steps.length === 0 && <div className="memory-activity__waiting">{busy ? '正在加载执行步骤...' : record.status === 'running' ? '正在准备执行...' : '这条记录没有执行步骤'}</div>}
+    <div className="memory-activity__steps">
+      {grouped.map(({ step, result }, index) => <details className={`memory-activity__step memory-activity__step--${step.kind}`} key={step.id}>
+        <summary><span className="memory-activity__step-index">{index + 1}</span><span className="memory-activity__step-title">{stepTitle(step)}</span><time>{formatTime(step.created_at)}</time></summary>
+        {step.kind === 'tool_call' ? <div className="memory-activity__tool-details">
+          <div className="memory-activity__tool-part"><span>调用参数</span><pre>{toolArgs(step)}</pre></div>
+          {result ? <div className="memory-activity__tool-part"><span>工具结果 · {result.code} · {formatTime(result.created_at)}</span><pre>{result.content}</pre></div>
+            : <div className="memory-activity__tool-pending">{record.status === 'running' ? '等待工具结果...' : '未记录工具结果'}</div>}
+        </div> : step.kind === 'assistant'
+          ? <div className="memory-activity__step-output"><MarkdownContent content={step.content} /></div>
+          : <pre>{step.content}</pre>}
+        {(step.truncated || result?.truncated) && <div className="memory-activity__tool-pending">内容过长，仅展示前 12000 字符。</div>}
+      </details>)}
+      {outcome && record.sub_session_id && <details className="memory-activity__step memory-activity__step--assistant">
+        <summary><span className="memory-activity__step-title">查询结果</span></summary>
+        <div className="memory-activity__step-output"><MarkdownContent content={outcome} /></div>
+      </details>}
+    </div>
+    {more && <button className="memory-activity__more" disabled={busy} onClick={() => void loadMore()}>{busy ? '加载中...' : '更多步骤'}</button>}
+  </>
+}
 
+export default function MemoryActivity() {
+  const [records, setRecords] = useState<MemoryQueryRecord[]>([])
+  const [selectedId, setSelectedId] = useState<number | null>(null)
+  const [more, setMore] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [error, setError] = useState('')
+  const mounted = useRef(true)
   useEffect(() => {
-    setSteps([])
-    setStepsError('')
-    if (!selectedId) return
     let disposed = false
     let fetching = false
-    let cursor = 0
+    let first = true
+    mounted.current = true
     const refresh = async () => {
       if (fetching) return
       fetching = true
       try {
-        // 分页补齐历史步骤；后续轮询只取新增步骤。
-        for (let page = 0; page < 10; page++) {
-          const result = await api.getMemoryJobSteps(selectedId, Math.max(0, cursor - 1))
-          if (disposed) return
-          if (result.steps.length) {
-            cursor = result.steps[result.steps.length - 1].id
-            setSteps((current) => {
-              const updates = new Map(result.steps.map((step) => [step.id, step]))
-              const existing = new Set(current.map((step) => step.id))
-              return [...current.map((step) => updates.get(step.id) || step), ...result.steps.filter((step) => !existing.has(step.id))]
-            })
-          }
-          if (result.steps.length < 100) break
-        }
-        if (!disposed) setStepsError('')
-      } catch (reason) {
-        if (!disposed) setStepsError(reason instanceof Error ? reason.message : '无法加载执行步骤')
-      } finally { fetching = false }
+        const result = await api.listMemoryQueries()
+        if (disposed) return
+        setRecords(current => {
+          const rows = new Map(current.map(row => [row.id, row]))
+          for (const row of result.records) rows.set(row.id, row)
+          return [...rows.values()].sort((a, b) => b.id - a.id)
+        })
+        setSelectedId(current => current ?? result.records[0]?.id ?? null)
+        if (first) { setMore(result.has_more); first = false }
+        setError('')
+      } catch (reason) { if (!disposed) setError(String(reason)) }
+      finally { fetching = false; if (!disposed) setLoading(false) }
     }
     void refresh()
-    const timer = window.setInterval(() => void refresh(), 1500)
-    return () => { disposed = true; window.clearInterval(timer) }
-  }, [selectedId])
-
-  const visibleRecords = requestedRecord && !records.some((job) => job.id === requestedRecord.id)
-    ? [requestedRecord, ...records] : records
-  const selected = visibleRecords.find((job) => job.id === selectedId)
-  const displaySteps = groupSteps(steps)
-
-  return <div className="memory-activity" role="region" aria-label="记忆执行内容">
-    <div className="memory-activity__intro">
-      <div><strong>任务列表</strong><span>运行中的步骤会自动更新</span></div>
-      <span className="memory-activity__total">{requestedRecord ? '当前任务置顶' : '按时间排序'}</span>
-    </div>
-    {error && <div className="memory-message memory-message--error">{error}</div>}
-    {loading && visibleRecords.length === 0 ? <div className="event-memory__placeholder">正在加载执行记录...</div> : visibleRecords.length === 0 ? (
-      <div className="event-memory__placeholder">暂无记忆 Agent 执行记录</div>
-    ) : <div className="memory-activity__layout">
+    const timer = window.setInterval(() => void refresh(), 3000)
+    return () => { disposed = true; mounted.current = false; window.clearInterval(timer) }
+  }, [])
+  const loadMore = async () => {
+    setLoadingMore(true)
+    try {
+      const result = await api.listMemoryQueries(records.at(-1)?.id || 0)
+      if (!mounted.current) return
+      setRecords(current => {
+        const ids = new Set(current.map(row => row.id))
+        return [...current, ...result.records.filter(row => !ids.has(row.id))]
+      }); setMore(result.has_more); setError('')
+    } catch (reason) { if (mounted.current) setError(String(reason)) }
+    finally { if (mounted.current) setLoadingMore(false) }
+  }
+  const selected = records.find(row => row.id === selectedId)
+  return <div className="memory-activity">
+    <div className="memory-activity__intro"><div><strong>任务列表</strong><span>运行中的步骤会自动更新</span></div><span className="memory-activity__total">按时间排序</span></div>
+    {error && <div className="memory-message memory-message--error" role="alert">{error}</div>}
+    {loading ? <div className="memory-activity__waiting">正在加载执行记录...</div> : records.length === 0 ? <div className="memory-activity__waiting">暂无查询执行记录</div> : <div className="memory-activity__layout">
       <div className="memory-activity__list" aria-label="记忆任务列表">
-        {visibleRecords.map((job) => <button key={job.id} className={`memory-activity__job ${selectedId === job.id ? 'memory-activity__job--selected' : ''}`}
-          onClick={() => setSelectedId(job.id)} aria-pressed={selectedId === job.id}>
-          <span className="memory-activity__job-top"><strong>{jobTitle(job)}</strong><span className={`memory-activity__status memory-activity__status--${job.status}`}>{STATUS_LABEL[job.status]}</span></span>
-          <span className="memory-activity__job-task">{jobDescription(job)}</span>
-          <span className="memory-activity__job-meta">{formatTime(job.created_at)}{job.session_title ? ` · ${job.session_title}` : ''}</span>
+        {records.map(record => <button key={record.id} className={`memory-activity__job ${selectedId === record.id ? 'memory-activity__job--selected' : ''}`} onClick={() => setSelectedId(record.id)} aria-pressed={selectedId === record.id}>
+          <span className="memory-activity__job-top"><strong>记忆查询</strong><span className={`memory-activity__status memory-activity__status--${STATUS_CLASS[record.status]}`}>{STATUS[record.status]}</span></span>
+          <span className="memory-activity__job-task" title={record.task}>{record.task}</span>
+          <span className="memory-activity__job-meta">{formatTime(record.created_at)} · {record.session_title}</span>
         </button>)}
-        {hasMore && <button className="memory-activity__more" disabled={loadingMore} onClick={() => { void loadMore() }}>{loadingMore ? '加载中...' : '加载更早记录'}</button>}
+        {more && <button className="memory-activity__more" disabled={loadingMore} onClick={() => void loadMore()}>{loadingMore ? '加载中...' : '加载更早记录'}</button>}
       </div>
-      <div className="memory-activity__detail">
-        {selected && <>
-          <div className="memory-activity__detail-header">
-            <div><strong>{jobTitle(selected)}</strong><span>{formatTime(selected.created_at)} · {STATUS_LABEL[selected.status]}</span></div>
-            <span className="memory-activity__step-count">{displaySteps.length} 步</span>
-          </div>
-          {selected.error && <div className="memory-message memory-message--error">{selected.error}</div>}
-          {stepsError && <div className="memory-message memory-message--error">{stepsError}</div>}
-          {steps.length === 0 && <div className="memory-activity__waiting">{selected.status === 'queued' ? '等待执行' : selected.status === 'running' ? '正在准备执行...' : selected.kind.startsWith('maintenance') && selected.status === 'completed' ? '本次没有需要整理的记忆' : '这条记录没有执行步骤'}</div>}
-          <div className="memory-activity__steps">
-            {displaySteps.map(({ step, result }, index) => <details key={step.id} className={`memory-activity__step memory-activity__step--${step.kind}`}>
-              <summary><span className="memory-activity__step-index">{index + 1}</span><span className="memory-activity__step-title">{step.kind === 'tool_call' ? `工具 · ${step.tool_name}` : stepTitle(step)}</span><time>{formatTime(step.created_at)}</time></summary>
-              {step.kind === 'tool_call' ? <div className="memory-activity__tool-details">
-                <div className="memory-activity__tool-part"><span>调用参数</span><pre>{stepContent(step)}</pre></div>
-                {result ? <div className="memory-activity__tool-part"><span>工具结果 · {formatTime(result.created_at)}</span><pre>{stepContent(result)}</pre></div>
-                  : <div className="memory-activity__tool-pending">{selected.status === 'running' ? '等待工具结果...' : '未记录工具结果'}</div>}
-              </div> : step.kind === 'assistant'
-                ? <div className="memory-activity__step-output"><MarkdownContent content={stepContent(step)} /></div>
-                : <pre>{stepContent(step)}</pre>}
-            </details>)}
-          </div>
-        </>}
-      </div>
+      <div className="memory-activity__detail">{selected && <QueryDetails key={`${selected.id}:${selected.sub_session_id || 'direct'}`} record={selected} />}</div>
     </div>}
   </div>
 }

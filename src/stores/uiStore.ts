@@ -1,7 +1,6 @@
 import { create } from 'zustand'
 import type { SearchHit } from '@/services/api'
 export type SettingsTab = 'providers' | 'projects' | 'archived' | 'memory' | 'skills' | 'general' | 'runtime' | 'credentials' | 'speech' | 'remote' | 'usage'
-export type MemorySection = 'content' | 'activity'
 
 interface ConfirmConfig {
   message: string
@@ -21,13 +20,9 @@ interface UIState {
   // 设置面板
   settingsOpen: boolean
   settingsTab: SettingsTab
-  memorySection: MemorySection
-  memoryActivityJobId: string | null
   openSettings: (tab?: SettingsTab) => void
   closeSettings: () => void
   setSettingsTab: (tab: SettingsTab) => void
-  setMemorySection: (section: MemorySection) => void
-  openMemoryActivity: (jobId?: string) => void
 
   // 提供商弹窗
   providerDialogOpen: boolean
@@ -73,13 +68,9 @@ interface UIState {
 export const useUIStore = create<UIState>((set) => ({
   settingsOpen: false,
   settingsTab: 'projects',
-  memorySection: 'content',
-  memoryActivityJobId: null,
-  openSettings: (tab) => set({ settingsOpen: true, settingsTab: tab || 'projects', memorySection: 'content', memoryActivityJobId: null }),
+  openSettings: (tab) => set({ settingsOpen: true, settingsTab: tab || 'projects' }),
   closeSettings: () => set({ settingsOpen: false }),
-  setSettingsTab: (tab) => set({ settingsTab: tab, memorySection: 'content', memoryActivityJobId: null }),
-  setMemorySection: (section) => set({ memorySection: section }),
-  openMemoryActivity: (jobId) => set({ settingsOpen: true, settingsTab: 'memory', memorySection: 'activity', memoryActivityJobId: jobId || null }),
+  setSettingsTab: (tab) => set({ settingsTab: tab }),
 
   providerDialogOpen: false,
   editingProviderId: null,

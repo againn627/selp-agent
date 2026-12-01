@@ -19,7 +19,6 @@ RETRYABLE_TOOLS = {
     "grep_files",
     "web_fetch",
     "read_memory",
-    "ask_memory",
     "read_skill",
     "call_agent",
 }

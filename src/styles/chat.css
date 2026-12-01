@@ -367,15 +367,6 @@
 .message-meta__usage { display: inline-flex; align-items: center; gap: 4px; color: var(--text-dim); font-variant-numeric: tabular-nums; cursor: help; }
 .message-meta__usage:hover { color: var(--blue); }
 
-.message-meta__memory {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 22px;
-  padding: 0 4px;
-  color: inherit;
-  font-size: var(--font-xs);
-}
 
 .bubble--user .message-meta {
   justify-content: flex-end;
@@ -1058,7 +1049,3 @@ code.process-item__preview { font-family: var(--font-mono); }
   .chat-scroll-bottom { right: 18px; bottom: 14px; }
   .bubble--user { max-width: 88%; }
 }
-.chat-memory-notice { align-self: flex-end; margin: 0 18px 4px; padding: 4px 9px; border-radius: 7px; background: var(--bg-base); color: var(--text-dim); font-size: 12px; }
-.chat-memory-notice:hover { color: var(--blue); }
-.process-item__memory-link { align-self: flex-start; margin-top: 6px; color: var(--blue); font-size: var(--font-xs); text-align: left; }
-.process-item__memory-link:hover { text-decoration: underline; }

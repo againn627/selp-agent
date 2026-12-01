@@ -105,7 +105,6 @@ function messagesToBubbles(messages: Message[]): ChatBubble[] {
         client_request_id: message.client_request_id,
         run_id: message.run_id,
         attachments: message.attachments,
-        event_ids: message.event_ids,
         message_id: message.id,
         created_at: message.created_at,
         error: kind === 'error' ? true : undefined,

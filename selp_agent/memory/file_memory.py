@@ -1,9 +1,9 @@
 """文件化长期记忆存储。
 
 使用 Markdown 文件替代 SQLite 长期记忆表：
+- instructions.md：用户指令（用户维护，模型只读，最高优先级）
 - global.md：全局记忆
 - projects/{hash}/project.md：项目记忆（无项目时使用 common/project.md）
-- memory/rules.md：记忆维护规范（只读，禁止 agent 修改）
 """
 
 from __future__ import annotations
@@ -18,22 +18,8 @@ from ..config import USER_DATA_DIR, get_project_dir
 from ..text_edit import apply_text_edits
 
 
-RULES_PATH = USER_DATA_DIR / "memory" / "rules.md"
+INSTRUCTIONS_PATH = USER_DATA_DIR / "instructions.md"
 GLOBAL_PATH = USER_DATA_DIR / "memory" / "global.md"
-
-
-DEFAULT_RULES_CONTENT = """\
-# 记忆维护规范
-
-1. 只记录用户明确表达过的信息，不要推测。
-2. 每条记忆只写一句简洁的事实，不要类型、标签、重要性等字段。
-3. 全局记忆只记跨项目成立的内容（称呼、通用偏好、通用规则）。
-4. 项目记忆只记当前项目相关的内容（项目概要、技术栈、规范、用户要求）。
-5. 项目记忆与全局记忆冲突时，以项目记忆为准。
-6. 新增时追加到列表末尾；修改/删除时只改动对应条目，不要删改本文件。
-7. 单个记忆文件总字数不超过 2000 字，超过时请合并、精简或删除已过期条目。
-"""
-
 
 class MemoryFileStore:
     """管理长期记忆的 Markdown 文件读写。"""
@@ -42,18 +28,14 @@ class MemoryFileStore:
     def __init__(self, project_id: str = "default", max_chars: int = 2000):
         self.project_id = project_id
         self.max_chars = max_chars
+        # 用户指令的字数上限与主记忆一致，都是 2000。
+        self.instructions_max_chars = 2000
         self._ensure_dirs()
-        self._ensure_default_rules()
 
     @staticmethod
     def _ensure_dirs() -> None:
         (USER_DATA_DIR / "memory").mkdir(parents=True, exist_ok=True)
         get_project_dir("default").mkdir(parents=True, exist_ok=True)
-
-    @staticmethod
-    def _ensure_default_rules() -> None:
-        if not RULES_PATH.exists():
-            MemoryFileStore._atomic_write(RULES_PATH, DEFAULT_RULES_CONTENT)
 
     @staticmethod
     def _atomic_write(path: Path, content: str) -> None:
@@ -92,6 +74,26 @@ class MemoryFileStore:
         with self._write_lock:
             content = self.read_full(scope)
             return content, hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+    def read_instructions(self) -> str:
+        """读取用户指令（常驻注入 system），超长从尾部截到 2000 字。"""
+        try:
+            content = INSTRUCTIONS_PATH.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return ""
+        if len(content) > self.instructions_max_chars:
+            return content[-self.instructions_max_chars:]
+        return content
+
+    def write_instructions(self, content: str, expected_revision: str | None = None) -> Path:
+        """仅供用户设置页保存；模型的 write() 不开放此范围。"""
+        with self._write_lock:
+            if expected_revision is not None and self.revision("instructions") != expected_revision:
+                raise ValueError("用户指令已被其他操作修改，请重新读取")
+            if len(content) > self.instructions_max_chars:
+                raise ValueError(f"用户指令最多 {self.instructions_max_chars} 字符")
+            self._atomic_write(INSTRUCTIONS_PATH, content)
+        return INSTRUCTIONS_PATH
 
     def write(self, scope: str, content: str | None = None, expected_revision: str | None = None,
               *, edits: list[dict[str, str]] | None = None) -> Path:
@@ -134,8 +136,8 @@ class MemoryFileStore:
 
     def path_for(self, scope: str) -> Path:
         """返回指定范围的记忆文件路径。"""
-        if scope == "rules":
-            return RULES_PATH
+        if scope == "instructions":
+            return INSTRUCTIONS_PATH
         if scope == "global":
             return GLOBAL_PATH
         if scope == "project":

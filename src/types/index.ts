@@ -100,7 +100,6 @@ export interface Message {
   tool_args?: string | Record<string, unknown>
   code?: string
   attachments?: ContentPart[]
-  event_ids?: string[]
   tool_result?: string
   tool_call_id?: string
   created_at?: number
@@ -120,7 +119,7 @@ export interface Message {
 }
 
 // ─── Token 用量统计（纯 token，无价格） ─────────────────
-export type UsageScene = 'chat' | 'sub_agent' | 'title' | 'compact' | 'memory'
+export type UsageScene = 'chat' | 'sub_agent' | 'title' | 'compact'
 
 export interface UsageRecord {
   id: number
@@ -191,7 +190,6 @@ export interface UsageRunScenes {
 export type SSEEventType =
   | 'user_message' | 'thinking_start' | 'thinking_delta' | 'thinking_end'
   | 'text_start' | 'text_delta' | 'text_end'
-  | 'memory_used'
   | 'tool_call_start' | 'tool_call' | 'tool_result'
   | 'compact_start' | 'compact_end'
   | 'usage'
@@ -202,7 +200,6 @@ export type SSEEventType =
   | 'supplement_received' | 'supplement_applied' | 'supplement_rejected' | 'supplement_withdrawn'
 
 export interface SSEEvent {
-  event_ids?: string[]
   prompt_tokens?: number
   cached_tokens?: number | null
   completion_tokens?: number | null
@@ -244,7 +241,6 @@ export interface ChatBubble {
   tool_args?: string
   code?: string
   attachments?: ContentPart[]
-  event_ids?: string[]
   tool_result?: string
   /** 工具结果完整长度；大于 tool_result.length 说明已截断，界面只提示这个数字。 */
   tool_result_chars?: number
@@ -369,12 +365,11 @@ export interface AppConfig {
     db_path?: string
     compact_threshold?: number
     keep_tokens?: number
-    automatic_enabled?: boolean
   }
 }
 
 // ─── Memory ──────────────────────────────────
-export type MemoryScope = 'global' | 'project'
+export type MemoryScope = 'instructions' | 'global' | 'project'
 
 export interface MemoryDocument {
   scope: MemoryScope
@@ -386,80 +381,12 @@ export interface MemoryDocument {
 }
 
 export interface MemoryOverview {
+  instructions: MemoryDocument
   global: MemoryDocument
   project: MemoryDocument
   project_hash_id: string
   project_name: string
   max_chars: number
-}
-
-export interface EventMemoryThread {
-  root_title: string
-  position: number
-  total: number
-}
-
-export interface EventMemorySummary {
-  id: string
-  title: string
-  snippet: string
-  keywords: string[]
-  project_id: string
-  session_id: string
-  start_message_id: number
-  end_message_id: number
-  at: string
-  start_at: number
-  use_count: number
-  thread: EventMemoryThread
-  created_at: number
-  updated_at: number
-}
-
-export interface EventMemoryNode {
-  id: string
-  title: string
-  at: string
-  start_at: number
-  end_at: string
-  session_id: string
-  prev_id: string
-  current?: boolean
-}
-
-export interface EventMemory extends EventMemorySummary {
-  body: string
-  prev_id: string
-  end_at: number
-  next_ids: string[]
-}
-
-export interface EventMemoryThreadDetail extends EventMemoryThread {
-  thread: EventMemoryNode[]
-  thread_truncated: boolean
-}
-
-export interface MemoryJobRecord {
-  id: string
-  kind: 'remember' | 'extract_memory' | 'extract_event' | 'maintenance_memory' | 'maintenance_events' | 'recall'
-  session_id: string | null
-  session_title: string | null
-  project_id: string | null
-  task: string
-  status: 'queued' | 'running' | 'completed' | 'error' | 'cancelled'
-  error: string | null
-  created_at: number
-  updated_at: number
-}
-
-export interface MemoryJobStep {
-  id: number
-  kind: 'task' | 'thinking' | 'assistant' | 'tool_call' | 'tool_result' | 'error'
-  content: string
-  tool_name: string
-  tool_args_json: string
-  tool_call_id: string
-  created_at: number
 }
 
 // ─── Skill ────────────────────────────────────
@@ -548,4 +475,25 @@ export interface AppStatus {
   model_name: string
   project_name: string
   is_loading: boolean
+}
+
+export interface MemoryQueryRecord {
+  id: number
+  session_id: string
+  session_title: string
+  task: string
+  created_at: number
+  sub_session_id: string | null
+  status: 'running' | 'success' | 'error' | 'stopped'
+}
+export interface MemoryQueryStep {
+  id: number
+  created_at: number
+  tool_call_id: string
+  kind: string
+  content: string
+  tool_name: string | null
+  tool_args_json: string
+  code: string
+  truncated: boolean
 }
