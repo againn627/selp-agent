@@ -11,7 +11,6 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from .._backend_ref import get_backend
-from ..memory.query_history import list_queries, query_steps
 
 
 router = APIRouter()
@@ -21,20 +20,6 @@ MemoryScope = Literal["instructions", "global", "project"]
 class SaveMemoryReq(BaseModel):
     content: str
     expected_revision: str | None = None
-
-
-@router.get("/api/memory-queries")
-def get_memory_queries(before: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=100)) -> dict:
-    return list_queries(get_backend().store, before, limit)
-
-
-@router.get("/api/memory-queries/{record_id}/steps")
-def get_memory_query_steps(record_id: int, after: int = Query(0, ge=0),
-                           limit: int = Query(30, ge=1, le=50)) -> dict:
-    result = query_steps(get_backend().store, record_id, after, limit)
-    if result is None:
-        raise HTTPException(404, "查询记录不存在")
-    return result
 
 
 def _memory_document(store, scope: MemoryScope) -> dict[str, Any]:

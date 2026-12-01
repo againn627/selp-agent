@@ -139,7 +139,6 @@ html[data-background='on'] .settings-panel {
   padding: 28px 32px;
 }
 
-.settings-panel__body--memory-activity { display: flex; flex-direction: column; overflow: hidden; }
 
 /* ─── 提供商 / 项目 / 技能 ─── */
 .settings-section { min-width: 0; }
@@ -762,12 +761,6 @@ html[data-background='on'] .settings-panel {
 }
 
 /* ─── 记忆管理 ─── */
-.memory-page { display: flex; flex-direction: column; min-height: 0; }
-.memory-page--activity { flex: 1; }
-.memory-page__tabs { display: flex; gap: 24px; flex: none; margin-bottom: 18px; border-bottom: 1px solid var(--border); }
-.memory-page__tab { min-height: 38px; margin-bottom: -1px; border-bottom: 2px solid transparent; color: var(--text-sub); font-size: var(--font-sm); }
-.memory-page__tab:hover { color: var(--text); }
-.memory-page__tab--active { border-bottom-color: var(--blue); color: var(--blue); font-weight: 600; }
 .memory-auto-toggle {
   display: flex;
   align-items: center;

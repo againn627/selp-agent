@@ -13,7 +13,7 @@ from .loop import run_agent_sync
 logger = get_logger("selp_agent.agent.explore")
 
 EXPLORE_PROMPT = """\
-你是代码探索 Agent。你的任务是为主 Agent 查明指定问题，并提供足以复核的证据。你只做本地项目探索，无联网能力，无法访问网页或在线文档。
+你是项目探索 Agent。你的任务是为主 Agent 查明指定问题，并提供足以复核的证据。你只做本地项目探索，无联网能力，无法访问网页或在线文档。
 
 规则：
 - 只使用提供的只读工具（本地文件读取/搜索），不修改文件。
@@ -126,7 +126,7 @@ def run_explore_agent(
             is_sub_agent=True,
         )
     except Exception as e:
-        logger.exception("探索 Agent 执行异常")
+        logger.exception("项目探索 Agent 执行异常")
         failed = True
         result_buffer.append(f"探索失败: {e}")
 

@@ -1,3 +1,4 @@
+import { agentActionLabel } from '../../../shared/agentDisplay'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { TimelineItem, RunInfo } from '../types'
 import { argsPreview, exitCodeOf, isToolFailed, toolDisplay, toolStatus } from '../tools'
@@ -198,12 +199,13 @@ function ThinkingStep({ item }: { item: TimelineItem }) {
  */
 function StepGroup({ items }: { items: TimelineItem[] }) {
   const [open, setOpen] = useState(false)
-  const stats = useMemo(() => summarize(items.filter((it) => it.kind === 'tool')), [items])
+  const stats = useMemo(() => summarize(items), [items])
   const inFlight = items.filter((it) => it.loading && it.kind === 'tool').length
   const activeThinking = items.some((it) => it.loading && it.kind === 'thinking')
+  const activeAgent = [...items].reverse().find((it) => it.loading && it.kind === 'agent')
   const label = inFlight > 1
     ? `正在执行 ${inFlight} 个操作`
-    : activeThinking ? '正在分析' : stats.summary || '已完成分析'
+    : activeThinking ? '正在分析' : activeAgent ? agentActionLabel(activeAgent.agentType) : stats.summary || '已完成分析'
   const failures = stats.failures
   // 图标规则照桌面端 ProcessStepGroup：思考中 → Atom；否则看最后一个工具：
   // 命令 → Terminal，文件名含 file → FileText，其它工具 → Wrench，没有工具 → Atom。
@@ -316,7 +318,7 @@ function AgentStep({ item }: { item: TimelineItem }) {
   const state = agentState(item.agentStatus, item.loading)
   const children = item.agentChildren || []
   const hasDetails = children.length > 0 || Boolean(item.agentFinalText)
-  const failures = children.filter((c) => c.kind === 'tool' && isToolFailed(c.code)).length
+  const failures = summarize(children).failures
 
   return (
     <li className={`agent-card agent-card--${state.cls} ${open ? 'agent-card--open' : ''}`}>
@@ -368,7 +370,7 @@ function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onRetry, runs
   const processItems = units.flatMap((u) => u.process || []).filter((it) => isProcess(it.kind))
   const steps = processItems.filter((it) => it.kind !== 'error' && it.kind !== 'status')
   const totalSteps = steps.length
-  const failures = steps.filter((it) => it.kind === 'tool' && isToolFailed(it.code)).length
+  const failures = summarize(steps).failures
   const supplementCount = units.filter((u) => u.supplement).length
   const errorText = turn.body.filter((it) => it.kind === 'error').map((it) => it.text).join('\n').trim()
 

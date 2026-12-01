@@ -620,7 +620,7 @@ def _execute_turn(
                         else ToolResult(display_result, attachments=result.attachments).model_content(),
                     })
 
-                # 相邻的只读工具、只读探索 Agent 和标记了 mode=parallel 的命令并行；
+                # 相邻的只读工具、只读子 Agent 和标记了 mode=parallel 的命令并行；
                 # 其余工具（含未标 mode 的命令、写文件、改代码）仍是顺序屏障。
                 # max_workers 要跟得上模型一批发出的工具数，否则一批 6 条命令只能 4 并发。
                 with ThreadPoolExecutor(max_workers=10, thread_name_prefix="tool-parallel") as pool:

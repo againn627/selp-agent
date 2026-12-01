@@ -85,6 +85,16 @@ class MemoryStore:
 
             self._conn.executescript(
                 ATTEMPT_SCHEMA + """
+                /* 旧记忆任务与事件记录已停用；子 Agent 统一使用 sub_sessions/sub_messages。 */
+                DROP TABLE IF EXISTS memory_job_steps;
+                DROP TABLE IF EXISTS memory_job_summaries;
+                DROP TABLE IF EXISTS memory_jobs;
+                DROP TABLE IF EXISTS memory_extraction_state;
+                DROP TABLE IF EXISTS memory_job_state;
+                DROP TABLE IF EXISTS event_steps;
+                DROP TABLE IF EXISTS event_memory_deletions;
+                DROP TABLE IF EXISTS event_memories;
+
                 CREATE TABLE IF NOT EXISTS run_file_baselines (
                     run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
                     path TEXT NOT NULL, existed INTEGER NOT NULL, data BLOB,

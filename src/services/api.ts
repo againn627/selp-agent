@@ -1,4 +1,4 @@
-import type { Session, ProviderConfig, ProviderModel, ActiveModel, ProjectConfig, AppConfig, Skill, AppStatus, Message, MemoryOverview, MemoryScope, MemoryQueryRecord, MemoryQueryStep, RuntimeComponentId, RuntimeStatus, CodeBuddyStatus, CodeBuddyCatalogModel, CodeBuddyUsage, ContentPart, ServiceCapability, ServiceConfig, ServiceStatus } from '@/types'
+import type { Session, ProviderConfig, ProviderModel, ActiveModel, ProjectConfig, AppConfig, Skill, AppStatus, Message, MemoryOverview, MemoryScope, RuntimeComponentId, RuntimeStatus, CodeBuddyStatus, CodeBuddyCatalogModel, CodeBuddyUsage, ContentPart, ServiceCapability, ServiceConfig, ServiceStatus } from '@/types'
 
 // 用量类型在此重导出，供 chatStore 以 api.Xxx 形式引用。
 export type { UsageRecord, UsageSummary, UsageDaily } from '@/types'
@@ -487,11 +487,4 @@ export const getUsageRecords = (params: { day?: string; session_id?: string; pro
   for (const [key, value] of Object.entries(params)) if (value !== undefined && value !== '') q.set(key, String(value))
   const suffix = q.toString()
   return get<{ total: number; page: number; page_size: number; records: import('@/types').UsageRecord[] }>(`/api/usage/records${suffix ? '?' + suffix : ''}`)
-}
-
-export function listMemoryQueries(before = 0): Promise<{ records: MemoryQueryRecord[]; has_more: boolean }> {
-  return get(`/api/memory-queries?before=${before}`)
-}
-export function getMemoryQuerySteps(id: number, after = 0): Promise<{ steps: MemoryQueryStep[]; has_more: boolean; outcome: string }> {
-  return get(`/api/memory-queries/${id}/steps?after=${after}`)
 }

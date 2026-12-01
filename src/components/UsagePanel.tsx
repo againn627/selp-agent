@@ -1,3 +1,4 @@
+import { agentDisplayName } from '../../shared/agentDisplay'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import '@/styles/usage.css'
 import * as api from '@/services/api'
@@ -261,7 +262,7 @@ export default function UsagePanel() {
             {!loadingScene && sceneRecords.length === 0 && <div className="usage-days__empty">该时段暂无「{SCENE_META[sceneFilter].label}」用量</div>}
             {!loadingScene && sceneRecords.map((r) => {
               const m = SCENE_META[sceneOf(r.scene)]
-              const detailText = r.extra?.kind ? String(r.extra.kind)
+              const detailText = r.extra?.kind ? (r.scene === 'sub_agent' ? agentDisplayName(String(r.extra.kind)) : String(r.extra.kind))
                 : (r.user_input || r.session_title || '—')
               return (
                 <button className="usage-day__head" key={r.id} onClick={() => setDetail(r)} title="点击查看该条用量详情">
@@ -317,7 +318,7 @@ export default function UsagePanel() {
                             <div className="usage-run__sub" key={sub.id} onClick={() => setDetail(sub)} title="点击查看子 Agent 详情">
                               <span className={`usage-scene-tag usage-scene-tag--${m.cls}`}>{m.label}</span>
                               <span className="usage-run__sub-input" title={sub.user_input || ''}>
-                                {sub.extra?.kind ? String(sub.extra.kind) : (sub.user_input ? sub.user_input.replace(/\s+/g, ' ').slice(0, 40) : '')}
+                                {sub.extra?.kind ? agentDisplayName(String(sub.extra.kind)) : (sub.user_input ? sub.user_input.replace(/\s+/g, ' ').slice(0, 40) : '')}
                               </span>
                               <span className="usage-run__sub-tokens">{fmt(sub.prompt_tokens + sub.completion_tokens)} tok</span>
                             </div>
@@ -328,7 +329,7 @@ export default function UsagePanel() {
                   })}
                   {others.length > 0 && (
                     <div className="usage-bg-tasks">
-                      <div className="usage-bg-tasks__title">后台任务（标题 / 压缩 / 记忆）</div>
+                      <div className="usage-bg-tasks__title">后台任务（标题 / 压缩）</div>
                       {others.map((r) => {
                         const m = SCENE_META[sceneOf(r.scene)]
                         return (

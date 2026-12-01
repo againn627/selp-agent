@@ -1,4 +1,5 @@
 import ContentImages from './ContentImages'
+import { agentDisplayName } from '../../shared/agentDisplay'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { marked } from 'marked'
 import { deriveStatus } from '@/utils/toolStatus'
@@ -260,7 +261,7 @@ const TOOL_DISPLAY: Record<string, ToolDisplayConfig> = {
   glob_files: { label: '查找文件', icon: FolderSearch },
   grep_files: { label: '搜索内容', icon: Search },
   web_fetch: { label: '获取网页', icon: Globe },
-  call_agent: { label: '探索项目', icon: Bot },
+  call_agent: { label: '调用子 Agent', icon: Bot },
   install_skill: { label: '安装技能', icon: PackagePlus },
   save_as_skill: { label: '保存技能', icon: Save },
   read_skill: { label: '读取技能', icon: BookOpen },
@@ -752,7 +753,7 @@ export function countToolFailures(items: ChatBubbleType[]): number {
 
 function SubAgentCard({ bubble }: { bubble: ChatBubbleType }) {
   const [expanded, setExpanded] = useState(false)
-  const agentName = bubble.content === 'explore' ? '探索 Agent' : `${bubble.content} Agent`
+  const agentName = agentDisplayName(bubble.content)
   const state = bubble.loading ? 'active' : bubble.status === 'success' ? 'completed' : bubble.status === 'stopped' ? 'stopped' : 'error'
   const stateLabel = { active: '运行中', completed: '已完成', stopped: '已停止', error: '执行失败' }[state]
   const hasDetails = Boolean(bubble.children?.length || bubble.final_text)

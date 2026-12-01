@@ -1,3 +1,4 @@
+import { agentDisplayName, agentActionLabel } from '../../shared/agentDisplay'
 import type { ActiveModel } from './types'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import * as api from './api'
@@ -27,11 +28,6 @@ function readToolArg(raw: string, field: string): string {
   }
 }
 
-/** 子 agent 名称：与桌面端一致，explore 显示“探索 Agent”。 */
-function agentTypeLabel(type?: string): string {
-  return !type || type === 'explore' ? '探索 Agent' : `${type} Agent`
-}
-
 /** 历史消息转时间线条目；tool_result 按 tool_call_id 合并到对应的 tool 上。 */
 function historyToItems(messages: HistoryMessage[]): TimelineItem[] {
   const items: TimelineItem[] = []
@@ -59,13 +55,13 @@ function historyToItems(messages: HistoryMessage[]): TimelineItem[] {
         : m.tool_args && Object.keys(m.tool_args).length ? JSON.stringify(m.tool_args) : ''
       const normalized = normalizeToolName(m.tool_name ?? '', rawArgs)
       // 子 agent（call_agent）带子消息时渲染成独立卡片，和桌面端 SubAgentCard 一致；
-      // 不再单独出一条“探索项目”工具行，避免同一调用显示两次。
+      // 不再单独出一条子 Agent 工具行，避免同一调用显示两次。
       if (normalized.name === 'call_agent' && m.sub_session_id) {
         const agentTask = readToolArg(rawArgs, 'task')
         items.push({
           key: `agent-${m.sub_session_id}`,
           kind: 'agent',
-          label: agentTypeLabel(m.sub_agent_type),
+          label: agentDisplayName(m.sub_agent_type),
           text: agentTask,
           agentType: m.sub_agent_type || 'explore',
           agentTask,
@@ -313,11 +309,12 @@ export function summarize(items: TimelineItem[]): { summary: string; total: numb
   let total = 0
   let failures = 0
   for (const item of items) {
-    if (item.kind !== 'tool') continue
-    const label = toolSummary(item.toolName)
+    if (item.kind !== 'tool' && item.kind !== 'agent') continue
+    const label = item.kind === 'agent' ? agentActionLabel(item.agentType) : toolSummary(item.toolName)
     actions.set(label, (actions.get(label) ?? 0) + 1)
     total += 1
-    if (isToolFailed(item.code)) failures += 1
+    if (item.kind === 'agent') failures += summarize(item.agentChildren || []).failures
+    else if (isToolFailed(item.code)) failures += 1
   }
   if (!total) return { summary: '已完成分析', total, failures }
   const labels = [...actions.keys()]

@@ -16,7 +16,7 @@ class ExtensionRegistry:
 
     def describe(self, extension: str = "", tools: list[str] | None = None, context=None):
         if (context or {}).get("is_sub_agent"):
-            raise ValueError("探索 Agent 无权使用扩展")
+            raise ValueError("子 Agent 无权使用扩展")
         if not extension:
             result = {"extensions": [{"name": name, "description": item["description"], "available": item["available"]()} for name, item in sorted(self.extensions.items())]}
         else:
@@ -29,7 +29,7 @@ class ExtensionRegistry:
 
     def call(self, extension: str, tool: str, arguments: dict, context=None):
         if (context or {}).get("is_sub_agent"):
-            raise ValueError("探索 Agent 无权使用扩展")
+            raise ValueError("子 Agent 无权使用扩展")
         item = self.extensions.get(extension)
         target = item["tools"].get(tool) if item else None
         if not target:

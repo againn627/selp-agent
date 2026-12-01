@@ -12,6 +12,7 @@ import InputBar from './InputBar'
 import * as api from '@/services/api'
 import { runStatusForMessage, type RunInfo } from '@/stores/chatStore'
 import { runPresentation } from '../../shared/runPresentation'
+import { agentActionLabel } from '../../shared/agentDisplay'
 
 const RETRYABLE_TOOLS = new Set([
   'read_file',
@@ -98,7 +99,7 @@ const TOOL_SUMMARIES: Record<string, string> = {
   glob_files: '检索文件',
   grep_files: '检索文件',
   web_fetch: '浏览网页',
-  call_agent: '探索项目',
+  call_agent: '调用子 Agent',
   install_skill: '管理技能',
   save_as_skill: '管理技能',
   read_skill: '读取技能',
@@ -120,7 +121,7 @@ function summarizeProcessSteps(items: ChatBubbleType[]) {
   for (const item of items) {
     if (item.role !== 'tool' && item.role !== 'sub_agent') continue
     const name = extensionOperation(item).name
-    const label = item.role === 'sub_agent' ? '探索项目'
+    const label = item.role === 'sub_agent' ? agentActionLabel(item.content)
       : name.startsWith('browser.') ? '浏览网页'
       : TOOL_SUMMARIES[name] || '使用扩展工具'
     actions.set(label, (actions.get(label) || 0) + 1)
@@ -159,7 +160,9 @@ function ProcessStepGroup({ items }: { items: ChatBubbleType[] }) {
     ? [...(current.children || [])].reverse().find((item) => item.loading && (item.role === 'tool' || item.role === 'thinking')) || current
     : current
   const summary = batch || (activeItem
-    ? activeItem.role === 'thinking' ? '正在分析' : '探索项目'
+    ? activeItem.role === 'thinking' ? '正在分析'
+      : current?.role === 'sub_agent' ? agentActionLabel(current.content)
+      : TOOL_SUMMARIES[extensionOperation(activeItem).name] || '执行操作'
     : completed.summary)
   const tool = [...items].reverse().find((item) => item.role === 'tool')?.tool_name
   const Icon = activeItem?.role === 'thinking' ? Atom : activeItem?.role === 'sub_agent' ? Wrench

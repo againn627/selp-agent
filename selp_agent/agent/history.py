@@ -19,7 +19,7 @@ from .loop import run_agent_sync
 logger = get_logger("selp_agent.agent.history")
 
 HISTORY_PROMPT = """\
-你是历史记忆查询助手。根据交办的问题查找过去的对话，把有依据的结论交给主 Agent。用中文回答。
+你是记忆检索 Agent。根据交办的问题查找过去的对话，把有依据的结论交给主 Agent。用中文回答。
 
 ## 查什么
 

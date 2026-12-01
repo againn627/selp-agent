@@ -476,24 +476,3 @@ export interface AppStatus {
   project_name: string
   is_loading: boolean
 }
-
-export interface MemoryQueryRecord {
-  id: number
-  session_id: string
-  session_title: string
-  task: string
-  created_at: number
-  sub_session_id: string | null
-  status: 'running' | 'success' | 'error' | 'stopped'
-}
-export interface MemoryQueryStep {
-  id: number
-  created_at: number
-  tool_call_id: string
-  kind: string
-  content: string
-  tool_name: string | null
-  tool_args_json: string
-  code: string
-  truncated: boolean
-}

@@ -12,7 +12,6 @@ import SpeechSetup from './SpeechSetup'
 import ProviderSettings from './ProviderSettings'
 import GeneralSettings, { type CloseAction } from './GeneralSettings'
 import UsagePanel from './UsagePanel'
-import MemoryActivity from './MemoryActivity'
 import { useBackgroundStore } from '@/stores/backgroundStore'
 import type { BackgroundConfig } from '@/types'
 
@@ -82,7 +81,6 @@ export default function SettingsPanel() {
   const [memoryOverview, setMemoryOverview] = useState<MemoryOverview | null>(null)
   const [memoryProjectId, setMemoryProjectId] = useState('')
   const [memoryScope, setMemoryScope] = useState<MemoryTab>('instructions')
-  const [memorySection, setMemorySection] = useState<'content' | 'activity'>('content')
   const [speechToggleSaving, setSpeechToggleSaving] = useState(false)
   const [memoryDrafts, setMemoryDrafts] = useState<Record<MemoryScope, string>>({ instructions: '', global: '', project: '' })
   const [memoryLoading, setMemoryLoading] = useState(false)
@@ -519,31 +517,20 @@ export default function SettingsPanel() {
           )}
 
           {settingsTab === 'memory' && (
-            <div className={`memory-page ${memorySection === 'activity' ? 'memory-page--activity' : ''}`}>
-              <div className="memory-page__tabs" role="tablist" aria-label="记忆页面">
-                <button className={`memory-page__tab ${memorySection === 'content' ? 'memory-page__tab--active' : ''}`}
-                  onClick={() => setMemorySection('content')} role="tab" aria-selected={memorySection === 'content'}>记忆内容</button>
-                <button className={`memory-page__tab ${memorySection === 'activity' ? 'memory-page__tab--active' : ''}`}
-                  onClick={() => setMemorySection('activity')} role="tab" aria-selected={memorySection === 'activity'}>执行记录</button>
-              </div>
-              <div hidden={memorySection !== 'content'}>
-                <MemorySettings
-                  overview={memoryOverview}
-                  projects={projects}
-                  projectId={memoryProjectId || currentProjectHashId || 'default'}
-                  scope={memoryScope}
-                  drafts={memoryDrafts}
-                  loading={memoryLoading}
-                  saving={memorySaving}
-                  error={memoryError}
-                  onScopeChange={(scope) => { setMemoryScope(scope); setMemoryError('') }}
-                  onProjectChange={handleMemoryProjectChange}
-                  onDraftChange={(scope, content) => setMemoryDrafts((drafts) => ({ ...drafts, [scope]: content }))}
-                  onSave={(scope) => { void handleSaveMemory(scope) }}
-                />
-              </div>
-              {memorySection === 'activity' && <MemoryActivity />}
-            </div>
+            <MemorySettings
+              overview={memoryOverview}
+              projects={projects}
+              projectId={memoryProjectId || currentProjectHashId || 'default'}
+              scope={memoryScope}
+              drafts={memoryDrafts}
+              loading={memoryLoading}
+              saving={memorySaving}
+              error={memoryError}
+              onScopeChange={(scope) => { setMemoryScope(scope); setMemoryError('') }}
+              onProjectChange={handleMemoryProjectChange}
+              onDraftChange={(scope, content) => setMemoryDrafts((drafts) => ({ ...drafts, [scope]: content }))}
+              onSave={(scope) => { void handleSaveMemory(scope) }}
+            />
           )}
 
           {settingsTab === 'skills' && (

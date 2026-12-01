@@ -122,15 +122,13 @@ class MemoryFileStore:
 
     @classmethod
     def _validate_entries(cls, scope: str, content: str) -> None:
-        """条目前缀与单条字数。只检查条目行，标题行和空行不算。"""
+        """只检查单条字数，不要求列表前缀；标题行和空行不算。"""
         limit = cls.ENTRY_MAX_CHARS.get(scope, 0)
         for raw in content.splitlines():
             line = raw.strip()
             if not line or line.startswith("#"):
                 continue
-            if not line.startswith("- "):
-                raise ValueError(f"每条记忆必须以「- 」开头，这一行不符合：{line[:30]}")
-            text = line[2:].strip()
+            text = line[2:].strip() if line.startswith("- ") else line
             if limit and len(text) > limit:
                 raise ValueError(f"单条记忆最多 {limit} 字，这一条 {len(text)} 字：{text[:30]}")
 
