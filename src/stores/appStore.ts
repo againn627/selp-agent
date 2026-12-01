@@ -5,10 +5,12 @@ import { useSessionStore } from './sessionStore'
 import { useChatStore } from './chatStore'
 import { useNewSessionDraftStore } from './newSessionDraftStore'
 
+const catalogVersions = new Map<string, number>()
+
 interface AppDataState {
   providers: ProviderConfig[]
   activeModel: ActiveModel | null
-  codeBuddyModels: CodeBuddyCatalogModel[]
+  codeBuddyModels: Record<string, CodeBuddyCatalogModel[]>
   projects: ProjectConfig[]
   currentProjectHashId: string
   config: AppConfig | null
@@ -16,8 +18,8 @@ interface AppDataState {
   status: AppStatus | null
 
   fetchProviders: () => Promise<void>
-  fetchCodeBuddyModels: () => Promise<void>
-  clearCodeBuddyModels: () => void
+  fetchCodeBuddyModels: (providerId: string) => Promise<void>
+  clearCodeBuddyModels: (providerId: string) => void
   fetchProjects: () => Promise<void>
   fetchConfig: () => Promise<void>
   fetchSkills: () => Promise<void>
@@ -33,7 +35,7 @@ interface AppDataState {
 export const useAppStore = create<AppDataState>((set, get) => ({
   providers: [],
   activeModel: null,
-  codeBuddyModels: [],
+  codeBuddyModels: {},
   projects: [],
   currentProjectHashId: '',
   config: null,
@@ -42,14 +44,34 @@ export const useAppStore = create<AppDataState>((set, get) => ({
 
   fetchProviders: async () => {
     const data = await api.listProviders()
-    set({ providers: data.providers, activeModel: data.active })
+    const ids = new Set(data.providers.filter(p => p.type === 'codebuddy').map(p => p.id))
+    set(state => ({ providers: data.providers, activeModel: data.active,
+      codeBuddyModels: Object.fromEntries(Object.entries(state.codeBuddyModels).filter(([id]) => ids.has(id))),
+    }))
   },
 
-  fetchCodeBuddyModels: async () => {
-    const data = await api.listCodeBuddyModels()
-    set({ codeBuddyModels: data.models })
+  fetchCodeBuddyModels: async (providerId) => {
+    const version = (catalogVersions.get(providerId) || 0) + 1
+    catalogVersions.set(providerId, version)
+    try {
+      const data = await api.listCodeBuddyModels(providerId)
+      if (catalogVersions.get(providerId) === version
+        && get().providers.some(p => p.id === providerId && p.type === 'codebuddy')) {
+        set(state => ({ codeBuddyModels: { ...state.codeBuddyModels, [providerId]: data.models } }))
+      }
+    } catch (error) {
+      if (catalogVersions.get(providerId) === version) get().clearCodeBuddyModels(providerId)
+      throw error
+    }
   },
-  clearCodeBuddyModels: () => set({ codeBuddyModels: [] }),
+  clearCodeBuddyModels: (providerId) => {
+    catalogVersions.set(providerId, (catalogVersions.get(providerId) || 0) + 1)
+    set(state => {
+      const next = { ...state.codeBuddyModels }
+      delete next[providerId]
+      return { codeBuddyModels: next }
+    })
+  },
 
   fetchProjects: async () => {
     const data = await api.listProjects()

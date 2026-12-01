@@ -8,7 +8,7 @@ type Kind = 'deepseek' | 'openai' | 'codebuddy'
 
 function newForm(kind: Kind): OpenAIProvider {
   return {
-    id: '', type: 'openai', name: kind === 'deepseek' ? 'DeepSeek' : '',
+    id: '', type: 'openai', name: kind === 'deepseek' ? 'DeepSeek' : kind === 'codebuddy' ? 'CodeBuddy' : '',
     base_url: kind === 'deepseek' ? 'https://api.deepseek.com' : '',
     api_key: '', models: [], temperature: 0.7, max_tokens: 24576,
   }
@@ -33,7 +33,7 @@ export default function ProviderDialog() {
     const nextKind = editing?.type === 'codebuddy' ? 'codebuddy'
       : editing?.type === 'openai' && editing.base_url === 'https://api.deepseek.com' ? 'deepseek' : 'openai'
     setKind(editing ? nextKind : 'deepseek')
-    setForm(editing?.type === 'openai' ? { ...editing, models: [...editing.models] } : newForm('deepseek'))
+    setForm(editing?.type === 'openai' ? { ...editing, models: [...editing.models] } : { ...newForm(editing ? nextKind : 'deepseek'), ...(editing ? { name: editing.name } : {}) })
     setCatalog([])
     setCatalogSearch('')
     setSelected([])
@@ -86,7 +86,7 @@ export default function ProviderDialog() {
   const visibleCatalog = catalog.filter((model) =>
     `${model.name} ${model.id}`.toLowerCase().includes(catalogSearch.trim().toLowerCase()))
 
-  const valid = kind === 'codebuddy' || Boolean(form.name.trim() && form.base_url.trim()
+  const valid = kind === 'codebuddy' ? Boolean(form.name.trim()) : Boolean(form.name.trim() && form.base_url.trim()
     && form.models.every((model) => model.id.trim())
     && new Set(form.models.map((model) => model.id.trim())).size === form.models.length
     && form.max_tokens > 0)
@@ -98,7 +98,7 @@ export default function ProviderDialog() {
     try {
       const id = editing?.id || crypto.randomUUID().slice(0, 8)
       const provider: ProviderConfig = kind === 'codebuddy'
-        ? { id, type: 'codebuddy', name: 'CodeBuddy' }
+        ? { id, type: 'codebuddy', name: form.name.trim() }
         : { ...form, id, name: form.name.trim(), base_url: form.base_url.trim(),
           models: form.models.map((model) => ({ id: model.id.trim(), name: model.name.trim() })) }
       const next = editing ? providers.map((item) => item.id === id ? provider : item) : [...providers, provider]
@@ -134,18 +134,17 @@ export default function ProviderDialog() {
             <div className="provider-kind-list">
               {(['deepseek', 'openai', 'codebuddy'] as const).map((value) => (
                 <button key={value} className={`provider-kind ${kind === value ? 'provider-kind--active' : ''}`}
-                  disabled={value === 'codebuddy' && providers.some((item) => item.type === 'codebuddy')}
                   onClick={() => setKindAndDefaults(value)}>
                   {value === 'deepseek' ? 'DeepSeek' : value === 'openai' ? 'OpenAI 兼容' : 'CodeBuddy'}
                 </button>
               ))}
             </div>
           </div>}
+          <div className="form-group"><label className="form-label">名称</label>
+            <input className="form-input" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder={kind === 'codebuddy' ? '例如：个人 CodeBuddy、企业 CodeBuddy' : '提供商名称'} /></div>
           {kind === 'codebuddy' ? (
-            <div className="form-hint">添加后在提供商卡片中登录。CodeBuddy 的可用模型会直接出现在聊天框的模型选择器中。</div>
+            <div className="form-hint">添加后在对应卡片中独立登录账号，可分别配置个人账号和企业账号。</div>
           ) : <>
-            <div className="form-group"><label className="form-label">名称</label>
-              <input className="form-input" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder="提供商名称" /></div>
             <div className="form-group"><label className="form-label">API 地址</label>
               <input className="form-input" value={form.base_url} onChange={(event) => setForm({ ...form, base_url: event.target.value })} placeholder="https://api.example.com/v1" /></div>
             <div className="form-group"><label className="form-label">API Key</label>

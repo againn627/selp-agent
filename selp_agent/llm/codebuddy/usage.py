@@ -7,7 +7,7 @@ from typing import Any
 
 import httpx
 
-from .session import IDE_USER_AGENT, SITES, CodeBuddyError, session
+from .session import IDE_USER_AGENT, SITES, CodeBuddyError, CodeBuddySession
 
 
 def _number(value: Any) -> float | None:
@@ -78,7 +78,7 @@ def parse_usage(raw: Any) -> dict[str, Any] | None:
     return {"windows": [primary], "primary": primary}
 
 
-def get_usage() -> dict[str, Any] | None:
+def get_usage(session: CodeBuddySession) -> dict[str, Any] | None:
     identity = session.identity()
     account = identity["account"]
     enterprise = bool(account.get("enterpriseId"))

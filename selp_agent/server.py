@@ -84,6 +84,7 @@ class BackendApp:
         if provider["type"] == "codebuddy":
             return CodeBuddyClient(
                 model=model_id,
+                provider_id=provider["id"],
                 reasoning_effort=reasoning_effort,
             )
         return LLMClient(

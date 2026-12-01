@@ -10,7 +10,7 @@ import httpx
 from ...logging_utils import get_logger
 from ...async_io import AsyncIO, OperationCancelled
 from ..provider import DEFAULT_MAX_TOKENS, cached_prompt_tokens, completion_tokens as usage_completion_tokens
-from .session import CodeBuddyError, IDE_USER_AGENT, SITES, session
+from .session import CodeBuddyError, IDE_USER_AGENT, SITES, get_session
 
 
 # 读超时 300 秒：长思考 + 大批工具调用时模型可能很久才吐第一段，
@@ -77,10 +77,12 @@ class CodeBuddyClient:
     def __init__(
         self,
         model: str,
+        provider_id: str,
         temperature: float = 0.7,
         max_tokens: int = DEFAULT_MAX_TOKENS,
         reasoning_effort: str = "high",
     ) -> None:
+        self.session = get_session(provider_id)
         self.model = model
         self.reasoning_effort = reasoning_effort
         self.temperature = temperature
@@ -92,8 +94,8 @@ class CodeBuddyClient:
         self._io.cancel()
 
     async def _request(self, payload):
-        identity = await session.identity_async()
-        headers = session._headers(identity)
+        identity = await self.session.identity_async()
+        headers = self.session._headers(identity)
         headers.update({
             "Content-Type": "application/json",
             "Accept": "text/event-stream",

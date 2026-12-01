@@ -247,23 +247,23 @@ export function discoverModels(baseUrl: string, apiKey: string): Promise<{ model
 }
 
 // ─── CodeBuddy 模型提供方 ───────────────────
-export function getCodeBuddyStatus(): Promise<CodeBuddyStatus> {
-  return get('/api/providers/codebuddy/status')
+export function getCodeBuddyStatus(providerId: string): Promise<CodeBuddyStatus> {
+  return get(`/api/providers/${encodeURIComponent(providerId)}/codebuddy/status`)
 }
-export function startCodeBuddyLogin(site: 'cn' | 'intl'): Promise<{ state: string; auth_url: string }> {
-  return post('/api/providers/codebuddy/login', { site })
+export function startCodeBuddyLogin(providerId: string, site: 'cn' | 'intl'): Promise<{ state: string; auth_url: string }> {
+  return post(`/api/providers/${encodeURIComponent(providerId)}/codebuddy/login`, { site })
 }
-export function pollCodeBuddyLogin(state: string): Promise<{ status: 'pending' | 'complete'; account?: CodeBuddyStatus }> {
-  return get(`/api/providers/codebuddy/login/${encodeURIComponent(state)}`)
+export function pollCodeBuddyLogin(providerId: string, state: string): Promise<{ status: 'pending' | 'complete'; account?: CodeBuddyStatus }> {
+  return get(`/api/providers/${encodeURIComponent(providerId)}/codebuddy/login/${encodeURIComponent(state)}`)
 }
-export function logoutCodeBuddy(): Promise<{ status: string }> {
-  return post('/api/providers/codebuddy/logout')
+export function logoutCodeBuddy(providerId: string): Promise<{ status: string }> {
+  return post(`/api/providers/${encodeURIComponent(providerId)}/codebuddy/logout`)
 }
-export function listCodeBuddyModels(): Promise<{ models: CodeBuddyCatalogModel[] }> {
-  return get('/api/providers/codebuddy/models')
+export function listCodeBuddyModels(providerId: string): Promise<{ models: CodeBuddyCatalogModel[] }> {
+  return get(`/api/providers/${encodeURIComponent(providerId)}/codebuddy/models`)
 }
-export function getCodeBuddyUsage(): Promise<{ usage: CodeBuddyUsage | null }> {
-  return get('/api/providers/codebuddy/usage')
+export function getCodeBuddyUsage(providerId: string): Promise<{ usage: CodeBuddyUsage | null }> {
+  return get(`/api/providers/${encodeURIComponent(providerId)}/codebuddy/usage`)
 }
 
 // ─── 项目 ─────────────────────────────────────

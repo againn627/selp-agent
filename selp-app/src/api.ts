@@ -257,8 +257,8 @@ export function switchModel(providerId: string, modelId: string, reasoningEffort
 }
 
 /** CodeBuddy 提供商的模型目录单独一个接口（provider.models 里没有模型）。 */
-export function listCodeBuddyModels(): Promise<{ models: ProviderModel[] }> {
-  return req('GET', '/api/providers/codebuddy/models')
+export function listCodeBuddyModels(providerId: string): Promise<{ models: ProviderModel[] }> {
+  return req('GET', `/api/providers/${encodeURIComponent(providerId)}/codebuddy/models`)
 }
 
 /* ── SSE ── */

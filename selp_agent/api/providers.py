@@ -12,6 +12,7 @@ from .._backend_ref import get_backend
 from ..config import get_active_model, load_config_dict, get_providers, save_providers, set_active_model
 from ..global_events import bus as events
 from ..llm.provider import DEFAULT_MAX_TOKENS
+from ..llm.codebuddy.session import get_session
 
 
 router = APIRouter()
@@ -81,8 +82,6 @@ def save_all(req: SaveProvidersReq) -> dict[str, str]:
     ids = [item["id"] for item in providers]
     if any(not item.strip() for item in ids) or len(ids) != len(set(ids)):
         raise HTTPException(400, "提供商 ID 必须唯一且不能为空")
-    if sum(item["type"] == "codebuddy" for item in providers) > 1:
-        raise HTTPException(400, "只能添加一个 CodeBuddy 提供商")
     for item in providers:
         if not item["name"].strip():
             raise HTTPException(400, "提供商名称不能为空")
@@ -94,7 +93,11 @@ def save_all(req: SaveProvidersReq) -> dict[str, str]:
                 raise HTTPException(400, "模型 ID 必须唯一且不能为空")
     active = req.active.model_dump() if req.active else None
     _check_active(providers, active)
+    retained_codebuddy_ids = {p["id"] for p in providers if p["type"] == "codebuddy"}
+    removed_codebuddy_ids = {p["id"] for p in get_providers() if p["type"] == "codebuddy"} - retained_codebuddy_ids
     save_providers(providers, active)
+    for provider_id in removed_codebuddy_ids:
+        get_session(provider_id).logout()
     get_backend()._init_llm()
     events.publish("config.changed")
     return {"status": "ok"}

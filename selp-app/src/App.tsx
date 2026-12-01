@@ -85,14 +85,11 @@ export default function App() {
 
   const refreshProviders = useCallback(async () => {
     const r = await api.listProviders()
-    let list = r.providers
-    // CodeBuddy 的模型目录不在 provider.models 里，单独拉一次补上。
-    if (list.some((p) => p.type === 'codebuddy')) {
-      const catalog = await api.listCodeBuddyModels().catch(() => null)
-      if (catalog?.models?.length) {
-        list = list.map((p) => p.type === 'codebuddy' ? { ...p, models: catalog.models } : p)
-      }
-    }
+    const list = await Promise.all(r.providers.map(async (provider) => {
+      if (provider.type !== 'codebuddy') return provider
+      const catalog = await api.listCodeBuddyModels(provider.id).catch(() => null)
+      return { ...provider, models: catalog?.models || [] }
+    }))
     setProviders(list)
     setActiveModel(r.active)
   }, [])

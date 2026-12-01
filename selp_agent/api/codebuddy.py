@@ -5,15 +5,22 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from ..llm.codebuddy.session import CodeBuddyError, session
+from ..llm.codebuddy.session import CodeBuddyError, CodeBuddySession, get_session
 from ..llm.codebuddy.usage import get_usage
+from ..config import get_providers
 
 
-router = APIRouter(prefix="/api/providers/codebuddy")
+router = APIRouter(prefix="/api/providers/{provider_id}/codebuddy")
 
 
 class StartLoginReq(BaseModel):
     site: str = "cn"
+
+
+def _session(provider_id: str) -> CodeBuddySession:
+    if not any(p["id"] == provider_id and p["type"] == "codebuddy" for p in get_providers()):
+        raise HTTPException(404, "CodeBuddy 提供商不存在")
+    return get_session(provider_id)
 
 
 def _failure(exc: Exception) -> HTTPException:
@@ -21,12 +28,13 @@ def _failure(exc: Exception) -> HTTPException:
 
 
 @router.get("/status")
-def status() -> dict:
-    return session.status()
+def status(provider_id: str) -> dict:
+    return _session(provider_id).status()
 
 
 @router.post("/login")
-def start_login(req: StartLoginReq) -> dict:
+def start_login(provider_id: str, req: StartLoginReq) -> dict:
+    session = _session(provider_id)
     try:
         return session.start_login(req.site)
     except CodeBuddyError as exc:
@@ -36,7 +44,8 @@ def start_login(req: StartLoginReq) -> dict:
 
 
 @router.get("/login/{state}")
-def poll_login(state: str) -> dict:
+def poll_login(provider_id: str, state: str) -> dict:
+    session = _session(provider_id)
     try:
         return session.poll_login(state)
     except CodeBuddyError as exc:
@@ -46,13 +55,14 @@ def poll_login(state: str) -> dict:
 
 
 @router.post("/logout")
-def logout() -> dict[str, str]:
-    session.logout()
+def logout(provider_id: str) -> dict[str, str]:
+    _session(provider_id).logout()
     return {"status": "ok"}
 
 
 @router.get("/models")
-def models() -> dict:
+def models(provider_id: str) -> dict:
+    session = _session(provider_id)
     try:
         return {"models": session.models()}
     except CodeBuddyError as exc:
@@ -62,8 +72,9 @@ def models() -> dict:
 
 
 @router.get("/usage")
-def usage() -> dict:
+def usage(provider_id: str) -> dict:
+    session = _session(provider_id)
     try:
-        return {"usage": get_usage()}
+        return {"usage": get_usage(session)}
     except CodeBuddyError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc

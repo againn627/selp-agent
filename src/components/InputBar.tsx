@@ -99,13 +99,13 @@ export default function InputBar() {
   const activeProvider = providers.find((provider) => provider.id === activeModel?.provider_id)
   const activeEntry = activeProvider?.type === 'openai'
     ? activeProvider.models.find((model) => model.id === activeModel?.model_id)
-    : codeBuddyModels.find((model) => model.id === activeModel?.model_id)
+    : (codeBuddyModels[activeProvider?.id || ''] || []).find((model) => model.id === activeModel?.model_id)
   const modelGroups = providers.map((provider) => ({
     provider,
-    models: provider.type === 'openai' ? provider.models : codeBuddyModels,
+    models: provider.type === 'openai' ? provider.models : codeBuddyModels[provider.id] || [],
   }))
   const buddyModel = activeProvider?.type === 'codebuddy'
-    ? codeBuddyModels.find((model) => model.id === activeModel?.model_id) : undefined
+    ? (codeBuddyModels[activeProvider?.id || ''] || []).find((model) => model.id === activeModel?.model_id) : undefined
   const isDeepSeek = activeProvider?.type === 'openai'
     && /deepseek/i.test(`${activeProvider.base_url} ${activeModel?.model_id}`)
   const reasoningEffort = !activeModel?.reasoning_effort || ['default', 'none', 'off'].includes(activeModel.reasoning_effort)
@@ -121,12 +121,14 @@ export default function InputBar() {
   useEffect(() => { setReasoningOpen(false) }, [activeModel?.provider_id, activeModel?.model_id, loading])
 
   useEffect(() => {
-    if (activeProvider?.type === 'codebuddy') void fetchCodeBuddyModels().catch(() => undefined)
+    if (activeProvider?.type === 'codebuddy') void fetchCodeBuddyModels(activeProvider.id).catch(() => undefined)
   }, [activeProvider?.id, activeProvider?.type, fetchCodeBuddyModels])
 
   useEffect(() => {
     if (modelSelectorOpen && providers.some((provider) => provider.type === 'codebuddy')) {
-      void fetchCodeBuddyModels().catch(() => undefined)
+      for (const provider of providers.filter(p => p.type === 'codebuddy')) {
+        void fetchCodeBuddyModels(provider.id).catch(() => undefined)
+      }
     }
   }, [modelSelectorOpen, providers, fetchCodeBuddyModels])
 

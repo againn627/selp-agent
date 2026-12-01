@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import hashlib
 import os
 import threading
 import time
@@ -23,7 +24,7 @@ from ...config import USER_DATA_DIR
 SITES = {"cn": "https://copilot.tencent.com", "intl": "https://www.codebuddy.ai"}
 IDE_USER_AGENT = "CodeBuddyIDE/4.12.0"
 CATALOG_USER_AGENTS = {"cn": IDE_USER_AGENT, "intl": "WorkBuddy/5.7.2 CLI/2.156.0"}
-AUTH_PATH = USER_DATA_DIR / "codebuddy-auth.json"
+AUTH_DIR = USER_DATA_DIR / "codebuddy-auth"
 
 # 活动时间表统一按中国站时区（Asia/Shanghai，无夏令时）换算，
 # 不依赖 zoneinfo：Windows 上缺 tzdata 时 zoneinfo 会直接抛错。
@@ -112,11 +113,12 @@ def _envelope(response: httpx.Response, action: str) -> dict[str, Any]:
 class CodeBuddySession:
     """Own the credential so concurrent requests spend a refresh token once."""
 
-    def __init__(self, path: Path = AUTH_PATH):
+    def __init__(self, path: Path):
         self.path = path
         self._lock = threading.RLock()
         self._identity_lock = threading.Lock()
         self._pending: dict[str, tuple[str, float]] = {}
+        self._auth_version = 0
 
     def _load(self) -> dict[str, Any] | None:
         try:
@@ -160,6 +162,8 @@ class CodeBuddySession:
     def start_login(self, site: str) -> dict[str, str]:
         if site not in SITES:
             raise CodeBuddyError("不支持的 CodeBuddy 站点")
+        with self._lock:
+            version = self._auth_version
         with httpx.Client(timeout=20) as client:
             data = _envelope(client.post(
                 f"{SITES[site]}/v2/plugin/auth/state",
@@ -170,6 +174,8 @@ class CodeBuddySession:
         if not isinstance(state, str) or not isinstance(url, str) or not url.startswith("https://"):
             raise CodeBuddyError("CodeBuddy 登录信息不完整")
         with self._lock:
+            if version != self._auth_version:
+                raise CodeBuddyError("登录请求已取消，请重新登录")
             self._pending = {key: value for key, value in self._pending.items() if value[1] > time.time()}
             self._pending[state] = (site, time.time() + 600)
         return {"state": state, "auth_url": url}
@@ -219,12 +225,15 @@ class CodeBuddySession:
             "account": account,
         }
         with self._lock:
+            if self._pending.get(state) != pending:
+                raise CodeBuddyError("登录请求已取消，请重新登录")
             self._save(storage)
             self._pending.pop(state, None)
         return {"status": "complete", "account": self.status()}
 
     def logout(self) -> None:
         with self._lock:
+            self._auth_version += 1
             self._pending.clear()
             self.path.unlink(missing_ok=True)
 
@@ -388,4 +397,15 @@ def _decorate(
     return result
 
 
-session = CodeBuddySession()
+_sessions: dict[str, CodeBuddySession] = {}
+_sessions_lock = threading.Lock()
+
+
+def get_session(provider_id: str) -> CodeBuddySession:
+    if not provider_id:
+        raise ValueError("CodeBuddy 提供商 ID 不能为空")
+    with _sessions_lock:
+        if provider_id not in _sessions:
+            digest = hashlib.sha256(provider_id.encode("utf-8")).hexdigest()
+            _sessions[provider_id] = CodeBuddySession(AUTH_DIR / f"{digest}.json")
+        return _sessions[provider_id]
