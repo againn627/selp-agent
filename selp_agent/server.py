@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import json
 import time
 from contextlib import asynccontextmanager
 from typing import Any, Callable
@@ -158,22 +157,15 @@ class BackendApp:
         project = self.get_project_context(session["project_id"])
         memory = self.memory_for_project(project)
         tools = self.build_tools(memory)
-        if resume_run_id:
-            row = self.store.fetchone("SELECT m.model_json FROM run_models m JOIN runs r ON r.id=m.run_id WHERE m.run_id=? AND r.session_id=?",
-                                      (resume_run_id, session_id))
-            if not row:
-                raise ValueError("该任务没有保存模型选择，请重新发送消息")
-            selection = json.loads(row["model_json"])
-        else:
-            selection = self.store.sessions.get_model(session_id)
-            if selection is None:
-                raise ValueError("请先为该会话选择模型")
+        # 每次开始执行（包括重试）冻结当前选择，切换提供商后不再沿用上次失败的账号。
+        selection = self.store.sessions.get_model(session_id)
+        if selection is None:
+            raise ValueError("请先为该会话选择模型")
         llm_factory, model_id = self.create_llm_factory(selection=selection)
         llm = llm_factory()
         memory.on_prompt_tokens = lambda tokens, sid=session_id: self.store.sessions.update_context_tokens(
             sid, tokens, estimated=False
         )
-        # 提取不再跟随压缩：改成每天 0 点一次 + 启动补漏（jobs._schedule_daily）
         return self.run_manager.create(project, session_id, memory, tools, llm, model_id, llm_factory, resume_run_id=resume_run_id, model_selection=selection)
 
     def build_system_prompt(self, run: RunContext) -> str:

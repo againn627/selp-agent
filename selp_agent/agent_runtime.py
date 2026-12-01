@@ -85,8 +85,10 @@ class RunManager:
                 else:
                     conn.execute("INSERT INTO runs (id, project_id, session_id, model_id, status, started_at, attempt_no) VALUES (?, ?, ?, ?, 'running', ?, 1)",
                                  (run.run_id, project.project_id, session_id, model_id, run.started_at))
-                if not resume_run_id and model_selection is not None:
-                    conn.execute("INSERT INTO run_models VALUES (?, ?)", (run.run_id, json.dumps(model_selection)))
+                if model_selection is not None:
+                    conn.execute("""INSERT INTO run_models VALUES (?, ?)
+                        ON CONFLICT(run_id) DO UPDATE SET model_json=excluded.model_json""",
+                                 (run.run_id, json.dumps(model_selection)))
                 conn.execute("""INSERT INTO run_attempts(run_id,attempt_no,model_id,status,started_at)
                     VALUES (?, ?, ?, 'running', ?)""", (run.run_id, run.attempt_no, model_id, run.started_at))
                 self.store.sync.run(conn, run.run_id)
