@@ -720,6 +720,12 @@ export default function InputBar() {
   const disabled = blocked
   const compacting = statusText === '上下文压缩中'
   const modelLabel = activeEntry?.name || activeModel?.model_id || '请选择模型'
+  const modelTooltip = activeModel ? [
+    `提供商：${activeProvider?.name || '提供商已移除'}`,
+    ...(activeProvider ? [`类型：${activeProvider.type === 'codebuddy' ? 'CodeBuddy' : 'OpenAI 兼容'}`] : []),
+    `模型：${modelLabel}`,
+    `模型 ID：${activeModel.model_id}`,
+  ].join('\n') : '请选择模型'
   const showSessionStats = !draftActive && Boolean(currentSessionId) && messageSessionId === currentSessionId
   const canSubmit = hasText || attachments.length > 0
   return (
@@ -928,7 +934,7 @@ export default function InputBar() {
                 }
               }}
             />
-            <button className="input-bar__model-btn" onClick={() => { setAttachmentMenuOpen(false); setReasoningOpen(false); toggleModelSelector() }} disabled={loading || savingModel}>
+            <button className="input-bar__model-btn" title={modelTooltip} onClick={() => { setAttachmentMenuOpen(false); setReasoningOpen(false); toggleModelSelector() }} disabled={loading || savingModel}>
               <span className="truncate">{modelLabel}</span>
               <span className="model-selector__btn-arrow">▾</span>
             </button>
