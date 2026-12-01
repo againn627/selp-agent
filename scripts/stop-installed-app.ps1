@@ -25,8 +25,9 @@ namespace SelpInstaller {
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
         public static int DeleteAccessError(string path) {
-            // Request rename/delete access without deleting or modifying anything.
-            using (var handle = CreateFile(path, 0x10000, 7, IntPtr.Zero, 3, 0x80, IntPtr.Zero)) {
+            // Mapped DLLs may allow delete access but reject overwrite access.
+            // Request both without actually modifying or deleting the file.
+            using (var handle = CreateFile(path, 0x10002, 7, IntPtr.Zero, 3, 0x80, IntPtr.Zero)) {
                 return handle.IsInvalid ? Marshal.GetLastWin32Error() : 0;
             }
         }
@@ -66,15 +67,30 @@ function Test-InstalledAppProcess {
     $candidatePath = [System.IO.Path]::GetFullPath($Candidate.ExecutablePath)
     $appPath = Join-Path $Root $Executable
     $backendPath = Join-Path $Root 'resources\backend\selp-agent-backend.exe'
-    return $candidatePath.Equals($appPath, [StringComparison]::OrdinalIgnoreCase) -or
-        $candidatePath.Equals($backendPath, [StringComparison]::OrdinalIgnoreCase)
+    if ($candidatePath.Equals($appPath, [StringComparison]::OrdinalIgnoreCase) -or
+        $candidatePath.Equals($backendPath, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    if ([IO.Path]::GetFileName($candidatePath) -notmatch '^pythonw?\.exe$' -or
+        $Candidate.CommandLine -notmatch '\bspeech_service\b') { return $false }
+    # New speech workers identify their exact package path in the bootstrap.
+    $command = $Candidate.CommandLine.Replace('\\', '\').Replace('/', '\')
+    $package = Join-Path $Root 'resources\backend\_internal\speech_service'
+    if ($command.IndexOf($package + '\', [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+    # Older speech workers live outside the installation but may have loaded
+    # its DLLs through the old cwd/sys.path. Match actual module ownership,
+    # never kill all Python processes or another installation's speech worker.
+    $process = Get-Process -Id $Candidate.ProcessId -ErrorAction SilentlyContinue
+    if (-not $process) { return $false }
+    foreach ($module in $process.Modules) {
+        if ($module.FileName.StartsWith($Root + '\', [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
 }
 
 function Get-InstalledAppProcesses {
     param([string] $Root, [string] $Executable)
     # Explicit executable paths avoid stopping another install, the development
     # instance, an installer saved here, or unrelated Python/Electron programs.
-    $snapshot = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, ExecutablePath, Name)
+    $snapshot = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, ExecutablePath, Name, CommandLine)
     foreach ($candidate in $snapshot) {
         if (-not $candidate.ExecutablePath -and ($candidate.Name -eq $Executable -or $candidate.Name -eq 'selp-agent-backend.exe')) {
             throw 'Cannot inspect a running Selp Agent process. Run the installer with the same privileges as the application.'
@@ -133,6 +149,7 @@ function Invoke-InstalledAppShutdown {
             $current = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $($candidate.ProcessId)" -ErrorAction SilentlyContinue
             if ($current -and (Test-InstalledAppProcess $current $Root $Executable)) {
                 # Keep this in PowerShell end-to-end; never kill by image name.
+                Write-InstallLog "Stopping installation-owned PID $($current.ProcessId): $($current.ExecutablePath)"
                 Stop-InstalledAppProcessTree -ProcessId $current.ProcessId
             }
         }

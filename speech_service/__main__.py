@@ -10,6 +10,8 @@ import sys
 
 
 def main() -> int:
+    from speech_service.lifecycle import watch_owner
+    watch_owner()
     from speech_service.config import ConfigError, load_config
 
     try:

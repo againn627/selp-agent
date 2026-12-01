@@ -94,13 +94,19 @@ class SpeechManager:
         env["PYTHONIOENCODING"] = "utf-8"
         env["ASR_HOST"] = SPEECH_HOST
         env["ASR_PORT"] = str(SPEECH_PORT)
+        env["SELP_SPEECH_OWNER_PID"] = str(os.getpid())
         return env
 
     def _code(self, body: str) -> list[str]:
-        """在语音源码根目录上下文里执行一段 Python（用目标运行时）。"""
+        """Load only the speech package; never add PyInstaller's _internal to sys.path."""
+        package = SOURCE_ROOT / "speech_service"
         return [
-            "-c",
-            "import sys;sys.path.insert(0,%r);%s" % (str(SOURCE_ROOT), body),
+            "-I", "-X", "utf8", "-c",
+            "import importlib.util,sys;"
+            "spec=importlib.util.spec_from_file_location('speech_service',%r,submodule_search_locations=[%r]);"
+            "package=importlib.util.module_from_spec(spec);"
+            "sys.modules['speech_service']=package;spec.loader.exec_module(package);%s"
+            % (str(package / "__init__.py"), str(package), body),
         ]
 
     # ---------- 状态探测 ----------
@@ -120,8 +126,8 @@ class SpeechManager:
             return False
         try:
             proc = subprocess.run(
-                [str(py), "-c", "import sys;sys.path.insert(0,%r);%s" % (str(SOURCE_ROOT), code)],
-                env=self._env(), cwd=str(SOURCE_ROOT),
+                [str(py), *self._code(code)],
+                env=self._env(), cwd=str(py.parent),
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30,
                 **popen_group_options(),
             )
@@ -139,7 +145,7 @@ class SpeechManager:
         )
         try:
             proc = subprocess.run(
-                [str(py), "-c", code], env=self._env(),
+                [str(py), "-I", "-X", "utf8", "-c", code], env=self._env(), cwd=str(py.parent),
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
                 **popen_group_options(),
             )
@@ -295,7 +301,7 @@ class SpeechManager:
             log.write(("\n===== %s =====\n" % " ".join(argv[:4])).encode("utf-8", "replace"))
             log.flush()
             proc = subprocess.run(
-                argv, env=env, cwd=str(SOURCE_ROOT),
+                argv, env=env, cwd=str(self._runtime_python().parent),
                 stdout=log, stderr=subprocess.STDOUT, timeout=timeout,
                 **popen_group_options(),
             )
@@ -353,7 +359,7 @@ class SpeechManager:
         self._set(phase="deps")
         if force or not self._deps_ready(py):
             req = SOURCE_ROOT / "speech_service" / "requirements.txt"
-            base = [str(py), "-m", "pip", "install", "--disable-pip-version-check",
+            base = [str(py), "-I", "-X", "utf8", "-m", "pip", "install", "--disable-pip-version-check",
                     "--no-input", "--no-warn-script-location", "-q", "-r", str(req)]
             ok = False
             for extra in (["-i", PIP_INDEX, "--trusted-host", PIP_HOST], []):
@@ -454,8 +460,8 @@ class SpeechManager:
             env = self._env()
             try:
                 self._process = subprocess.Popen(
-                    [str(py), "-m", "speech_service"],
-                    cwd=str(SOURCE_ROOT),
+                    [str(py), *self._code("import runpy;runpy.run_module('speech_service',run_name='__main__')")],
+                    cwd=str(py.parent),
                     env=env,
                     stdin=subprocess.DEVNULL,
                     stdout=self._log_handle,
