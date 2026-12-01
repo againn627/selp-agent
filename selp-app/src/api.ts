@@ -172,8 +172,8 @@ export function listArchivedSessions(): Promise<{ sessions: Session[] }> {
   return req('GET', '/api/sessions/archived')
 }
 
-export function createSession(projectId: string, title = '新会话'): Promise<{ id: string; project_id: string; title: string }> {
-  return req('POST', '/api/sessions', { project_id: projectId, title })
+export function createSession(projectId: string, title = '新会话', model?: ActiveModel | null): Promise<{ id: string; project_id: string; title: string }> {
+  return req('POST', '/api/sessions', { project_id: projectId, title, model })
 }
 
 export function renameSession(sessionId: string, title: string): Promise<{ status: string }> {
@@ -248,6 +248,12 @@ export function listProviders(): Promise<{ providers: Provider[]; active: Active
   return req('GET', '/api/providers')
 }
 
+export function getSessionModel(id: string): Promise<{ model: ActiveModel | null }> {
+  return req('GET', `/api/sessions/${id}/model`)
+}
+export function setSessionModel(id: string, model: ActiveModel): Promise<{ model: ActiveModel }> {
+  return req('PUT', `/api/sessions/${id}/model`, model)
+}
 export function switchModel(providerId: string, modelId: string, reasoningEffort = 'high'): Promise<{ status: string }> {
   return req('PUT', '/api/providers/active', {
     provider_id: providerId,

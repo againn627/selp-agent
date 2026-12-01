@@ -60,7 +60,12 @@ export default function InputBar() {
   const createSession = useSessionStore((s) => s.createSession)
   const draftActive = useNewSessionDraftStore((s) => s.active)
   const draftProjectId = useNewSessionDraftStore((s) => s.projectId)
-  const { providers, activeModel, codeBuddyModels, status, projects, currentProjectHashId, switchModel, fetchCodeBuddyModels, config } = useAppStore()
+  const { providers, activeModel: defaultModel, sessionModels, fetchSessionModel, codeBuddyModels, status, projects, currentProjectHashId, switchModel, fetchCodeBuddyModels, config } = useAppStore()
+  const modelSessionId = draftActive ? undefined : currentSessionId || undefined
+  const activeModel = modelSessionId ? sessionModels[modelSessionId] ?? null : defaultModel
+  useEffect(() => {
+    if (modelSessionId) void fetchSessionModel(modelSessionId).catch(() => undefined)
+  }, [modelSessionId, fetchSessionModel])
   const speechEnabled = config?.ui?.speech_enabled !== false
   const { modelSelectorOpen, toggleModelSelector, closeModelSelector, openSettings, openProjectDialog, showNotice, clearNotice } = useUIStore()
   const composerKey = draftActive ? `draft:${draftProjectId}` : currentSessionId
@@ -72,7 +77,7 @@ export default function InputBar() {
   const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false)
   const [rewinding, setRewinding] = useState(false)
   const [creating, setCreating] = useState(false)
-  const [savingReasoning, setSavingReasoning] = useState(false)
+  const [savingModel, setSavingModel] = useState(false)
   const [reasoningOpen, setReasoningOpen] = useState(false)
   const [pendingAttachments, setPendingAttachments] = useState(0)
   const [hasText, setHasText] = useState(false)
@@ -209,7 +214,7 @@ export default function InputBar() {
 
   const handleSend = async () => {
     const text = textareaRef.current?.value.trim() || ''
-    if ((!text && attachments.length === 0) || loading || savingReasoning || rewinding || pendingAttachments > 0 || creatingRef.current || !activeModel) return
+    if ((!text && attachments.length === 0) || loading || savingModel || rewinding || pendingAttachments > 0 || creatingRef.current || !activeModel) return
     if (draftActive && !draftProjectId) return
     if (!draftActive && !currentSessionId) return
     const message = text
@@ -230,7 +235,7 @@ export default function InputBar() {
       creatingRef.current = true
       setCreating(true)
       try {
-        sessionId = await createSession(draftProjectId)
+        sessionId = await createSession(draftProjectId, activeModel)
         useComposerDraftStore.getState().clear(composerKey)
       } catch (error) {
         showNotice(error instanceof Error ? error.message : '创建会话失败', 'error')
@@ -351,7 +356,7 @@ export default function InputBar() {
   // 任务运行中回车发送补充：不新建轮次，只向当前 run 投递约束变更。
   const handleSupplement = async () => {
     const text = textareaRef.current?.value.trim() || ''
-    if ((!text && attachments.length === 0) || !currentSessionId || savingReasoning || rewinding || pendingAttachments > 0 || !activeModel) return
+    if ((!text && attachments.length === 0) || !currentSessionId || savingModel || rewinding || pendingAttachments > 0 || !activeModel) return
     if (pausePendingRef.current) {
       const pending = pausePendingRef.current
       pausePendingRef.current = null
@@ -703,15 +708,18 @@ export default function InputBar() {
 
   const handleSwitch = (providerId: string, modelId: string) => {
     clearNotice()
-    void switchModel(providerId, modelId).catch((err) => showNotice(err instanceof Error ? err.message : '切换模型失败', 'error'))
+    setSavingModel(true)
+    void switchModel(providerId, modelId, 'high', modelSessionId)
+      .catch((err) => showNotice(err instanceof Error ? err.message : '切换模型失败', 'error'))
+      .finally(() => setSavingModel(false))
     closeModelSelector()
   }
 
   const busy = loading
-  const blocked = !activeModel || savingReasoning || rewinding || creating || pendingAttachments > 0 || (draftActive ? !draftProjectId : !currentSessionId)
+  const blocked = !activeModel || savingModel || rewinding || creating || pendingAttachments > 0 || (draftActive ? !draftProjectId : !currentSessionId)
   const disabled = blocked
   const compacting = statusText === '上下文压缩中'
-  const modelLabel = activeEntry?.name || activeModel?.model_id || status?.model_name || '无模型'
+  const modelLabel = activeEntry?.name || activeModel?.model_id || '请选择模型'
   const showSessionStats = !draftActive && Boolean(currentSessionId) && messageSessionId === currentSessionId
   const canSubmit = hasText || attachments.length > 0
   return (
@@ -904,23 +912,23 @@ export default function InputBar() {
               effort={reasoningEffort}
               levels={reasoningLevels}
               open={reasoningOpen}
-              disabled={!activeModel || loading || savingReasoning}
+              disabled={!activeModel || loading || savingModel}
               onToggle={() => { closeModelSelector(); setAttachmentMenuOpen(false); setReasoningOpen((open) => !open) }}
               onClose={() => setReasoningOpen(false)}
               onSave={async (effort) => {
                 if (!activeModel) return
-                setSavingReasoning(true)
+                setSavingModel(true)
                 clearNotice()
                 try {
-                  await switchModel(activeModel.provider_id, activeModel.model_id, effort)
+                  await switchModel(activeModel.provider_id, activeModel.model_id, effort, modelSessionId)
                 } catch (err) {
                   showNotice(err instanceof Error ? err.message : '设置思考程度失败', 'error')
                 } finally {
-                  setSavingReasoning(false)
+                  setSavingModel(false)
                 }
               }}
             />
-            <button className="input-bar__model-btn" onClick={() => { setAttachmentMenuOpen(false); setReasoningOpen(false); toggleModelSelector() }} disabled={loading || savingReasoning}>
+            <button className="input-bar__model-btn" onClick={() => { setAttachmentMenuOpen(false); setReasoningOpen(false); toggleModelSelector() }} disabled={loading || savingModel}>
               <span className="truncate">{modelLabel}</span>
               <span className="model-selector__btn-arrow">▾</span>
             </button>

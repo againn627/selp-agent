@@ -36,7 +36,10 @@ export default function App() {
   const [projects, setProjects] = useState<Project[]>([])
   const [sessions, setSessions] = useState<Session[]>([])
   const [providers, setProviders] = useState<Provider[]>([])
-  const [activeModel, setActiveModel] = useState<ActiveModel | null>(null)
+  const [defaultModel, setDefaultModel] = useState<ActiveModel | null>(null)
+  const [sessionModels, setSessionModels] = useState<Record<string, ActiveModel | null>>({})
+  const [modelSaving, setModelSaving] = useState(false)
+  const modelVersions = useRef(new Map<string, number>())
   /** 语音模块总开关：关闭时隐藏语音输入与播报按钮。默认开，兼容老配置。 */
   const [speechEnabled, setSpeechEnabled] = useState(true)
   const [draft, setDraft] = useState<DraftState>({ projectId: null, newProject: null })
@@ -61,6 +64,18 @@ export default function App() {
   const activeSession = route.name === 'task'
     ? sessions.find((s) => s.id === route.sessionId) ?? null
     : null
+
+  const modelSessionId = route.name === 'task' ? route.sessionId : null
+  const activeModel = modelSessionId ? sessionModels[modelSessionId] ?? null : defaultModel
+  const refreshSessionModel = useCallback(async (id: string) => {
+    const version = (modelVersions.current.get(id) || 0) + 1
+    modelVersions.current.set(id, version)
+    const data = await api.getSessionModel(id)
+    if (modelVersions.current.get(id) === version) setSessionModels(prev => ({ ...prev, [id]: data.model }))
+  }, [])
+  useEffect(() => {
+    if (authed && modelSessionId) void refreshSessionModel(modelSessionId).catch(() => undefined)
+  }, [authed, modelSessionId, refreshSessionModel])
 
   // 事件回调里要读最新的会话列表，避免闭包拿到旧值。
   const sessionsRef = useRef<Session[]>([])
@@ -91,7 +106,7 @@ export default function App() {
       return { ...provider, models: catalog?.models || [] }
     }))
     setProviders(list)
-    setActiveModel(r.active)
+    setDefaultModel(r.active)
   }, [])
 
   /** 草稿会话发第一条消息时才真正建项目。 */
@@ -109,6 +124,8 @@ export default function App() {
   }, [draft, projects, refreshProjects])
 
   const task = useTask({
+    model: activeModel,
+    modelSaving,
     // 草稿态不给 sessionId：真实的会话 id 由 useTask 内部创建后通过 resolvedId 暴露。
     sessionId: route.name === 'task' ? route.sessionId : null,
     // 会话在跑（可能是在电脑端发起的）：打开就自动接上实时过程。
@@ -231,6 +248,12 @@ export default function App() {
   // 全局状态同步：任意端的变更都让本端重拉对应数据，保证两端一致。
   const handleGlobalEvent = useCallback((event: GlobalEvent) => {
     const type = event.type
+    if (type === 'session.model.changed' && event.session_id) {
+      void refreshSessionModel(event.session_id).catch(() => undefined)
+    }
+    if (type === 'resync' && route.name === 'task') {
+      void refreshSessionModel(route.sessionId).catch(() => undefined)
+    }
     if (type === 'resync' || type === 'config.changed') {
       void refreshProjects().catch(() => undefined)
       void refreshSessions().catch(() => undefined)
@@ -281,7 +304,7 @@ export default function App() {
     if (type === 'interaction.responded') {
       window.dispatchEvent(new Event('selp-interactions'))
     }
-  }, [refreshSessions, refreshProjects, refreshProviders, refreshConfig, route, task, handleRunOutcome])
+  }, [refreshSessions, refreshProjects, refreshProviders, refreshConfig, refreshSessionModel, route, task, handleRunOutcome])
 
   useGlobalEvents(authed, handleGlobalEvent)
 
@@ -528,13 +551,19 @@ export default function App() {
   }
 
   const switchToModel = (providerId: string, modelId: string, effort = activeModel?.reasoning_effort ?? 'high') => {
-    setActiveModel({ provider_id: providerId, model_id: modelId, reasoning_effort: effort })
-    void api.switchModel(providerId, modelId, effort)
-      .then(() => refreshProviders())
-      .catch((e) => {
-        setBootError(e instanceof Error ? e.message : String(e))
-        void refreshProviders().catch(() => undefined)
-      })
+    if (modelSaving) return
+    const model = { provider_id: providerId, model_id: modelId, reasoning_effort: effort }
+    const sid = modelSessionId
+    setModelSaving(true)
+    const version = sid ? (modelVersions.current.get(sid) || 0) + 1 : 0
+    if (sid) modelVersions.current.set(sid, version)
+    const request = sid ? api.setSessionModel(sid, model) : api.switchModel(providerId, modelId, effort)
+    void request.then(() => {
+      if (sid) {
+        if (modelVersions.current.get(sid) === version) setSessionModels(prev => ({ ...prev, [sid]: model }))
+      } else setDefaultModel(model)
+    }).catch(e => setBootError(e instanceof Error ? e.message : String(e)))
+      .finally(() => setModelSaving(false))
   }
 
   /** 只改思考程度：沿用当前模型，走同一个通用切换接口（与桌面端一致）。 */
@@ -603,6 +632,7 @@ export default function App() {
           projects={projects}
           providers={providers}
           activeModel={activeModel}
+          modelSaving={modelSaving}
           draftProjectLabel={draftProjectLabel}
           speechEnabled={speechEnabled}
           task={task}

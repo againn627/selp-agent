@@ -76,6 +76,13 @@ export default function App() {
     if (!ready) return
     const onEvent = (event: GlobalEvent) => {
       const type = event.type
+      if (type === 'resync') {
+        const sid = useSessionStore.getState().currentSessionId
+        if (sid) void useAppStore.getState().fetchSessionModel(sid).catch(() => undefined)
+      }
+      if (type === 'session.model.changed' && typeof event.session_id === 'string') {
+        void useAppStore.getState().fetchSessionModel(event.session_id).catch(() => undefined)
+      }
       if (type === 'resync' || type === 'config.changed' || type.startsWith('project.')) {
         void useAppStore.getState().fetchAll()
       }

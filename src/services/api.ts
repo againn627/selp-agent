@@ -87,8 +87,14 @@ export function listArchivedSessions(): Promise<{ sessions: Session[] }> {
 export function setSessionArchived(id: string, archived: boolean): Promise<{ status: string; archived: boolean }> {
   return put(`/api/sessions/${id}/archive`, { archived })
 }
-export function createSession(projectId: string, title = '新会话'): Promise<{ id: string; project_id: string; title: string }> {
-  return post('/api/sessions', { project_id: projectId, title })
+export function createSession(projectId: string, title = '新会话', model?: ActiveModel | null): Promise<{ id: string; project_id: string; title: string }> {
+  return post('/api/sessions', { project_id: projectId, title, model })
+}
+export function getSessionModel(id: string): Promise<{ model: ActiveModel | null }> {
+  return get(`/api/sessions/${id}/model`)
+}
+export function setSessionModel(id: string, model: ActiveModel): Promise<{ model: ActiveModel }> {
+  return put(`/api/sessions/${id}/model`, model)
 }
 export function patchSession(id: string, title: string): Promise<{ status: string }> {
   return patch(`/api/sessions/${id}`, { title })

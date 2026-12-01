@@ -11,6 +11,8 @@ from pydantic import BaseModel
 from .._backend_ref import get_backend
 from ..agent.plan import build_plan_context
 from ..global_events import bus as events
+from ..config import load_config_dict, get_providers
+from .providers import ActiveModel, _check_active
 
 
 router = APIRouter()
@@ -23,6 +25,7 @@ TITLE_INPUT_MAX_CHARS = 2000
 class CreateSessionReq(BaseModel):
     project_id: str = "default"
     title: str = "新会话"
+    model: ActiveModel | None = None
 
 
 class PatchSessionReq(BaseModel):
@@ -101,7 +104,7 @@ def get_context_tokens(session_id: str) -> dict[str, Any]:
         project = backend.get_project_context(session["project_id"])
         memory = backend.memory_for_project(project)
         backend.build_tools(memory)
-        llm, _ = backend.create_llm()
+        llm, _ = backend.create_llm(session_id=session_id)
         stored_tokens = session.get("context_tokens")
         if stored_tokens is not None:
             backend.logger.info(
@@ -138,9 +141,34 @@ def create_session(req: CreateSessionReq) -> dict[str, Any]:
     backend = get_backend()
     if not backend.store.projects.get(req.project_id):
         raise HTTPException(404, "项目不存在")
-    session_id = backend.store.sessions.create_session(req.project_id, req.title)
+    model = req.model.model_dump() if req.model else load_config_dict().get("llm", {}).get("active")
+    _check_active(get_providers(), model)
+    session_id = backend.store.sessions.create_session(req.project_id, req.title, model=model)
     events.publish("session.created", session_id=session_id, project_id=req.project_id)
     return {"id": session_id, "project_id": req.project_id, "title": req.title}
+
+
+@router.get("/api/sessions/{session_id}/model")
+def get_session_model(session_id: str) -> dict:
+    backend = get_backend()
+    if not backend.store.sessions.get_session(session_id):
+        raise HTTPException(404, "会话不存在")
+    return {"model": backend.store.sessions.get_model(session_id)}
+
+
+@router.put("/api/sessions/{session_id}/model")
+def set_session_model(session_id: str, req: ActiveModel) -> dict:
+    backend = get_backend()
+    with backend.run_manager._lock:
+        if not backend.store.sessions.get_session(session_id):
+            raise HTTPException(404, "会话不存在")
+        if backend.run_manager.is_running(session_id):
+            raise HTTPException(409, "会话正在运行，结束后才能切换模型")
+        model = req.model_dump()
+        _check_active(get_providers(), model)
+        backend.store.sessions.set_model(session_id, model)
+    events.publish("session.model.changed", session_id=session_id)
+    return {"model": model}
 
 
 @router.patch("/api/sessions/{session_id}")
@@ -182,7 +210,7 @@ def generate_session_title(session_id: str, req: GenerateTitleReq) -> dict[str, 
     if len(source) > TITLE_GENERATION_THRESHOLD:
         try:
             # 标题是简单任务：显式关思考，避免慢/费 token，也避免思考内容干扰输出。
-            llm, model_ref = backend.create_llm(reasoning_effort="none")
+            llm, model_ref = backend.create_llm(reasoning_effort="none", session_id=session_id)
 
             def on_title_usage(info: dict) -> None:
                 provider_id, model_id = model_ref.split(":", 1) if ":" in model_ref else (None, model_ref or None)

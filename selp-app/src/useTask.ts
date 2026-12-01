@@ -1,3 +1,4 @@
+import type { ActiveModel } from './types'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import * as api from './api'
 import type { HistoryMessage, Session, TimelineItem, RunInfo } from './types'
@@ -129,6 +130,8 @@ function historyToItems(messages: HistoryMessage[]): TimelineItem[] {
 }
 
 interface Options {
+  model: ActiveModel | null
+  modelSaving: boolean
   /** 已存在的会话 id；草稿会话为 null。 */
   sessionId: string | null
   /** 服务端报告该会话有任务在跑（列表里的 running）：打开时就自动接上实时过程。 */
@@ -207,9 +210,11 @@ export function useTask(options: Options) {
 
   const ensureSession = useCallback(async () => {
     if (sessionRef.current) return sessionRef.current
+    const model = optionsRef.current.model
+    if (!model) throw new Error('请先选择模型')
     const project = await optionsRef.current.resolveProjectId?.()
     if (!project) throw new Error('请先选择项目')
-    const created = await api.createSession(project)
+    const created = await api.createSession(project, '新会话', model)
     sessionRef.current = created.id
     if (mounted.current) setResolvedId(created.id)
     attach(created.id)
@@ -218,7 +223,7 @@ export function useTask(options: Options) {
   }, [attach])
 
   const send = useCallback(async (text: string, attachments?: { type: string; path: string; name: string }[]): Promise<boolean> => {
-    if (submitting.current || (!text.trim() && !attachments?.length)) return false
+    if (optionsRef.current.modelSaving || submitting.current || (!text.trim() && !attachments?.length)) return false
     submitting.current = true
     try {
       const sid = await ensureSession()

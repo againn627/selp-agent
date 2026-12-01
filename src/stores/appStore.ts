@@ -5,10 +5,14 @@ import { useSessionStore } from './sessionStore'
 import { useChatStore } from './chatStore'
 import { useNewSessionDraftStore } from './newSessionDraftStore'
 
+const sessionModelVersions = new Map<string, number>()
+
 const catalogVersions = new Map<string, number>()
 
 interface AppDataState {
   providers: ProviderConfig[]
+  sessionModels: Record<string, ActiveModel | null>
+  fetchSessionModel: (sessionId: string) => Promise<void>
   activeModel: ActiveModel | null
   codeBuddyModels: Record<string, CodeBuddyCatalogModel[]>
   projects: ProjectConfig[]
@@ -25,7 +29,7 @@ interface AppDataState {
   fetchSkills: () => Promise<void>
   fetchStatus: () => Promise<void>
   fetchAll: () => Promise<void>
-  switchModel: (providerId: string, modelId: string, reasoningEffort?: string) => Promise<void>
+  switchModel: (providerId: string, modelId: string, reasoningEffort?: string, sessionId?: string) => Promise<void>
   selectProject: (hashId: string) => void
   setProjectEnabled: (hashId: string, enabled: boolean) => Promise<void>
   reorderProjects: (projectIds: string[]) => Promise<void>
@@ -35,6 +39,7 @@ interface AppDataState {
 export const useAppStore = create<AppDataState>((set, get) => ({
   providers: [],
   activeModel: null,
+  sessionModels: {},
   codeBuddyModels: {},
   projects: [],
   currentProjectHashId: '',
@@ -114,10 +119,29 @@ export const useAppStore = create<AppDataState>((set, get) => ({
     ])
   },
 
-  switchModel: async (providerId: string, modelId: string, reasoningEffort = 'high') => {
-    await api.switchModel(providerId, modelId, reasoningEffort)
-    set({ activeModel: { provider_id: providerId, model_id: modelId, reasoning_effort: reasoningEffort } })
-    await get().fetchStatus()
+  fetchSessionModel: async (sessionId) => {
+    const version = (sessionModelVersions.get(sessionId) || 0) + 1
+    sessionModelVersions.set(sessionId, version)
+    const data = await api.getSessionModel(sessionId)
+    if (sessionModelVersions.get(sessionId) === version) {
+      set(state => ({ sessionModels: { ...state.sessionModels, [sessionId]: data.model } }))
+    }
+  },
+
+  switchModel: async (providerId, modelId, reasoningEffort = 'high', sessionId) => {
+    const model = { provider_id: providerId, model_id: modelId, reasoning_effort: reasoningEffort }
+    if (sessionId) {
+      const version = (sessionModelVersions.get(sessionId) || 0) + 1
+      sessionModelVersions.set(sessionId, version)
+      const data = await api.setSessionModel(sessionId, model)
+      if (sessionModelVersions.get(sessionId) === version) {
+        set(state => ({ sessionModels: { ...state.sessionModels, [sessionId]: data.model } }))
+      }
+    } else {
+      await api.switchModel(providerId, modelId, reasoningEffort)
+      set({ activeModel: model })
+      await get().fetchStatus()
+    }
   },
 
   selectProject: (hashId: string) => set({ currentProjectHashId: hashId }),

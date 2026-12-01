@@ -655,7 +655,8 @@ class MemoryAgent:
         if cancelled is not None and cancelled.get("value"):
             raise CancelledError("记忆查询已取消")
         # summary_snapshot 由调用方按「边界 <= 任务边界」从 session_summaries 版本历史预先选好
-        llm, model_ref = self.backend.create_llm()
+        model_session_id = caller_session_id or (source or {}).get("session_id")
+        llm, model_ref = self.backend.create_llm(session_id=model_session_id or None)
         project = self.backend.get_project_context(project_id)
         memory = _TaskMemory(self.backend.store, project, job_id)
         if source:

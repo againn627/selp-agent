@@ -44,18 +44,25 @@ class SessionStore:
         self.db = db
         self.logger = db.logger.getChild("session")
 
-    def create_session(self, project_id: str, title: str = "默认会话") -> str:
+    def create_session(self, project_id: str, title: str = "默认会话", model: dict | None = None) -> str:
         session_id = str(uuid.uuid4())
         now = time.time()
-        self.db.execute(
-            """
-            INSERT INTO sessions (id, project_id, title, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (session_id, project_id, title, now, now),
-        )
-        self.logger.info("创建会话: session_id=%s title=%s", session_id, title)
+        with self.db.transaction() as conn:
+            conn.execute("INSERT INTO sessions (id, project_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                         (session_id, project_id, title, now, now))
+            if model is not None:
+                conn.execute("INSERT INTO session_models VALUES (?, ?)", (session_id, json.dumps(model)))
         return session_id
+
+    def get_model(self, session_id: str) -> dict | None:
+        row = self.db.fetchone("SELECT model_json FROM session_models WHERE session_id=?", (session_id,))
+        return json.loads(row["model_json"]) if row else None
+
+    def set_model(self, session_id: str, model: dict) -> None:
+        with self.db.transaction() as conn:
+            conn.execute("INSERT INTO session_models VALUES (?, ?) ON CONFLICT(session_id) DO UPDATE SET model_json=excluded.model_json",
+                         (session_id, json.dumps(model)))
+            conn.execute("UPDATE sessions SET context_tokens=NULL, context_tokens_estimated=1 WHERE id=?", (session_id,))
 
     def touch_session(self, session_id: str) -> None:
         self.db.execute(
@@ -553,6 +560,7 @@ class SessionStore:
                     """,
                     (new_session_id, source["project_id"], title, now, now),
                 )
+                conn.execute("INSERT INTO session_models SELECT ?, model_json FROM session_models WHERE session_id=?", (new_session_id, session_id))
                 for old_sub, new_sub in sub_map.items():
                     info = conn.execute(
                         "SELECT agent_type, title, status, input_file, created_at, updated_at FROM sub_sessions WHERE id = ?",
@@ -590,6 +598,7 @@ class SessionStore:
                         conn.execute("""INSERT INTO runs(id, project_id, session_id, model_id, status, error, started_at, finished_at, attempt_no)
                             SELECT ?, project_id, ?, model_id, CASE WHEN status='running' THEN 'cancelled' ELSE status END,
                             error, started_at, COALESCE(finished_at, ?), attempt_no FROM runs WHERE id=?""", (new_run, new_session_id, now, old_run))
+                        conn.execute("INSERT INTO run_models SELECT ?, model_json FROM run_models WHERE run_id=?", (new_run, old_run))
                 id_map: dict[int, int] = {}
                 for row in rows:
                     cursor = conn.execute(

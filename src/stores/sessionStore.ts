@@ -1,6 +1,6 @@
 import { useComposerDraftStore } from './composerDraftStore'
 import { create } from 'zustand'
-import type { Session } from '@/types'
+import type { Session, ActiveModel } from '@/types'
 import * as api from '@/services/api'
 import { useNewSessionDraftStore } from './newSessionDraftStore'
 import { useUIStore } from './uiStore'
@@ -13,7 +13,7 @@ interface SessionState {
   sessionNotices: Record<string, SessionOutcome>
   memorySourceTarget: { sessionId: string; messageId: number } | null
   fetchSessions: () => Promise<void>
-  createSession: (projectId: string) => Promise<string>
+  createSession: (projectId: string, model?: ActiveModel | null) => Promise<string>
   startNewSession: (projectId: string) => void
   switchSession: (id: string) => void
   navigateToMemorySource: (sessionId: string, messageId: number) => void
@@ -100,8 +100,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set({ sessions, currentSessionId, sessionNotices })
   },
 
-  createSession: async (projectId) => {
-    const { id } = await api.createSession(projectId, '新会话')
+  createSession: async (projectId, model) => {
+    const { id } = await api.createSession(projectId, '新会话', model)
     // A list requested before creation cannot remove the newly selected session.
     ++latestFetch
     useNewSessionDraftStore.getState().finish()

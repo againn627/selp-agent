@@ -270,6 +270,14 @@ class MemoryStore:
                     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
                     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
                 );
+                CREATE TABLE IF NOT EXISTS session_models (
+                    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+                    model_json TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS run_models (
+                    run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+                    model_json TEXT NOT NULL
+                );
                 CREATE INDEX IF NOT EXISTS idx_runs_project_id ON runs(project_id);
                 CREATE INDEX IF NOT EXISTS idx_runs_session_id ON runs(session_id);
 

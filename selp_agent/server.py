@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import json
 import time
 from contextlib import asynccontextmanager
 from typing import Any, Callable
@@ -97,22 +98,28 @@ class BackendApp:
         )
 
     def create_llm_factory(
-        self, reasoning_effort: str | None = None
+        self, reasoning_effort: str | None = None, *, session_id: str | None = None,
+        selection: dict | None = None,
     ) -> tuple[Callable[[], ModelProvider], str]:
-        selected = get_active_model()
-        if not selected:
-            raise ValueError("尚未选择模型，请先添加提供商")
-        provider, model_id = selected
-        if reasoning_effort is None:
-            reasoning_effort = (load_config_dict().get("llm", {}).get("active") or {}).get("reasoning_effort", "high")
-        return lambda: self._llm_from_config(provider, model_id, reasoning_effort), f"{provider['id']}:{model_id}"
+        config = load_config_dict()
+        if session_id is not None:
+            selection = self.store.sessions.get_model(session_id)
+            if selection is None:
+                raise ValueError("请先为该会话选择模型")
+        elif selection is None:
+            selection = (config.get("llm", {}).get("active") or {})
+        provider = next((p for p in config.get("llm", {}).get("providers", [])
+                         if p["id"] == selection.get("provider_id")), None)
+        model_id = selection.get("model_id")
+        if not provider or not model_id:
+            raise ValueError("该模型的提供商不存在，请重新选择模型")
+        if provider["type"] == "openai" and not any(m["id"] == model_id for m in provider["models"]):
+            raise ValueError("该模型已被移除，请重新选择模型")
+        effort = reasoning_effort if reasoning_effort is not None else selection.get("reasoning_effort", "high")
+        return lambda: self._llm_from_config(provider, model_id, effort), f"{provider['id']}:{model_id}"
 
-    def create_llm(self, reasoning_effort: str | None = None) -> tuple[ModelProvider, str]:
-        """构造一次轻量模型调用；传 reasoning_effort 可覆盖全局思考强度。
-
-        标题生成这类简单任务传 "none" 关思考，更快更省且避免思考干扰输出。
-        """
-        factory, model_id = self.create_llm_factory(reasoning_effort)
+    def create_llm(self, reasoning_effort: str | None = None, *, session_id: str | None = None) -> tuple[ModelProvider, str]:
+        factory, model_id = self.create_llm_factory(reasoning_effort, session_id=session_id)
         return factory(), model_id
 
     def get_project_context(self, project_id: str) -> ProjectContext:
@@ -166,13 +173,23 @@ class BackendApp:
         project = self.get_project_context(session["project_id"])
         memory = self.memory_for_project(project)
         tools = self.build_tools(memory)
-        llm_factory, model_id = self.create_llm_factory()
+        if resume_run_id:
+            row = self.store.fetchone("SELECT m.model_json FROM run_models m JOIN runs r ON r.id=m.run_id WHERE m.run_id=? AND r.session_id=?",
+                                      (resume_run_id, session_id))
+            if not row:
+                raise ValueError("该任务没有保存模型选择，请重新发送消息")
+            selection = json.loads(row["model_json"])
+        else:
+            selection = self.store.sessions.get_model(session_id)
+            if selection is None:
+                raise ValueError("请先为该会话选择模型")
+        llm_factory, model_id = self.create_llm_factory(selection=selection)
         llm = llm_factory()
         memory.on_prompt_tokens = lambda tokens, sid=session_id: self.store.sessions.update_context_tokens(
             sid, tokens, estimated=False
         )
         # 提取不再跟随压缩：改成每天 0 点一次 + 启动补漏（jobs._schedule_daily）
-        return self.run_manager.create(project, session_id, memory, tools, llm, model_id, llm_factory, resume_run_id=resume_run_id)
+        return self.run_manager.create(project, session_id, memory, tools, llm, model_id, llm_factory, resume_run_id=resume_run_id, model_selection=selection)
 
     def build_system_prompt(self, run: RunContext) -> str:
         return self.build_system_prompt_for_project(run.project, run.memory)

@@ -73,6 +73,7 @@ interface Props {
   projects: Project[]
   providers: Provider[]
   activeModel: ActiveModel | null
+  modelSaving: boolean
   draftProjectLabel?: string
   /** 语音模块总开关：关闭时隐藏麦克风与播报按钮。 */
   speechEnabled: boolean
@@ -87,7 +88,7 @@ interface Props {
 }
 
 export default function TaskScreen({
-  isDev, session, draft, projects, providers, activeModel, draftProjectLabel, speechEnabled, task,
+  isDev, session, draft, projects, providers, activeModel, modelSaving, draftProjectLabel, speechEnabled, task,
   onBack, onPickProject, onCreateProject, onSessionAction, onSwitchModel, onSwitchEffort, onFork,
 }: Props) {
   // 草稿缓存 key：已存在会话按 id，新会话按当前项目，切会话/切项目互不串。
@@ -248,6 +249,7 @@ export default function TaskScreen({
   }, [supplement, showSupplement])
 
   const send = () => {
+    if (modelSaving || !activeModel) return
     const value = text.trim()
     const files = attachments.filter((a) => !a.uploading && a.path)
     if ((!value && files.length === 0) || busy) return
@@ -440,7 +442,7 @@ export default function TaskScreen({
               <button
                 className="effort-chip"
                 onClick={() => setEffortOpen(true)}
-                disabled={busy}
+                disabled={busy || modelSaving}
                 title="调整思考程度"
                 aria-label={`思考程度：${EFFORT_LABELS[currentEffort] || currentEffort}`}
               >
@@ -449,7 +451,7 @@ export default function TaskScreen({
                 <Icon name="chevron-down" size={12} className="effort-chip__chevron" />
               </button>
             )}
-            {!showSupplement && editingId == null && <ModelChip providers={providers} active={activeModel} onClick={() => setModelOpen(true)} />}
+            {!showSupplement && editingId == null && <ModelChip providers={providers} active={activeModel} onClick={() => { if (!busy && !modelSaving) setModelOpen(true) }} />}
             {busy ? (
               // 运行中：右侧操作组（取消/确认补充 + 语音 + 停止）整体靠右，附件留在最左。
               <div className="composer__bar-actions">
@@ -470,7 +472,7 @@ export default function TaskScreen({
                   <button className="composer__ghost" onClick={cancelEdit}>取消编辑</button>
                 )}
                 {micButton}
-                <button className="composer__send" onClick={send} disabled={!text.trim() && !attachments.some((a) => !a.uploading && a.path)} aria-label="发送">
+                <button className="composer__send" onClick={send} disabled={modelSaving || !activeModel || (!text.trim() && !attachments.some((a) => !a.uploading && a.path))} aria-label="发送">
                   <Icon name="send" size={19} />
                 </button>
               </div>
