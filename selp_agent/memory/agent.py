@@ -702,6 +702,7 @@ class MemoryAgent:
         parent_sink = caller_context.get("_record_usage")
         parent_run_id = caller_context.get("_parent_run_id")
         import time as _time
+        usage_task_id = job_id or str(_time.time_ns())
 
         def on_usage_detail(info: dict) -> None:
             # 记忆查询（recall）是主轮内同步调用，归到父 run 算当前轮消耗；
@@ -711,7 +712,7 @@ class MemoryAgent:
                 return
             model_id = model_ref.split(":", 1)[1] if isinstance(model_ref, str) and ":" in model_ref else getattr(llm, "model", None)
             if kind == "recall" and callable(parent_sink) and parent_run_id:
-                parent_sink(info, scene="sub_agent", owner_key=f"recall:{job_id or _time.time():.0f}",
+                parent_sink(info, scene="sub_agent", owner_key=f"recall:{usage_task_id}",
                             run_id=parent_run_id, push_sse=False, model_ref=model_ref)
                 return
             try:
@@ -726,7 +727,7 @@ class MemoryAgent:
                     cached_tokens=info.get("cached_tokens"),
                     completion_tokens=info.get("completion_tokens") or 0,
                     scene="memory",
-                    owner_key=f"memory:{kind}:{job_id or _time.time():.0f}",
+                    owner_key=f"memory:{kind}:{usage_task_id}",
                     extra={"kind": kind},
                 )
             except Exception:
