@@ -58,6 +58,9 @@ class MemoryStore:
             conn.execute("UPDATE messages SET loading=0 WHERE loading=1")
             conn.execute("UPDATE sub_messages SET loading=0 WHERE loading=1")
             conn.execute("UPDATE sub_sessions SET status='stopped' WHERE status='running'")
+            conn.execute("""UPDATE sub_agent_calls SET status='stopped',end_message_id=(
+                SELECT COALESCE(MAX(id),0) FROM sub_messages WHERE sub_session_id=sub_agent_calls.sub_session_id)
+                WHERE status='running'""")
             conn.execute("DELETE FROM session_sync_state")
             for row in conn.execute("SELECT session_id FROM session_sync_heads").fetchall():
                 self.sync.append(conn, row[0], {"type": "reset"})
@@ -242,6 +245,15 @@ class MemoryStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_sub_messages_session_id
                     ON sub_messages(sub_session_id);
+
+                CREATE TABLE IF NOT EXISTS sub_agent_calls (
+                    sub_session_id TEXT NOT NULL REFERENCES sub_sessions(id) ON DELETE CASCADE,
+                    tool_call_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    start_message_id INTEGER NOT NULL,
+                    end_message_id INTEGER,
+                    PRIMARY KEY (sub_session_id, tool_call_id)
+                );
 
                 CREATE TABLE IF NOT EXISTS session_summaries (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,

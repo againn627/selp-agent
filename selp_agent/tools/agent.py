@@ -38,14 +38,14 @@ def runs_in_parallel(agent_type: str) -> bool:
 def register_agent_tools(registry: ToolRegistry) -> None:
     """注册 call_agent 工具。"""
 
-    def _call_agent(context: dict[str, Any], agent_type: str, task: str) -> ToolResult:
+    def _call_agent(context: dict[str, Any], agent_type: str, task: str, agent_id: str | None = None) -> ToolResult:
         if context.get("is_sub_agent"):
             return ToolResult.error("错误：子 Agent 不能继续调用子 Agent")
         spec = AGENT_TYPES.get(agent_type)
         if spec is None:
             return ToolResult.error(
                 f"不支持的 agent 类型: {agent_type}，目前支持: {', '.join(AGENT_TYPES)}", "INVALID_ARGUMENT")
-        if not task:
+        if not task.strip():
             return ToolResult.error("错误：task 参数不能为空", "INVALID_ARGUMENT")
 
         on_event = context.get("on_event")
@@ -75,6 +75,8 @@ def register_agent_tools(registry: ToolRegistry) -> None:
                 record_usage=context.get("_record_usage"),
                 parent_run_id=context.get("_parent_run_id"),
                 resume_session_id=context.get("resume_sub_session_id"),
+                agent_id=agent_id,
+                parent_tool_call_id=context.get("tool_call_id"),
             )
         finally:
             if unregister_llm:
@@ -83,10 +85,9 @@ def register_agent_tools(registry: ToolRegistry) -> None:
     registry.register(ToolDef(
         name="call_agent",
         description=(
-            "调用子 Agent 执行独立任务。agent_type 决定能力：explore 为只读代码探索（返回带行号的结论，仅本地项目探索、无联网能力），"
-            "history 为跨会话历史汇总（读多会话原文、只返回归纳结论，适合宽泛归纳而非精确定位）。"
-            "子 Agent 看不到当前会话上下文，且不能再调用其他 Agent。"
-            "一次最多派发 3 个 call_agent：高度相关、需要互相参照的查询合并给同一个子 Agent（在 task 里一次列全），只有彼此独立、主题不同的任务才拆成多个；超出 3 个会报错，请按主题合并后重新安排。"
+            "调用子 Agent：explore 用于本地只读代码探索，无联网能力；history 用于跨会话历史归纳，不用于单条记录的精确定位。"
+            "省略 agent_id 新建；提供此前返回的 agent_id，在原上下文中继续 task。只能继续当前主会话下类型一致且未在运行的 Agent。"
+            "子 Agent 看不到主会话，不能调用其他 Agent；同批最多调用3个。"
         ),
         parameters={
             "type": "object",
@@ -98,8 +99,9 @@ def register_agent_tools(registry: ToolRegistry) -> None:
                 },
                 "task": {
                     "type": "string",
-                    "description": "自然语言任务描述，告诉子 Agent 要探索什么",
+                    "description": "说明调查对象、范围、已知事实和剩余问题；续接时只交代新增问题和条件变化",
                 },
+                "agent_id": {"type": "string", "minLength": 1, "description": "此前调用返回的 agent_id；省略则新建"},
             },
             "required": ["agent_type", "task"],
             "additionalProperties": False,

@@ -45,6 +45,72 @@ class SubMemory:
             (status, time.time(), session_id),
         )
 
+    def begin_call(self, parent_session_id: str, agent_type: str, task: str,
+                   tool_call_id: str, agent_id: str | None = None, resume: bool = False) -> str:
+        """Claim one agent atomically; a new call appends only its incremental task."""
+        with self.store.transaction() as conn:
+            if agent_id:
+                row = conn.execute("SELECT * FROM sub_sessions WHERE id=? AND parent_session_id=? AND agent_type=?",
+                                   (agent_id, parent_session_id, agent_type)).fetchone()
+                if not row:
+                    raise ValueError("agent_id 不存在，或不属于当前会话及指定类型")
+                if row["status"] == "running":
+                    raise ValueError("该 Agent 正在执行，请等待完成后再继续")
+                call = conn.execute("SELECT * FROM sub_agent_calls WHERE sub_session_id=? AND tool_call_id=?",
+                                    (agent_id, tool_call_id)).fetchone()
+                if call and not resume:
+                    raise ValueError("该调用已存在，不能重复执行")
+            else:
+                agent_id = self.create_session(parent_session_id, agent_type)
+                call = None
+            self.update_status(agent_id, "running")
+            if call:
+                conn.execute("UPDATE sub_agent_calls SET status='running',end_message_id=NULL WHERE sub_session_id=? AND tool_call_id=?",
+                             (agent_id, tool_call_id))
+            else:
+                boundary = conn.execute("SELECT COALESCE(MAX(id),0) FROM sub_messages WHERE sub_session_id=?", (agent_id,)).fetchone()[0]
+                conn.execute("UPDATE sub_agent_calls SET end_message_id=? WHERE sub_session_id=? AND end_message_id IS NULL",
+                             (boundary, agent_id))
+                conn.execute("INSERT INTO sub_agent_calls VALUES (?,?,'running',?,NULL)", (agent_id, tool_call_id, boundary))
+                self.record_user_message(agent_id, task)
+        return agent_id
+
+    def finish_call(self, agent_id: str, tool_call_id: str, status: str) -> None:
+        with self.store.transaction() as conn:
+            end = conn.execute("SELECT COALESCE(MAX(id),0) FROM sub_messages WHERE sub_session_id=?", (agent_id,)).fetchone()[0]
+            conn.execute("UPDATE sub_agent_calls SET status=?,end_message_id=? WHERE sub_session_id=? AND tool_call_id=?",
+                         (status, end, agent_id, tool_call_id))
+            self.update_status(agent_id, status)
+
+    def call_info(self, agent_id: str, tool_call_id: str) -> dict:
+        row = self.store.fetchone("""SELECT s.agent_type,c.status,c.start_message_id,c.end_message_id
+            FROM sub_agent_calls c JOIN sub_sessions s ON s.id=c.sub_session_id
+            WHERE c.sub_session_id=? AND c.tool_call_id=?""", (agent_id, tool_call_id))
+        return dict(row) if row else {**self.get_session_info(agent_id), "start_message_id": 0, "end_message_id": None}
+
+    @staticmethod
+    def copy_calls(conn, old_id: str, new_id: str, tool_call_ids: set[str]) -> None:
+        """Fork only the selected calls, remapping their message boundaries."""
+        calls = [r for r in conn.execute("SELECT * FROM sub_agent_calls WHERE sub_session_id=? ORDER BY start_message_id", (old_id,))
+                 if r["tool_call_id"] in tool_call_ids]
+        end = max((r["end_message_id"] for r in calls if r["end_message_id"] is not None), default=None)
+        if any(r["end_message_id"] is None for r in calls):
+            end = None
+        rows = conn.execute("SELECT * FROM sub_messages WHERE sub_session_id=? AND (? IS NULL OR id<=?) ORDER BY id", (old_id, end, end)).fetchall()
+        remap = {0: 0}
+        for row in rows:
+            cursor = conn.execute("""INSERT INTO sub_messages
+                (sub_session_id,role,kind,content,code,attachments,tool_name,tool_args_json,tool_call_id,created_at,loading)
+                VALUES (?,?,?,?,?,?,?,?,?,?,0)""", (new_id, row["role"], row["kind"], row["content"], row["code"], row["attachments"],
+                row["tool_name"], row["tool_args_json"], row["tool_call_id"], row["created_at"]))
+            remap[row["id"]] = cursor.lastrowid
+        for call in calls:
+            conn.execute("INSERT INTO sub_agent_calls VALUES (?,?,?,?,?)", (new_id, call["tool_call_id"],
+                         "stopped" if call["status"] == "running" else call["status"], remap[call["start_message_id"]],
+                         remap[call["end_message_id"]] if call["end_message_id"] is not None else max(remap.values())))
+        if calls:
+            conn.execute("UPDATE sub_sessions SET status=? WHERE id=?", ("stopped" if calls[-1]["status"] == "running" else calls[-1]["status"], new_id))
+
     def record_user_message(self, session_id: str, content: str) -> int:
         return self._add_message(session_id, "user", "user", content)
 
@@ -118,7 +184,7 @@ class SubMemory:
                              user_instructions=self.user_instructions)
 
     def get_messages_since(self, session_id: str, after_message_id: int = 0,
-                           result_preview: int | None = None) -> list[dict[str, Any]]:
+                           result_preview: int | None = None, until_message_id: int | None = None) -> list[dict[str, Any]]:
         """取子会话消息。result_preview 只用于展示：给了就只取工具结果前 N 个字符，
         并带出 content_chars 供前端判断是否被截断；模型上下文不传，保持完整。"""
         if result_preview is None:
@@ -126,10 +192,10 @@ class SubMemory:
                 """
                 SELECT id, role, kind, content, code, attachments, tool_name, tool_args_json, tool_call_id, created_at, loading
                 FROM sub_messages
-                WHERE sub_session_id = ? AND id > ?
+                WHERE sub_session_id = ? AND id > ? AND (? IS NULL OR id <= ?)
                 ORDER BY id ASC
                 """,
-                (session_id, after_message_id),
+                (session_id, after_message_id, until_message_id, until_message_id),
             )
             return [self._row_to_message(row) for row in rows]
         rows = self.store.fetchall(
@@ -138,10 +204,10 @@ class SubMemory:
                    LENGTH(content) AS content_chars,
                    CASE WHEN kind = 'tool_result' THEN SUBSTR(content, 1, ?) ELSE content END AS content
             FROM sub_messages
-            WHERE sub_session_id = ? AND id > ?
+            WHERE sub_session_id = ? AND id > ? AND (? IS NULL OR id <= ?)
             ORDER BY id ASC
             """,
-            (result_preview, session_id, after_message_id),
+            (result_preview, session_id, after_message_id, until_message_id, until_message_id),
         )
         return [self._row_to_message(row) for row in rows]
 

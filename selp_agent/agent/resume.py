@@ -12,8 +12,12 @@ def resume_children(memory, tools, session_id, callbacks, cancelled, llm_factory
         return
     rows = memory.store.fetchall(
         """SELECT m.*, s.agent_type FROM messages m JOIN sub_sessions s ON s.id=m.sub_session_id
+           LEFT JOIN sub_agent_calls c ON c.sub_session_id=s.id AND c.tool_call_id=m.tool_call_id
            WHERE m.session_id=? AND m.run_id=? AND m.kind='tool_call'
-             AND m.tool_name='call_agent' AND s.status='stopped' ORDER BY m.id""",
+             AND m.tool_name='call_agent' AND COALESCE(c.status,s.status)='stopped'
+             AND (c.tool_call_id IS NULL OR c.start_message_id=(
+                 SELECT MAX(start_message_id) FROM sub_agent_calls WHERE sub_session_id=s.id))
+           ORDER BY m.id""",
         (session_id, run_id),
     )
 

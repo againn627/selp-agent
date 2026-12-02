@@ -55,7 +55,7 @@
   --bg-float: #ffffff;
 
   /* ─── 字体 ─── */
-  --font-sans: 'Source Han Sans CN', 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
+  --font-sans: 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, 'Source Han Sans CN', sans-serif;
   --font-mono: 'Cascadia Code', 'Fira Code', 'Consolas', 'Source Han Sans CN', monospace;
   /* 全局字号倍率：只缩放字号，不缩放布局容器（zoom 会把 100% 高度的布局挤出视口）。
      JS 只改这一个变量，基准字号仍在这里定义一处。 */

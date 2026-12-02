@@ -466,10 +466,22 @@ class SessionStore:
                 "DELETE FROM messages WHERE session_id = ? AND id >= ?",
                 (session_id, message_id),
             )
-            conn.executemany(
-                "DELETE FROM sub_sessions WHERE id = ?",
-                [(sub_session_id,) for sub_session_id in sub_session_ids],
-            )
+            for sub_id in sub_session_ids:
+                remaining = conn.execute("SELECT tool_call_id FROM messages WHERE session_id=? AND sub_session_id=? AND kind='tool_call'",
+                                         (session_id, sub_id)).fetchall()
+                if not remaining:
+                    conn.execute("DELETE FROM sub_sessions WHERE id=?", (sub_id,))
+                    continue
+                keep = {r[0] for r in remaining}
+                removed = [r for r in conn.execute("SELECT * FROM sub_agent_calls WHERE sub_session_id=?", (sub_id,))
+                           if r["tool_call_id"] not in keep]
+                if removed:
+                    boundary = min(r["start_message_id"] for r in removed)
+                    conn.execute("DELETE FROM sub_messages WHERE sub_session_id=? AND id>?", (sub_id, boundary))
+                    conn.executemany("DELETE FROM sub_agent_calls WHERE sub_session_id=? AND tool_call_id=?",
+                                     [(sub_id, r["tool_call_id"]) for r in removed])
+                    last = conn.execute("SELECT status FROM sub_agent_calls WHERE sub_session_id=? ORDER BY start_message_id DESC LIMIT 1", (sub_id,)).fetchone()
+                    conn.execute("UPDATE sub_sessions SET status=?,updated_at=? WHERE id=?", (last[0] if last else "success", time.time(), sub_id))
             conn.execute(
                 "UPDATE sessions SET updated_at = ? WHERE id = ?",
                 (time.time(), session_id),
@@ -569,17 +581,9 @@ class SessionStore:
                         (new_sub, new_session_id, info["agent_type"], info["title"], "stopped" if info["status"] == "running" else info["status"],
                          info["input_file"], info["created_at"], info["updated_at"]),
                     )
-                    conn.execute(
-                        """
-                        INSERT INTO sub_messages
-                            (sub_session_id, role, kind, content, code, attachments, tool_name,
-                             tool_args_json, tool_call_id, created_at)
-                        SELECT ?, role, kind, content, code, attachments, tool_name,
-                               tool_args_json, tool_call_id, created_at
-                        FROM sub_messages WHERE sub_session_id = ? ORDER BY id
-                        """,
-                        (new_sub, old_sub),
-                    )
+                    from .sub_manager import SubMemory
+                    SubMemory.copy_calls(conn, old_sub, new_sub,
+                                         {r["tool_call_id"] for r in rows if r["sub_session_id"] == old_sub})
 
                 run_map = {}
                 for row in rows:
@@ -593,6 +597,11 @@ class SessionStore:
                         conn.execute("INSERT INTO run_models SELECT ?, model_json FROM run_models WHERE run_id=?", (new_run, old_run))
                 id_map: dict[int, int] = {}
                 for row in rows:
+                    content = rewrite_result_paths(row["content"] or "", old_path, new_path)
+                    arguments = row["tool_args_json"] or "{}"
+                    for old_sub, new_sub in sub_map.items():
+                        content = content.replace(old_sub, new_sub)
+                        arguments = arguments.replace(old_sub, new_sub)
                     cursor = conn.execute(
                         """
                         INSERT INTO messages (
@@ -602,9 +611,9 @@ class SessionStore:
                         """,
                         (
                             new_session_id, row["role"], row["kind"],
-                            rewrite_result_paths(row["content"] or "", old_path, new_path),
+                            content,
                             row["code"], row["attachments"], row["tool_name"],
-                            row["tool_args_json"], row["tool_call_id"],
+                            arguments, row["tool_call_id"],
                             sub_map.get(row["sub_session_id"]), row["created_at"], run_map.get(row["run_id"]), row["attempt_no"],
                         ),
                     )

@@ -59,7 +59,7 @@ function historyToItems(messages: HistoryMessage[]): TimelineItem[] {
       if (normalized.name === 'call_agent' && m.sub_session_id) {
         const agentTask = readToolArg(rawArgs, 'task')
         items.push({
-          key: `agent-${m.sub_session_id}`,
+          key: `agent-${m.sub_session_id}-${m.tool_call_id}`,
           kind: 'agent',
           label: agentDisplayName(m.sub_agent_type),
           text: agentTask,

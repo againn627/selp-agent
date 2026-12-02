@@ -36,7 +36,7 @@ RUN_SHELL_DESCRIPTION = """\
 - command 必传；timeout 为超时秒数，默认 30。
 - 超时或用户停止任务时，终止完整进程树。
 - 服务器、代理、watch、开发服务器等常驻程序使用 manage_background_process；直接运行 npx vite 等也属于常驻程序，不能放在前台等待退出。
-- 互不依赖的查询命令标 mode="parallel" 一次全部发出，并行执行；有先后依赖的命令（如 install 后再 build、改完再跑测试）不标并行，按顺序发。
+- 互不依赖的查询命令可以标 mode="parallel" 同批发出；有先后依赖的命令（如 install 后再 build、改完再跑测试）按顺序执行。
 - 多步骤操作先确认前一步成功且必要输出非空，再进行 JSON、正则或文件解析；输出为空时先查上游，不要直接解析。
 - 排查失败时保留 stderr，不要使用 2>$null 隐藏诊断。GUI 程序需要等待退出时使用 Start-Process -Wait -PassThru（Windows 加 -WindowStyle Hidden），并显式检查 ExitCode 和输出文件。
 - Python 项目使用该项目自己的解释器与依赖；共享 Python 不保证安装目标项目的依赖。复杂脚本优先通过 write_file 写入临时脚本后执行，避免多层引号与转义。

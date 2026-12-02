@@ -68,7 +68,9 @@ export class SessionReplica {
   get view(): ReplicaView {
     const messages = [...this.messages.values()].sort((a, b) => a.id - b.id).map(m => {
       const child = m.sub_session_id && this.children.get(m.sub_session_id)
-      return child ? { ...m, sub_agent_messages: [...child.values()].filter(m => m.kind !== 'user').sort((a, b) => a.id - b.id) } : m
+      return child ? { ...m, sub_agent_messages: [...child.values()].filter(item => item.kind !== 'user'
+        && item.id > (m.sub_agent_after_id ?? 0)
+        && (m.sub_agent_until_id == null || item.id <= m.sub_agent_until_id)).sort((a, b) => a.id - b.id) } : m
     })
     return { messages: [...messages, ...[...this.pending.values()].filter(m => !this.messages.has(m.id))], runs: [...this.runs.values()], turns: [...this.turns.values()].sort((a, b) => a.id - b.id),
       signals: [...this.signals.values()], connection: this.connection, error: this.error,
@@ -132,7 +134,14 @@ export class SessionReplica {
         for (const [id, message] of this.messages) {
           if (id >= event.from_message_id || (message.run_id && removed.has(message.run_id))) {
             this.messages.delete(id)
-            if (message.sub_session_id) this.children.delete(message.sub_session_id)
+          }
+        }
+        for (const [subId, child] of this.children) {
+          const remaining = [...this.messages.values()].filter(m => m.kind === 'tool_call' && m.sub_session_id === subId)
+          if (!remaining.length) this.children.delete(subId)
+          else {
+            const end = Math.max(...remaining.map(m => m.sub_agent_until_id ?? Infinity))
+            for (const id of child.keys()) if (id > end) child.delete(id)
           }
         }
         for (const id of this.turns.keys()) if (id >= event.from_message_id) this.turns.delete(id)
@@ -172,7 +181,9 @@ export class SessionReplica {
       if (message.kind === 'supplement') this.signals.delete(`supplement:${message.client_request_id}`)
     }
     if (message.sub_session_id && child) {
-      this.children.set(message.sub_session_id, new Map(child.map(m => [m.id, m])))
+      if (!this.children.has(message.sub_session_id)) this.children.set(message.sub_session_id, new Map())
+      const target = this.children.get(message.sub_session_id)!
+      for (const m of child) target.set(m.id, m)
     }
   }
 

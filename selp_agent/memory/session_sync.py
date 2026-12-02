@@ -77,9 +77,11 @@ class SessionSync:
         item = self.store.sessions._row_to_message(row)
         item.update(loading=bool(row["loading"]), attempt_no=row["attempt_no"], client_request_id=row["client_request_id"])
         if item.get("sub_session_id") and item.get("kind") == "tool_call":
-            sub = conn.execute("SELECT status, agent_type FROM sub_sessions WHERE id = ?", (item["sub_session_id"],)).fetchone()
+            from .sub_manager import SubMemory
+            sub = SubMemory(self.store).call_info(item["sub_session_id"], item.get("tool_call_id", ""))
             if sub:
                 item.update(sub_agent_status=sub["status"], sub_agent_type=sub["agent_type"])
+                item.update(sub_agent_after_id=sub["start_message_id"], sub_agent_until_id=sub["end_message_id"])
         if item.get("kind") == "tool_result" and len(item.get("content") or "") > 4000:
             item["content_chars"] = len(item["content"])
             item["content"] = item["content"][:4000]

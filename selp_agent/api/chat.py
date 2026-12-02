@@ -115,7 +115,8 @@ class _EventBridge:
                     backend.store.sync.message(conn, row[0])
         if payload.get("type") == "sub_agent_end":
             with backend.store.transaction() as conn:
-                row = conn.execute("SELECT id FROM messages WHERE sub_session_id=? AND kind='tool_call'", (payload.get("sub_session_id"),)).fetchone()
+                row = conn.execute("SELECT id FROM messages WHERE session_id=? AND tool_call_id=? AND kind='tool_call'",
+                                   (self.session_id, payload.get("parent_tool_call_id"))).fetchone()
                 if row:
                     backend.store.sync.message(conn, row[0])
         # Sub-agent text/tool callbacks also have authoritative sub_messages mutations.

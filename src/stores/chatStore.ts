@@ -171,7 +171,7 @@ export function runStatusForMessage(runs: RunInfo[] | undefined, runId: string |
 
 function bubbleIdentity(bubble: ChatBubble): string | null {
   if (bubble.client_request_id) return `request:${bubble.client_request_id}`
-  if (bubble.sub_session_id) return `sub:${bubble.sub_session_id}`
+  if (bubble.sub_session_id) return `sub:${bubble.sub_session_id}:${bubble.tool_call_id}`
   if (bubble.message_id != null) return `msg:${bubble.message_id}:${bubble.role}`
   return null
 }

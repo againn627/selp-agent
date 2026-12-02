@@ -45,12 +45,17 @@ def _enrich_sub_agent(messages: list[dict], sub_memory: SubMemory) -> None:
         sub_id = item.get("sub_session_id")
         if not sub_id or item.get("kind") != "tool_call":
             continue
-        info = sub_memory.get_session_info(sub_id)
+        info = sub_memory.call_info(sub_id, item.get("tool_call_id", ""))
         item["sub_agent_status"] = info["status"]
         item["sub_agent_type"] = info["agent_type"]
         # Snapshots and live mutations carry the same canonical child messages.
         # Tool-call/result presentation is handled by each platform's view adapter.
-        item["sub_agent_messages"] = sub_memory.get_messages_since(sub_id, result_preview=TOOL_RESULT_PREVIEW_CHARS)
+        item["sub_agent_after_id"] = info["start_message_id"]
+        item["sub_agent_until_id"] = info["end_message_id"]
+        item["sub_agent_messages"] = sub_memory.get_messages_since(
+            sub_id, info["start_message_id"], result_preview=TOOL_RESULT_PREVIEW_CHARS,
+            until_message_id=info["end_message_id"],
+        )
 
 
 @router.get("/api/sessions/{session_id}/turns")
