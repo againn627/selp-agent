@@ -15,11 +15,50 @@ import threading
 from pathlib import Path
 
 from ..config import USER_DATA_DIR, get_project_dir
-from ..text_edit import apply_text_edits
+from ..text_edit import replace_text
 
 
 INSTRUCTIONS_PATH = USER_DATA_DIR / "instructions.md"
 GLOBAL_PATH = USER_DATA_DIR / "memory" / "global.md"
+
+
+def memory_documents_dir(scope: str, project_id: str = "default") -> Path:
+    if scope == "global":
+        return USER_DATA_DIR / "memory" / "documents"
+    if scope == "project":
+        return get_project_dir(project_id) / "memory"
+    raise ValueError(f"未知的记忆范围: {scope}")
+
+
+def _apply_memory_edits(content: str, edits: list[dict[str, str]]) -> str:
+    if not edits:
+        raise ValueError("edits 不能为空")
+    fields = {"append": {"action", "new_string"},
+              "edit": {"action", "old_string", "new_string"},
+              "delete": {"action", "old_string"}}
+    for number, edit in enumerate(edits, 1):
+        try:
+            if not isinstance(edit, dict) or not isinstance(edit.get("action"), str):
+                raise ValueError("每项必须提供 action")
+            action = edit["action"]
+            if action not in fields:
+                raise ValueError("action 只能是 append、edit 或 delete")
+            if set(edit) != fields[action]:
+                raise ValueError(f"{action} 只接受字段：{', '.join(sorted(fields[action]))}")
+            if any(not isinstance(value, str) or not value for value in edit.values()):
+                raise ValueError("编辑字段必须是非空字符串；删除内容请使用 delete")
+            if action == "append":
+                new = edit["new_string"]
+                if not new.strip():
+                    raise ValueError("新增内容不能为空白")
+                separator = "\n" if content and not content.endswith(("\n", "\r")) and not new.startswith(("\n", "\r")) else ""
+                content += separator + new
+            else:
+                content = replace_text(content, edit["old_string"], edit["new_string"] if action == "edit" else "")
+        except ValueError as exc:
+            raise ValueError(f"第 {number} 项编辑：{exc}") from exc
+    return content
+
 
 class MemoryFileStore:
     """管理长期记忆的 Markdown 文件读写。"""
@@ -95,19 +134,14 @@ class MemoryFileStore:
             self._atomic_write(INSTRUCTIONS_PATH, content)
         return INSTRUCTIONS_PATH
 
-    def write(self, scope: str, content: str | None = None, expected_revision: str | None = None,
-              *, edits: list[dict[str, str]] | None = None) -> Path:
+    def write(self, scope: str, content: str, expected_revision: str | None = None) -> Path:
         """写入可编辑记忆，并执行与上下文一致的字符数限制。"""
         if scope not in {"global", "project"}:
             raise ValueError(f"不可写入的记忆范围: {scope}")
-        if (content is None) == (edits is None):
-            raise ValueError("content 和 edits 必须且只能提供一个")
         path = self.path_for(scope)
         with self._write_lock:
             if expected_revision is not None and self.revision(scope) != expected_revision:
                 raise ValueError("记忆已被其他操作修改，请重新读取")
-            if edits is not None:
-                content = apply_text_edits(self.read_full(scope), edits)
             self._validate_entries(scope, content)
             if len(content) > self.max_chars:
                 raise ValueError(
@@ -116,6 +150,17 @@ class MemoryFileStore:
                 )
             self._atomic_write(path, content)
         return path
+
+    def edit(self, scope: str, expected_revision: str, edits: list[dict[str, str]]) -> tuple[Path, str]:
+        """整批在内存中编辑，校验成功后一次保存，并返回该次写入的版本。"""
+        if scope not in {"global", "project"}:
+            raise ValueError(f"不可写入的记忆范围: {scope}")
+        with self._write_lock:
+            if self.revision(scope) != expected_revision:
+                raise ValueError("记忆已被其他操作修改，请重新读取")
+            content = _apply_memory_edits(self.read_full(scope), edits)
+            path = self.write(scope, content, expected_revision=expected_revision)
+            return path, hashlib.sha256(content.encode("utf-8")).hexdigest()
 
     # 单条上限：全局 200 字，项目不限。整份上限由 max_chars 管。
     ENTRY_MAX_CHARS = {"global": 200, "project": 0}

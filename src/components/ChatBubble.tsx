@@ -1,5 +1,6 @@
 import ContentImages from './ContentImages'
 import { agentDisplayName } from '../../shared/agentDisplay'
+import { memoryEditsSummary } from '../../shared/memoryEdits'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { marked } from 'marked'
 import { deriveStatus } from '@/utils/toolStatus'
@@ -363,8 +364,7 @@ function formatToolArgsPreview(toolName: string, rawArgs?: string): string {
       preview = formatMemoryScope(args.scope)
       break
     case 'save_memory': {
-      const contentLength = typeof args.content === 'string' ? `${args.content.length} 字符` : ''
-      preview = joinPreview(formatMemoryScope(args.scope), contentLength)
+      preview = joinPreview(formatMemoryScope(args.scope), memoryEditsSummary(args.edits))
       break
     }
     default:

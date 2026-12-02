@@ -16,7 +16,7 @@ logger = get_logger("selp_agent.agent.context")
 CONTEXT_IMAGE_KEEP = 10
 
 
-# 主 Agent 的完整正文模板；只有记忆策略和工作区信息随配置变化。
+# 主 Agent 的完整正文模板；工作区信息由 build_system_prompt 填充。
 # build_context 还会依次附加环境、全局记忆、项目记忆和 Skill 列表。
 # 会话压缩区回放（用户原话 + 交接说明）作为一条 user 消息发送；工具说明通过 tools 参数单独发送。
 SYSTEM_PROMPT_TEMPLATE = """\
@@ -51,17 +51,22 @@ SYSTEM_PROMPT_TEMPLATE = """\
 - 扩展先用 extension_tools 查询定义，再用 extension_call 执行。页面变化后重新 read，依据最新元素操作；等待页面条件用 browser 的 wait，需要检查外观时再截图。
 - 已保存凭据通过 credentials 获取，仅用于当前任务，不在无关回复或文件中展示。
 
-## 历史与记忆
-- 用户指令是用户定的长期规矩，全程可见、优先级最高，与用户当前要求冲突时以用户当前要求为准。
-- 历史检索统一用三个工具，都带 session 参数：history_search 留空/省略=其它全部会话（自动排除当前）；读工具必须指定 'this' 或具体 session_id。
+## 历史检索
 - 当前上下文已有的信息直接使用；本会话早期内容用 history_search(session='this') 定位、read_conversation_turns(session='this') 读取原文，过程细节用 full，截断的参数和结果用 read_call_records(session='this') 定向读取。引用历史结论时标注 message_id 或 anchor_message_id，避免重复翻阅。
-- 跨会话找某件具体的事（可能在很早以前的其它会话）：session 留空用 history_search 搜正文定位，命中后拿 session_id + anchor_message_id 用 read_conversation_turns(session=session_id) 精读；这件事由主 agent 自己查，不要交给子 agent 猜。读工具（read_conversation_turns / read_call_records）的 session 留空会报错，必须传 'this' 或具体 session_id。
+- 跨会话定位具体事情由主 Agent 直接查询：history_search 省略 session 搜索其它会话（自动排除当前），命中后用 session_id 和 anchor_message_id 调用 read_conversation_turns(session=session_id) 精读。read_conversation_turns 和 read_call_records 必须指定 session='this' 或具体 session_id。
 - 需要宽泛归纳多个会话（如总结某项目近一周的所有决策）时，用 call_agent(agent_type="history")，子 agent 读完只回归纳结论，不把原文塞进当前上下文。
-- 全局和项目记忆提供背景、经验、偏好及行动方向，须结合当前任务判断适用性，不自动转成本次任务必须执行的步骤。
-- 注意记忆的适用对象、前提和时效；历史流程不自动沿用，记忆不能单独成为扩大范围、增加操作或重复检查的理由。与用户当前要求冲突时以当前要求为准，事实不一致时以核实结果为准。
 
-{memory_policy}
-{memory_files}
+## 长期记忆
+- 用户指令是用户维护的长期规矩，模型不能修改，优先级高于其它记忆；但与用户当前要求冲突时，以当前要求为准。
+- 全局记忆记录用户的稳定信息，以及跨项目通用的偏好和协作要求。
+- 项目记忆记录当前项目的长期约定、整体架构、关键边界，以及以后可能复用的技术经验。按内容实际涉及的项目归属，不因为出现在当前会话里就归入当前项目。
+- 发现适合长期保留的信息时，可以简要说明建议记住什么、放到哪里，并询问用户是否需要保存；用户同意后再写入。用户已经明确要求记住的，直接执行，不重复询问。
+- 普通任务进度、简单排查、常规改动和零散测试结果通常不需要记忆，也不用每次都询问。
+- 复杂问题的排查链路、已验证的定位方法，以及较完整的项目架构探索结果，如有复用价值，建议保存为项目资料文件，文件中尽量只保留通用的、可供下次复用的成功排查链路或者关键性指南，不需要保留当前具体问题。
+- 详细资料用文件工具维护为 Markdown，默认放在 read_memory 返回的对应范围 documents_dir 下，用户指定位置时按其要求。同类信息优先更新已有文件；保存成功后，记忆中只添加简短说明和文件链接，不把详细正文放进常驻记忆。
+- 记忆尽量以“- ”开头，一行一条，简洁且能独立理解；保留必要的对象、条件和例外，不写长篇过程。
+- 写入前用 read_memory 读取已有记忆，再用 save_memory 的 edits 保存；同一主题优先补充或修正原条目，避免重复。没有充分依据，不删除旧内容或把猜测写成事实。
+- 不记录密码、令牌等秘密。保存失败时如实说明，不声称已记住。
 
 ## 回复与交付
 - 简明说明结论、依据或改动及必要验证；有阻碍或未完成事项时如实说明。
@@ -71,21 +76,11 @@ SYSTEM_PROMPT_TEMPLATE = """\
 {workspace}
 """
 
-MEMORY_POLICY = """\
-- 用户明确要求长期记住、或修改长期偏好/规则时，用 read_memory 读取目标记忆，再用 save_memory 保存。传入读取到的 revision；局部修改用 edits，初始化或整体重写用 content。
-- 只记录用户明确表达过、且对后续任务有持续价值的信息；临时任务信息不写入长期记忆。用户指令由用户自己维护，模型不能修改。
-- 保存失败或未确认完成时，不声称已保存。
-"""
-
-
 def build_system_prompt(
     work_dir: str = "",
     auxiliary_dirs: list[str] | None = None,
 ) -> str:
     """填充主 Agent 正文；环境、记忆正文等由 build_context 继续注入。"""
-    memory_policy = MEMORY_POLICY
-    memory_files = ""
-
     if work_dir:
         workspace = f"- 当前项目主目录：{work_dir}\n"
         if auxiliary_dirs:
@@ -94,9 +89,7 @@ def build_system_prompt(
     else:
         workspace = "- 当前无固定项目目录，仅在用户需要的时候才访问文件系统"
 
-    return SYSTEM_PROMPT_TEMPLATE.format(
-        memory_policy=memory_policy.strip(), memory_files=memory_files, workspace=workspace,
-    ).strip()
+    return SYSTEM_PROMPT_TEMPLATE.format(workspace=workspace).strip()
 
 
 def _image_attachment_paths(message: dict) -> list[str]:

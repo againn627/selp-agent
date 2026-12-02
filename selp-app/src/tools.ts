@@ -3,6 +3,8 @@
  * 保证同一处工具调用在两端显示同一个中文名和同一段参数摘要。
  */
 
+import { memoryEditsSummary } from '../../shared/memoryEdits'
+
 export interface ToolDisplay {
   label: string
   /** icons.tsx 里的图标名。 */
@@ -190,7 +192,7 @@ export function argsPreview(toolName: string, rawArgs?: string): string {
       preview = formatMemoryScope(args.scope)
       break
     case 'save_memory':
-      preview = joinPreview(formatMemoryScope(args.scope), typeof args.content === 'string' ? `${args.content.length} 字符` : '')
+      preview = joinPreview(formatMemoryScope(args.scope), memoryEditsSummary(args.edits))
       break
     default:
       preview = Object.values(args).slice(0, 2).map(previewValue).filter(Boolean).join(' · ')

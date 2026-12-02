@@ -13,7 +13,7 @@ from .base import ToolDef, ToolRegistry, ToolResult
 from .status import CODE_CANCELLED
 from ..attachments import AttachmentError, fetch_image_url, store_image
 from ..config import resolve_project_path
-from ..memory.file_memory import INSTRUCTIONS_PATH
+from ..memory.file_memory import INSTRUCTIONS_PATH, memory_documents_dir
 from ..path_guard import write_blocked
 from ..text_edit import compare_text, replace_text
 
@@ -24,6 +24,17 @@ _MAX_READ_CHARS = 20_000
 def _is_user_instructions_path(p: Path) -> bool:
     """检查路径是否为用户指令文件（模型只读）。"""
     return p.resolve() == INSTRUCTIONS_PATH.resolve()
+
+
+def _is_memory_document(p: Path, project=None) -> bool:
+    """只对全局和当前项目的 Markdown 资料开放自身目录写入。"""
+    if p.suffix.lower() != ".md":
+        return False
+    target = p.resolve()
+    project_id = getattr(project, "project_id", "default")
+    return any(target.is_relative_to(directory.absolute()) for directory in (
+        memory_documents_dir("global"), memory_documents_dir("project", project_id),
+    ))
 
 
 def _read_file(path: str, lines: int = 200, offset: int = 1, column: int = 1, context=None) -> ToolResult:
@@ -190,7 +201,7 @@ def _write_file(path: str, content: str, context=None) -> str | ToolResult:
         p = resolve_project_path(path, (context or {}).get("project"))
     except ValueError as exc:
         return ToolResult.error(str(exc))
-    if write_blocked(p):
+    if write_blocked(p) and not _is_memory_document(p, (context or {}).get("project")):
         return ToolResult.error(f"不允许修改 selp-agent 自身程序目录: {p}")
     if _is_user_instructions_path(p):
         return ToolResult.error(f"不允许修改用户指令文件: {p}")
@@ -230,7 +241,7 @@ def _prepare_file_edits(edits: list[dict], project) -> tuple[dict[Path, bytes | 
             if label == "未指定文件":
                 raise ValueError("path 不能为空")
             path = resolve_project_path(label, project)
-            if write_blocked(path):
+            if write_blocked(path) and not _is_memory_document(path, project):
                 raise ValueError(f"不允许修改 selp-agent 自身程序目录: {path}")
             if _is_user_instructions_path(path):
                 raise ValueError(f"不允许修改用户指令文件: {path}")
@@ -378,7 +389,7 @@ def register_file_tools(registry: ToolRegistry) -> None:
     ))
     registry.register(ToolDef(
         name="write_file",
-        description="创建或整体覆盖文件；局部代码修改使用 edit_file，可一次提交多处替换。",
+        description="创建或整体覆盖文件；局部代码修改使用 edit_file，可一次提交多处替换。详细记忆资料可保存为 read_memory 返回的 documents_dir 下的 .md 文件。",
         parameters={
             "type": "object",
             "properties": {
@@ -401,6 +412,7 @@ def register_file_tools(registry: ToolRegistry) -> None:
             "old_string 为空只能创建新文件或初始化空文件，new_string 为空表示删除匹配文本。"
             "全部编辑和路径校验成功后，每个文件一次写入；任何一处匹配失败都不写入，并返回编辑序号和原因。"
             "相对 path 以当前项目主目录为基准；辅助项目可传绝对路径。old_string 不要包含 read_file 的行号前缀。"
+            "详细记忆资料可编辑 read_memory 返回的 documents_dir 下的 .md 文件。"
             "写入失败或取消时会说明已完成哪些文件；成功返回中文新增/修改清单。"
         ),
         parameters={
