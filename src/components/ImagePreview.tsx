@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Minus, Plus, X } from 'lucide-react'
+import { X } from 'lucide-react'
 import '@/styles/imagePreview.css'
 
 interface Props {
@@ -149,13 +149,6 @@ export default function ImagePreview({ path, name, preview, remote, onClose }: P
       <section className="image-preview__dialog" role="dialog" aria-modal="true" aria-labelledby="image-preview-title">
         <div className="image-preview__header">
           <span className="image-preview__name" id="image-preview-title" title={path}>{name}</span>
-          <div className="image-preview__controls">
-            <button type="button" disabled={!natural.width || scale <= minScale} onClick={() => zoom(scale / 1.25)} title="缩小" aria-label="缩小图片"><Minus size={16} /></button>
-            <span className="image-preview__scale" aria-live="polite">{natural.width ? `${Math.round(scale * 100)}%` : '—'}</span>
-            <button type="button" disabled={!natural.width || scale >= 8} onClick={() => zoom(scale * 1.25)} title="放大" aria-label="放大图片"><Plus size={16} /></button>
-            <button className="image-preview__text-button" type="button" disabled={!natural.width} onClick={() => zoom(1)} title="按原始像素显示">100%</button>
-            <button className="image-preview__text-button" type="button" disabled={!natural.width} onClick={fit} title="适应窗口">适应</button>
-          </div>
           <button ref={closeRef} type="button" onClick={onClose} aria-label="关闭图片预览"><X size={18} /></button>
         </div>
         <div ref={bodyRef} className={`image-preview__body${canPan && natural.width ? ' is-pannable' : ''}${dragging ? ' is-dragging' : ''}`}

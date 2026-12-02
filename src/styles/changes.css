@@ -62,10 +62,12 @@
   overflow: auto;
   padding: 6px 0 10px;
   background: var(--bg-base);
-  font-family: var(--font-mono);
-  font-size: var(--font-sm);
+  font-family: 'Cascadia Code', Consolas, 'Microsoft YaHei UI', 'Microsoft YaHei', monospace;
+  font-size: calc(12px * var(--type-scale));
+  font-weight: 400;
+  color: #46536c;
   font-variant-numeric: tabular-nums;
-  line-height: 20px;
+  line-height: 1.75;
   tab-size: 4;
 }
 
@@ -78,7 +80,7 @@
 
 .change-review__ln { overflow: hidden; padding: 0 7px; border-right: 1px solid var(--border); background: var(--bg-mantle); color: var(--text-placeholder); text-align: right; user-select: none; }
 .change-review__sign { color: var(--text-dim); text-align: center; user-select: none; }
-.change-review__code { padding: 0 14px 0 7px; color: var(--text); white-space: pre; }
+.change-review__code { padding: 0 14px 0 7px; color: inherit; white-space: pre; }
 
 .change-review__diff-row.is-add { background: #e6ffec; }
 .change-review__diff-row.is-add .change-review__ln { background: #ccffd8; color: #1a7f37; }

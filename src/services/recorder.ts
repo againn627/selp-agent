@@ -78,7 +78,7 @@ export interface RecorderOptions {
 }
 
 /**
- * 开始录音。调用方拿到 Recorder 后，在松手时调用 stop()。
+ * 开始录音。调用方拿到 Recorder 后，在用户结束录音时调用 stop()。
  * 麦克风权限被拒或设备不可用时抛出可读的错误。
  */
 export async function startRecording(options: RecorderOptions = {}): Promise<Recorder> {

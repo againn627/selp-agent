@@ -1,3 +1,5 @@
+@import '../../shared/theme.css';
+
 @font-face {
   font-family: 'Source Han Sans CN';
   src: url('/fonts/SourceHanSansCN-VF.woff2') format('woff2');
@@ -8,31 +10,9 @@
 
 :root {
   /* 浅色工作台：白色内容区、柔和侧栏、清晰的文字层级。 */
-  --bg-base: #ffffff;
-  --bg-mantle: #f7f8fa;
-  --bg-crust: #f2f4f7;
-  --bg-surface0: #ffffff;
-  --bg-surface1: #f4f6f9;
-  --bg-surface2: #e9edf3;
-  --bg-hover: #eef2f7;
-  --bg-active: #e9eef7;
-
-  --text: #202631;
-  --text-sub: #526072;
-  --text-dim: #687587;
-  --text-placeholder: #a2aab6;
-
-  --blue: #4b75d8;
-  --blue-hover: #365fc3;
   --pink: #b94e8d;
-  --green: #198367;
-  --yellow: #a86c18;
-  --red: #c74955;
   --mauve: #795bb5;
   --teal: #237e80;
-
-  --border: #e8ebf0;
-  --border-light: #dce2ea;
 
   /* ─── 尺寸 ─── */
   --titlebar-h: 38px;
@@ -55,8 +35,6 @@
   --bg-float: #ffffff;
 
   /* ─── 字体 ─── */
-  --font-sans: 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, 'Source Han Sans CN', sans-serif;
-  --font-mono: 'Cascadia Code', 'Fira Code', 'Consolas', 'Source Han Sans CN', monospace;
   /* 全局字号倍率：只缩放字号，不缩放布局容器（zoom 会把 100% 高度的布局挤出视口）。
      JS 只改这一个变量，基准字号仍在这里定义一处。 */
   --font-scale: 1.08;
@@ -67,5 +45,4 @@
 
   /* ─── 过渡 ─── */
   --transition: 0.15s ease;
-  --shadow: 0 12px 36px rgba(28, 43, 68, 0.12), 0 2px 8px rgba(28, 43, 68, 0.04);
 }

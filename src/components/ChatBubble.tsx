@@ -1,6 +1,7 @@
 import ContentImages from './ContentImages'
 import { agentDisplayName } from '../../shared/agentDisplay'
 import { memoryEditsSummary } from '../../shared/memoryEdits'
+import { ToolDetails } from '../../shared/ToolDetails'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { marked } from 'marked'
 import { deriveStatus } from '@/utils/toolStatus'
@@ -593,7 +594,7 @@ function ThinkingCard({ content, loading }: { content: string; loading?: boolean
         </span>
         <span>{loading ? '正在思考' : '思考完成'}</span>
       </button>
-      {expanded && content && <div className="process-item__body">{content}</div>}
+      {expanded && content && <div className="process-item__body process-item__body--thinking">{content}</div>}
     </div>
   )
 }
@@ -700,19 +701,14 @@ function StepList({ steps }: { steps: PlanStep[] }) {
 
 function ToolCard({ bubble }: { bubble: ChatBubbleType }) {
   const [expanded, setExpanded] = useState(false)
-  // 截断只由后端做：列表只返回前 2000 字符，并带出完整字符数，这里只把事实标出来。
-  const truncated = Boolean(bubble.tool_result_chars && bubble.tool_result_chars > (bubble.tool_result?.length || 0))
-
   return (
     <div className="process-item">
       <button className="process-item__header" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
         <ToolActionLabel bubble={bubble} />
       </button>
       {expanded && (bubble.tool_args || bubble.tool_result) && (
-        <div className="process-item__body process-item__body--tool">
-          {bubble.tool_args && <><span className="process-item__label">参数</span><pre>{bubble.tool_args}</pre></>}
-          {bubble.tool_result && <><span className="process-item__label">结果</span><pre>{bubble.tool_result}</pre></>}
-          {truncated && <span className="process-item__truncated">已截断，共 {bubble.tool_result_chars} 字符</span>}
+        <div className="process-item__tool-body">
+          <ToolDetails args={bubble.tool_args} result={bubble.tool_result} resultChars={bubble.tool_result_chars} failed={deriveStatus(bubble.code) === 'error'} />
           {bubble.attachments?.length ? <ContentImages parts={bubble.attachments}/> : null}
         </div>
       )}

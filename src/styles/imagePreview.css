@@ -35,10 +35,6 @@
 .image-preview__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .image-preview__header button { display: grid; flex: none; width: 28px; height: 28px; place-items: center; border-radius: 5px; color: var(--text-sub); }
 .image-preview__header button:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
-.image-preview__header button:disabled { opacity: 0.4; cursor: default; }
-.image-preview__controls { display: flex; flex: none; align-items: center; gap: 4px; }
-.image-preview__scale { min-width: 42px; text-align: center; font-variant-numeric: tabular-nums; }
-.image-preview__header .image-preview__text-button { width: auto; padding: 0 6px; white-space: nowrap; }
 
 .image-preview__body {
   position: relative;

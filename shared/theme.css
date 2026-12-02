@@ -1,0 +1,41 @@
+/* 第一版样稿的基础色板和字体；桌面端与手机端共用。 */
+:root {
+  --bg-base: #ffffff;
+  --bg-mantle: #f7f8fa;
+  --bg-crust: #f2f4f7;
+  --bg-surface0: #ffffff;
+  --bg-surface1: #f4f6f9;
+  --bg-surface2: #e9edf3;
+  --bg-hover: #f0f2f5;
+  --bg-active: #e9edf5;
+  --bg-input: #ffffff;
+  --bg-tool: #fafbfc;
+  --bg-agent: #fbfcfd;
+  --bg-thinking: #fafbfd;
+  --text: #222733;
+  --text-sub: #586172;
+  --text-dim: #717989;
+  --text-placeholder: #8c95a4;
+  --blue: #4969c7;
+  --blue-hover: #3e5cb5;
+  --blue-soft: #edf2fc;
+  --green: #278069;
+  --yellow: #9b721c;
+  --red: #bc4b55;
+  --border: #e9ecf0;
+  --border-light: #dce1e8;
+  --border-tool: #e9ecf0;
+  --border-agent: #e3e7ee;
+  --shadow: 0 16px 60px #18233912, 0 2px 8px #18233908;
+  --font-sans: 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif;
+  --font-mono: 'Cascadia Code', Consolas, monospace;
+  /* 第一版的正文 14px、过程 12px、工具内容 11px、标签 10px。 */
+  --type-scale: calc(var(--font-scale, 1.08) / 1.08);
+  --process-font: calc(12px * var(--type-scale));
+  --process-detail-font: calc(11px * var(--type-scale));
+  --process-caption: calc(10px * var(--type-scale));
+}
+
+body { font-weight: 400; }
+.markdown-body { color: #303643; line-height: 1.85; }
+.markdown-body strong { color: #242d3a; font-weight: 600; }

@@ -85,13 +85,13 @@
 .input-bar__container {
   position: relative;
   background: var(--bg-chat);
-  border: 1px solid var(--border-light);
-  border-radius: 16px;
+  border: 1px solid #dce2eb;
+  border-radius: 14px;
   padding: 13px 10px 8px 14px;
-  box-shadow: 0 10px 30px rgba(29, 48, 76, 0.07), 0 1px 4px rgba(29, 48, 76, 0.04);
+  box-shadow: 0 3px 16px #1d304c06, 0 1px 3px #1d304c03;
   transition: border-color var(--transition), box-shadow var(--transition);
 }
-.input-bar__container:focus-within { border-color: #aac1ed; box-shadow: 0 10px 30px rgba(29, 48, 76, 0.08), 0 0 0 3px rgba(75, 117, 216, 0.08); }
+.input-bar__container:focus-within { border-color: #adbad8; box-shadow: 0 0 0 3px #4969c708, 0 3px 16px #1d304c06; }
 
 .input-bar__editing {
   height: 24px;
@@ -178,8 +178,8 @@
   min-height: 48px;
   max-height: 200px;
   padding: 1px 3px;
-  font-size: var(--font-base);
-  line-height: 1.5;
+  font-size: calc(13px * var(--type-scale));
+  line-height: 1.7;
   color: var(--text);
   background: transparent;
   border: none;

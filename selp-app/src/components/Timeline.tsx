@@ -1,4 +1,5 @@
 import { agentActionLabel } from '../../../shared/agentDisplay'
+import { ToolDetails } from '../../../shared/ToolDetails'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { TimelineItem, RunInfo } from '../types'
 import { argsPreview, exitCodeOf, isToolFailed, toolDisplay, toolStatus } from '../tools'
@@ -133,14 +134,13 @@ function MessageMeta({ item, canEdit, onEdit, canFork, onFork, minimal, speechEn
   )
 }
 
-/** 单个工具步骤：折叠时只显示动作名 + 参数摘要，展开后分「参数」「结果」两块。 */
+/** 单个工具步骤：展开后两端共用参数摘要和结果卡片。 */
 function ToolStep({ item }: { item: TimelineItem }) {
   const [open, setOpen] = useState(false)
   const display = toolDisplay(item.toolName)
   const failed = isToolFailed(item.code)
   const exitCode = exitCodeOf(item.result)
   const commandFailed = item.code === 'COMMAND_FAILED'
-  const truncated = Boolean(item.resultChars && item.result && item.resultChars > item.result.length)
   const preview = argsPreview(item.toolName || '', item.args) || item.text
   const hasBody = Boolean(item.args || item.result)
   const status = toolStatus(item.code)
@@ -165,18 +165,12 @@ function ToolStep({ item }: { item: TimelineItem }) {
         )}
       </button>
       {open && hasBody && (
-        <div className="step__body">
-          {item.args && (<><span className="step__label">参数</span><pre className="step__pre">{prettyJson(item.args)}</pre></>)}
-          {item.result && (<><span className="step__label">结果</span><pre className={`step__pre ${failed ? 'step__pre--fail' : ''}`}>{item.result}</pre></>)}
-          {truncated && <span className="step__note">已截断，共 {item.resultChars} 字符</span>}
+        <div className="step__body step__body--tool">
+          <ToolDetails args={item.args} result={item.result} resultChars={item.resultChars} failed={failed} />
         </div>
       )}
     </li>
   )
-}
-
-function prettyJson(raw: string): string {
-  try { return JSON.stringify(JSON.parse(raw), null, 2) } catch { return raw }
 }
 
 function ThinkingStep({ item }: { item: TimelineItem }) {
@@ -188,7 +182,7 @@ function ThinkingStep({ item }: { item: TimelineItem }) {
         <span className="step__name">{item.loading ? '正在思考' : '思考完成'}</span>
         <Icon name={open ? 'chevron-down' : 'chevron-right'} size={13} className="step__chevron" />
       </button>
-      {open && item.text && <div className="step__body"><pre className="step__pre step__pre--think">{item.text}</pre></div>}
+      {open && item.text && <div className="step__body step__body--thinking"><pre className="step__pre step__pre--think">{item.text}</pre></div>}
     </li>
   )
 }
@@ -323,7 +317,7 @@ function AgentStep({ item }: { item: TimelineItem }) {
   return (
     <li className={`agent-card agent-card--${state.cls} ${open ? 'agent-card--open' : ''}`}>
       <button className="agent-card__head" onClick={() => hasDetails && setOpen((v) => !v)} aria-expanded={open}>
-        <span className="agent-card__icon"><Icon name="agent" size={15} /></span>
+        <span className="agent-card__icon"><Icon name="agent" size={14} /></span>
         <span className="agent-card__main">
           <span className="agent-card__heading">
             <span className="agent-card__name">{item.label}</span>

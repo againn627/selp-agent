@@ -41,7 +41,7 @@
   font-size: 13px;
   color: var(--text);
   font-weight: 600;
-  letter-spacing: -0.02em;
+  letter-spacing: -.2px;
 }
 
 /* ─── 模型选择器 ─── */
@@ -82,8 +82,8 @@
   min-width: 260px;
   background: var(--bg-float);
   border: 1px solid var(--border-light);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow);
+  border-radius: 9px;
+  box-shadow: 0 8px 32px #1c2a4212, 0 2px 5px #1c2a4205;
   padding: 5px;
   z-index: 100;
   max-height: min(430px, 65vh);

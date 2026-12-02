@@ -17,6 +17,9 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* Keep the existing icon shapes, with the sample's lighter line weight. */
+.lucide { stroke-width: 1.5; }
+
 /* ─── 背景图 ─── */
 /* 图片和遮罩铺在同一层：遮罩用白渐变盖在图上，上浅下深，比纯色更通透。
    有图时才渲染，否则整层不占开销。

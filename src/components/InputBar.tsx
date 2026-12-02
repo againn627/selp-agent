@@ -81,14 +81,16 @@ export default function InputBar() {
   const [reasoningOpen, setReasoningOpen] = useState(false)
   const [pendingAttachments, setPendingAttachments] = useState(0)
   const [hasText, setHasText] = useState(false)
-  // 语音输入：按住麦克风录音，松开后转写成文字填进输入框。
+  // 语音输入：点击开始，再次点击结束并转写到输入框。
   const [recording, setRecording] = useState(false)
+  const [startingRecording, setStartingRecording] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
   const recorderRef = useRef<Recorder | null>(null)
+  const speechStartingRef = useRef(false)
   const speechConfigRef = useRef<ServiceConfig | null>(null)
   // 本窗口用过语音服务（成功就绪过）才在切后台时发释放请求
   const speechUsedRef = useRef(false)
-  // 按下麦克风时发起的预热请求；松手后要等它落地再转写，避免请求阻塞在模型加载上
+  // 开始录音时发起预热请求；停止后等它就绪再转写。
   const warmupRef = useRef<Promise<void> | null>(null)
   // 转写结果先存这里：任务运行中补充面板刚展开，textarea 还没挂载时先收着，挂载后再补进去。
   const pendingSpeechRef = useRef<string | null>(null)
@@ -554,17 +556,18 @@ export default function InputBar() {
     warmupRef.current = null
     setRecording(false)
     if (cancelled) { recorder.cancel(); return }
+    setTranscribing(true)
     // 录音已结束但服务/模型可能还没就绪：等这条链落地再转写，
     // 否则请求会阻塞在加载上（界面反而看不到进度）；链上失败说明服务起不来，别再发转写。
     let blob: Blob | null = null
     try {
       blob = await recorder.stop()
     } catch {
+      setTranscribing(false)
       showNotice('录音失败，请重试', 'error')
       return
     }
-    if (!blob) { showNotice('录音太短，请按住说话', 'info'); return }
-    setTranscribing(true)
+    if (!blob) { setTranscribing(false); showNotice('录音太短，请重新录音', 'info'); return }
     try {
       // 服务/模型可能还在准备：等这条链落地。链上失败（服务起不来、端口没人监听）
       // 说明确实没法转写，直接报真实原因，不要再发一条注定失败的请求。
@@ -604,45 +607,43 @@ export default function InputBar() {
     return config
   }, [])
 
-  const handleSpeechStart = useCallback(async () => {
-    if (recording || transcribing) return
-    // 任务运行中主输入框只有「补充说明」按钮，转写文字无处可落：
-    // 直接展开补充面板（同时暂停发起新工具），说完就有地方显示。
-    if (loading && !supplementOpen) openSupplement()
-    // 录音期间不切换模型选择器，避免松手事件被遮挡
-    closeModelSelector(); setReasoningOpen(false); setAttachmentMenuOpen(false)
-
-    // 先把服务就绪链踢出去：启动、加载模型都能与“开麦 + 说话”重叠。
-    // 不依赖前端缓存的可用状态，设置里刚点过「停止」也能在这里自愈。
-    const ready = (async () => {
-      await ensureSpeechReady()
-      await warmupWithRetry()
-    })()
-    // 用户取消或开麦失败时没人 await 它，先兜住，免得留下未处理的拒绝
-    ready.catch(() => undefined)
-    warmupRef.current = ready
-
-    // 再开录：录音本身零等待
-    let recorder: Recorder
+  const handleSpeechToggle = useCallback(async () => {
+    if (recorderRef.current) {
+      await finishRecording(false)
+      return
+    }
+    if (speechStartingRef.current || transcribing) return
+    speechStartingRef.current = true
+    setStartingRecording(true)
     try {
-      recorder = await startRecording({ minSeconds: 0.3 })
+      // 任务运行中先展开补充面板，说完就有地方显示。
+      if (loading && !supplementOpen) openSupplement()
+      closeModelSelector(); setReasoningOpen(false); setAttachmentMenuOpen(false)
+
+      // 启动、预热与录音并行；取消或开麦失败时也要处理预热的拒绝。
+      const ready = (async () => {
+        await ensureSpeechReady()
+        await warmupWithRetry()
+      })()
+      ready.catch(() => undefined)
+      warmupRef.current = ready
+
+      recorderRef.current = await startRecording({ minSeconds: 0.3 })
+      setRecording(true)
     } catch (error) {
       warmupRef.current = null
       showNotice((error as Error)?.message || '无法开始录音', 'error')
-      return
+    } finally {
+      speechStartingRef.current = false
+      setStartingRecording(false)
     }
-    recorderRef.current = recorder
-    setRecording(true)
-  }, [recording, transcribing, loading, supplementOpen, openSupplement, ensureSpeechReady, closeModelSelector, showNotice])
-  // 松手、移出按钮、Esc 都要能停止录音
+  }, [transcribing, loading, supplementOpen, openSupplement, ensureSpeechReady, closeModelSelector, showNotice, finishRecording])
+  // Esc 放弃录音；鼠标松开、移出按钮均不结束录音。
   useEffect(() => {
     if (!recording) return
-    const stop = () => void finishRecording(false)
     const cancel = (event: KeyboardEvent) => { if (event.key === 'Escape') void finishRecording(true) }
-    document.addEventListener('mouseup', stop)
     document.addEventListener('keydown', cancel)
     return () => {
-      document.removeEventListener('mouseup', stop)
       document.removeEventListener('keydown', cancel)
     }
   }, [recording, finishRecording])
@@ -943,13 +944,13 @@ export default function InputBar() {
               <button
                 type="button"
                 className={`input-bar__speech-btn${recording ? ' is-recording' : ''}`}
-                onMouseDown={(event) => { event.preventDefault(); void handleSpeechStart() }}
-                onMouseLeave={() => { if (recording) void finishRecording(false) }}
-                disabled={disabled || transcribing}
-                title={transcribing ? '正在识别' : recording ? '松开结束' : '按住说话'}
-                aria-label={recording ? '松开结束' : '按住说话'}
+                onClick={() => void handleSpeechToggle()}
+                disabled={(!recording && disabled) || startingRecording || transcribing}
+                title={startingRecording ? '正在打开麦克风' : transcribing ? '正在识别' : recording ? '点击停止录音并转写' : '点击开始录音'}
+                aria-label={startingRecording ? '正在打开麦克风' : transcribing ? '正在识别' : recording ? '点击停止录音并转写' : '点击开始录音'}
+                aria-pressed={recording}
               >
-                {transcribing ? (
+                {startingRecording || transcribing ? (
                   <LoaderCircle size={17} className="input-bar__speech-spin" />
                 ) : (
                   <Mic size={17} />
