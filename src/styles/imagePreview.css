@@ -11,6 +11,8 @@
 .image-preview__dialog {
   display: flex;
   flex-direction: column;
+  width: min(1000px, calc(100vw - 48px));
+  height: min(840px, calc(100vh - 48px));
   max-width: 100%;
   max-height: 100%;
   overflow: hidden;
@@ -21,32 +23,39 @@
 
 .image-preview__header {
   display: flex;
+  flex: none;
   align-items: center;
   min-height: 42px;
-  gap: 16px;
+  gap: 8px;
   padding: 5px 8px 5px 14px;
   color: var(--text);
   font-size: var(--font-sm);
 }
 
-.image-preview__header span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.image-preview__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .image-preview__header button { display: grid; flex: none; width: 28px; height: 28px; place-items: center; border-radius: 5px; color: var(--text-sub); }
-.image-preview__header button:hover { background: var(--bg-hover); color: var(--text); }
+.image-preview__header button:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
+.image-preview__header button:disabled { opacity: 0.4; cursor: default; }
+.image-preview__controls { display: flex; flex: none; align-items: center; gap: 4px; }
+.image-preview__scale { min-width: 42px; text-align: center; font-variant-numeric: tabular-nums; }
+.image-preview__header .image-preview__text-button { width: auto; padding: 0 6px; white-space: nowrap; }
 
 .image-preview__body {
-  display: grid;
-  min-width: min(320px, calc(100vw - 48px));
-  min-height: 160px;
-  place-items: center;
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   overflow: auto;
+  overscroll-behavior: contain;
+  touch-action: none;
   background: var(--bg-mantle);
   color: var(--text-sub);
   font-size: var(--font-sm);
 }
 
-.image-preview__body img {
-  display: block;
-  max-width: calc(100vw - 48px);
-  max-height: calc(100vh - 90px);
-  object-fit: contain;
-}
+.image-preview__canvas { display: grid; place-items: center; min-width: 100%; min-height: 100%; }
+.image-preview__body img { display: block; max-width: none; max-height: none; user-select: none; }
+.image-preview__body.is-pannable { cursor: grab; }
+.image-preview__body.is-dragging { cursor: grabbing; }
+.image-preview__placeholder { display: grid; height: 100%; place-items: center; }
+.image-preview__hint { flex: none; padding: 6px 12px; text-align: center; color: var(--text-dim); font-size: var(--font-xs); }
