@@ -939,8 +939,7 @@ code.process-item__preview { font-family: var(--font-mono); }
 }
 
 .plan-step--completed .plan-step__name {
-  color: var(--text-dim);
-  text-decoration: line-through;
+  color: var(--text);
 }
 
 .plan-step--skipped .plan-step__icon {
@@ -951,7 +950,6 @@ code.process-item__preview { font-family: var(--font-mono); }
 
 .plan-step--skipped .plan-step__name {
   color: var(--text-dim);
-  text-decoration: line-through;
   opacity: 0.75;
 }
 

@@ -173,16 +173,22 @@ class PlanStore:
         )
 
     def finish_plan(self, plan_id: str) -> dict | None:
-        """结束计划；未完成的步骤标记为 skipped，不伪造完成状态。"""
+        """结束计划；只剩最后一步未完成时视为正常收尾标为 completed，
+        否则剩余未完成步骤标记为 skipped。"""
         plan = self.get_plan(plan_id)
         if not plan:
             return None
-        for step in plan["steps"]:
-            if step.get("status") != STEP_COMPLETED:
+        steps = plan["steps"]
+        unfinished = [(i, s) for i, s in enumerate(steps) if s.get("status") != STEP_COMPLETED]
+        if len(unfinished) == 1 and unfinished[0][0] == len(steps) - 1:
+            # 唯一未完成项恰好是最后一步：正常收尾，无需模型再调一次 update。
+            steps[-1]["status"] = STEP_COMPLETED
+        else:
+            for _, step in unfinished:
                 step["status"] = STEP_SKIPPED
         self.db.execute(
             "UPDATE plans SET status = 'completed', steps = ?, updated_at = ? WHERE plan_id = ?",
-            (json.dumps(plan["steps"], ensure_ascii=False), time.time(), plan_id),
+            (json.dumps(steps, ensure_ascii=False), time.time(), plan_id),
         )
         return self.get_plan(plan_id)
 

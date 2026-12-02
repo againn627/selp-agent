@@ -12,8 +12,8 @@ PLAN_ACTIVE = "active"
 PLAN_COMPLETED = "completed"
 PLAN_STOPPED = "stopped"
 
-# 步骤状态：skipped 表示计划提前结束或被跳过的步骤，与 completed 区分，
-# 避免出现“计划已完成但步骤还停在 in_progress”的自相矛盾数据。
+# 步骤状态：skipped 表示计划提前结束时被放弃的剩余步骤，与 completed 区分；
+# finish 时若只剩最后一步未完成，则视为正常收尾标为 completed，而非 skipped。
 STEP_PENDING = "pending"
 STEP_IN_PROGRESS = "in_progress"
 STEP_COMPLETED = "completed"
