@@ -322,10 +322,18 @@ export default function SessionSidebar() {
       danger: true,
       confirmText: '删除',
       onConfirm: async () => {
-        await deleteSession(id)
-        const nextId = useSessionStore.getState().currentSessionId
-        if (nextId) await loadMessages(nextId)
-        else clearBubbles()
+        try {
+          await deleteSession(id)
+          // 与归档一致：当前会话被删后落到可见项目里的会话，
+          // 否则列表会选中隐藏项目的会话，看起来像没刷新。
+          const state = useSessionStore.getState()
+          const next = state.sessions.find((session) => visibleProjects.some((project) => project.hash_id === session.project_id))
+          state.setSessions(state.sessions, next?.id || '')
+          if (next) selectProject(next.project_id)
+          await refreshCurrentChat()
+        } catch (error) {
+          showNotice(error instanceof Error ? error.message : '删除会话失败', 'error')
+        }
       },
     })
   }

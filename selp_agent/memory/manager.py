@@ -895,8 +895,6 @@ class MemoryManager:
             shutil.rmtree(tool_result_dir)
             self.logger.info("清理工具结果: session_id=%s", session_id)
         deleted = self.store.sessions.delete_session(session_id)
-        if deleted and self.events:
-            self.events.detach_session(session_id)
         return deleted
 
     @staticmethod
