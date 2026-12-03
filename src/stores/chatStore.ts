@@ -287,7 +287,9 @@ export const useChatStore = create<ChatState>((set, get) => {
     chat.loading = state.runs.some(run => run.status === 'running') || submitting.has(sessionId)
     chat.hasMoreMessages = state.hasMore
     chat.oldestMessageId = state.messages.find(m => m.id > 0)?.id ?? null
-    chat.statusText = state.error || (state.connection === 'reconnecting' ? '正在恢复连接…' : state.signals.some(signal => signal.type === 'stopping') ? '正在停止…' : chat.loading ? '处理中…' : '就绪')
+    // 压缩中优先显示专门提示：ChatPanel 靠这个文案显示 spinner、InputBar 据此禁用输入。
+    // 双端同步重构时这套状态统一计算漏掉了 compact 分支，导致压缩期间只剩笼统的“处理中…”。
+    chat.statusText = state.error || (state.connection === 'reconnecting' ? '正在恢复连接…' : state.signals.some(signal => signal.type === 'stopping') ? '正在停止…' : state.signals.some(signal => signal.type === 'compact_start') ? '上下文压缩中' : chat.loading ? '处理中…' : '就绪')
     chat.paused = state.signals.some(signal => signal.type === 'paused' && signal.value)
     const queued = state.signals.filter(signal => signal.type === 'supplement_received')
     const local = chat.pendingSupplements.filter(item => !item.confirmed && !queued.some(signal => signal.id === item.remoteId))
