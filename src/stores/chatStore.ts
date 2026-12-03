@@ -314,6 +314,20 @@ export const useChatStore = create<ChatState>((set, get) => {
         sync(sessionId)
       }
       if (event?.type === 'signal' && event.signal.type === 'interaction_updated') window.dispatchEvent(new Event('selp-interactions'))
+      if (event?.type === 'signal' && event.signal.type === 'usage') {
+        // 每次模型调用都会推实测 prompt token：就地刷新底部上下文用量，
+        // 不必等整轮结束或切换会话才去拉一次接口。
+        const prompt = Number(event.signal.prompt_tokens)
+        if (Number.isFinite(prompt) && prompt > 0) {
+          const chat = chatFor(sessionId)
+          const cached = event.signal.cached_tokens
+          chat.contextTokens = prompt
+          chat.contextEstimated = false
+          chat.cacheHitRate = typeof cached === 'number' && Number.isFinite(cached)
+            ? Math.min(1, Math.max(0, cached / prompt)) : null
+          sync(sessionId)
+        }
+      }
       if (event?.type === 'run.upsert' || event?.type === 'snapshot') {
         const ended = state.runs.filter(run => {
           if (run.status === 'running') return false
