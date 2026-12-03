@@ -10,6 +10,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from .config import SKILLS_DIR
+
 _APP_ROOT: Path | None = None
 
 
@@ -38,6 +40,14 @@ def is_self_path(p: Path) -> bool:
         return False
 
 
+def _is_skill_path(p: Path) -> bool:
+    """检查路径是否在 skill 目录内（用户数据，允许文件工具直接读写）。"""
+    try:
+        return p.resolve().is_relative_to(SKILLS_DIR)
+    except (OSError, ValueError):
+        return False
+
+
 def write_blocked(p: Path) -> bool:
-    """检查路径是否禁止写入（自身程序目录只读）。"""
-    return is_self_path(p)
+    """检查路径是否禁止写入（自身程序目录只读，skill 目录例外）。"""
+    return is_self_path(p) and not _is_skill_path(p)

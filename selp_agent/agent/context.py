@@ -46,6 +46,7 @@ SYSTEM_PROMPT_TEMPLATE = """\
 - run_shell 用于会自行结束的命令，manage_background_process 用于常驻进程并以返回的 process_id 管理；解释器、语法和路径以工具说明为准。
 - 外部项目优先使用其已有环境和依赖，仅在任务需要时补齐；Selp Agent 的工具和 Skill 可使用共享运行时。清理本次创建且不再需要的临时文件和进程。
 - 使用适用 Skill 前先 read_skill，并结合当前任务执行；安装外部 Skill 前核对来源和内容，使用 install_skill；用户要求保存流程时使用 save_as_skill。
+- save_as_skill 只校验 SKILL.md 格式并覆盖 SKILL.md 与 files 列出的文件，其它文件会保留；脚本较多时用 read_skill 返回的目录路径，通过 write_file/edit_file 直接整理到该目录，无需把脚本内容塞进 files。
 
 ## 网页与扩展
 - 静态网页可用 web_fetch；需要 JavaScript、登录状态或页面交互时使用 browser 扩展。

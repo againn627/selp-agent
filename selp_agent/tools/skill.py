@@ -48,14 +48,17 @@ def register_skill_tools(registry: ToolRegistry, memory_manager) -> None:
     registry.register(ToolDef(
         name="save_as_skill",
         description=(
-            "根据当前对话创建或覆盖一个个人 Skill。skill_md 必须包含标准 YAML frontmatter，"
-            "files 可选，用于保存 scripts/、references/ 或 assets/ 下的文件。"
+            "根据当前对话创建或更新一个个人 Skill，并校验 SKILL.md 格式。"
+            "skill_md 必须包含标准 YAML frontmatter。只覆盖 SKILL.md 和 files 中列出的文件，"
+            "其它已有文件（如 scripts/）会保留，不会清空；不传 files 表示只改 SKILL.md。"
+            "脚本较多时不必把内容塞进 files：先用 read_skill 拿到 skill 目录路径，"
+            "再用 write_file/edit_file 直接写入该目录即可。"
         ),
         parameters={
             "type": "object",
             "properties": {
                 "skill_md": {"type": "string", "description": "完整 SKILL.md 内容"},
-                "files": {"type": "object", "description": "相对 Skill 根目录的附加文件内容"},
+                "files": {"type": "object", "description": "本次要新增或更新的文件，键为相对 Skill 根目录的路径，值为文件内容；未列出的已有文件保持不变"},
             },
             "required": ["skill_md"],
             "additionalProperties": False,
@@ -65,7 +68,11 @@ def register_skill_tools(registry: ToolRegistry, memory_manager) -> None:
 
     registry.register(ToolDef(
         name="read_skill",
-        description="读取指定 Skill 的完整 SKILL.md 和元数据，用于执行或修改前了解流程。",
+        description=(
+            "读取指定 Skill 的完整 SKILL.md 和元数据，用于执行或修改前了解流程。"
+            "返回 path 是该 Skill 目录的绝对路径，可用 write_file/edit_file/list_files "
+            "直接增删改其中的脚本文件。"
+        ),
         parameters={
             "type": "object",
             "properties": {"skill_name": {"type": "string"}},

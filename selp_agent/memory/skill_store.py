@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import re
 import shutil
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from ..config import USER_DATA_DIR
+from ..config import SKILLS_DIR
 from ..logging_utils import get_logger
 
 
@@ -31,7 +30,7 @@ class SkillFileStore:
     """读取、创建和安装包含 SKILL.md 的标准 Skill 目录。"""
 
     def __init__(self, root: str | None = None):
-        self.root = Path(root or USER_DATA_DIR / "skills").expanduser().resolve()
+        self.root = Path(root or SKILLS_DIR).expanduser().resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.logger = get_logger("selp_agent.memory.skill_store")
         self._meta: dict[str, SkillMeta] = {}
@@ -58,7 +57,10 @@ class SkillFileStore:
 
     @staticmethod
     def _read_metadata(skill_md: Path) -> dict[str, str]:
-        content = skill_md.read_text(encoding="utf-8")
+        return SkillFileStore._parse_metadata(skill_md.read_text(encoding="utf-8"))
+
+    @staticmethod
+    def _parse_metadata(content: str) -> dict[str, str]:
         if not content.startswith("---"):
             raise ValueError("SKILL.md 必须以 YAML frontmatter 开始")
         parts = content.split("---", 2)
@@ -119,20 +121,33 @@ class SkillFileStore:
         return self._meta_result(self._install_directory(Path(source_dir).expanduser().resolve()))
 
     def save(self, skill_md: str, files: dict[str, str] | None = None) -> dict[str, str]:
-        """保存对话生成的 Skill，并返回其元数据。"""
-        temp_dir = Path(tempfile.mkdtemp(prefix="skill-", dir=str(self.root)))
-        try:
-            (temp_dir / "SKILL.md").write_text(skill_md, encoding="utf-8")
-            for relative_name, content in (files or {}).items():
-                relative = self._safe_relative_path(relative_name)
-                if relative == Path("SKILL.md"):
-                    raise ValueError("files 不能覆盖根目录的 SKILL.md")
-                target = temp_dir / relative
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(content, encoding="utf-8")
-            return self._meta_result(self._install_directory(temp_dir))
-        finally:
-            shutil.rmtree(temp_dir, ignore_errors=True)
+        """保存对话生成的 Skill，并返回其元数据。
+
+        只覆盖 SKILL.md 与 files 中列出的文件，其它已有文件（如 scripts/）原样保留；
+        批量整理脚本应改用文件工具直接写入 get_by_name 返回的目录。整体重建会清空
+        既有脚本，已废弃。enabled 状态也保持不变，不因保存而重新启用已禁用的 skill。
+        """
+        data = self._parse_metadata(skill_md)
+        destination = self.root / data["name"]
+        # 先校验所有文件路径，避免写到一半才失败。
+        prepared: list[tuple[Path, str]] = []
+        for relative_name, content in (files or {}).items():
+            relative = self._safe_relative_path(relative_name)
+            if relative == Path("SKILL.md"):
+                raise ValueError("files 不能覆盖根目录的 SKILL.md")
+            prepared.append((destination / relative, content))
+        destination.mkdir(parents=True, exist_ok=True)
+        (destination / "SKILL.md").write_text(skill_md, encoding="utf-8")
+        for target, content in prepared:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        meta = SkillMeta(
+            name=data["name"], description=data["description"], path=destination,
+            enabled=not (destination / _DISABLED_MARKER).exists(),
+        )
+        self._meta[meta.name] = meta
+        self.logger.info("Skill 已保存: name=%s", meta.name)
+        return self._meta_result(meta)
 
     @staticmethod
     def _meta_result(meta: SkillMeta) -> dict[str, str]:
@@ -155,6 +170,7 @@ class SkillFileStore:
             "name": meta.name,
             "description": meta.description,
             "enabled": meta.enabled,
+            "path": str(meta.path),
             "skill_md": skill_md,
         }
 
