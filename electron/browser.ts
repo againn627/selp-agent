@@ -279,6 +279,11 @@ export class BrowserService {
     tab.view.webContents.close()
     tab.renderHost?.destroy()
     if (this.activeId === tab.id) this.activeId = [...this.tabs.keys()].pop() || ''
+    // 接管会话的最后一个标签关闭后，不能留下没有归还入口的暂停状态。
+    const held = this.pausedSession
+    if (held && ![...this.tabs.values()].some(t => held === '*' || t.sessionId === held)) {
+      this.control('resume', held)
+    }
     this.layout(this.bounds)
     this.publish()
   }

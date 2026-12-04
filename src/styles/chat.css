@@ -566,6 +566,11 @@
   background: color-mix(in srgb, var(--red) 8%, transparent);
 }
 
+.turn-error__retry:disabled { opacity: .6; cursor: default; }
+.turn-error--warning { border-color: #e5dfd0; background: #fffaf0; color: #80652f; }
+.turn-error--warning .turn-error__retry { border-color: #dfd3b8; color: inherit; }
+.turn-error--warning .turn-error__retry:hover:not(:disabled) { background: #f8efd9; }
+
 .process-step-group__summary {
   display: flex;
   align-items: center;

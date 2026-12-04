@@ -9,6 +9,8 @@ import ChatBubble, { ToolActionLabel, countToolFailures, extensionOperation } fr
 import ChangeReview from './ChangeReview'
 import InteractionForms from './InteractionForms'
 import InputBar from './InputBar'
+import BrowserControlNotice from './BrowserControlNotice'
+import TaskNotice from './TaskNotice'
 import * as api from '@/services/api'
 import { runStatusForMessage, type RunInfo } from '@/stores/chatStore'
 import { runPresentation } from '../../shared/runPresentation'
@@ -263,7 +265,7 @@ function buildTurnUnits(segments: TurnSegment[]): TurnUnit[] {
  * 一轮对话只有一个状态标题：状态、用时、总步骤都按整轮算，
  * 补充只把这一轮切成几段过程，不再各自冒出第二个“已完成”。
  */
-function TurnProcess({ segments, active, paused, runStatus, usage, startedAt, completedAt, canFork, onFork, canRetry, onRetry }: {
+function TurnProcess({ segments, active, paused, runStatus, usage, startedAt, completedAt, canFork, onFork, canRetry, onRetry, showBrowserNotice }: {
   segments: TurnSegment[]
   active: boolean
   paused: boolean
@@ -275,6 +277,7 @@ function TurnProcess({ segments, active, paused, runStatus, usage, startedAt, co
   canFork: boolean
   onFork: (messageId: number) => void
   canRetry: boolean
+  showBrowserNotice: boolean
   onRetry: () => void
 }) {
   // 过程默认收起，但只有后端 run 权威终态为 completed 才收：运行中、停止、失败都保持展开，
@@ -337,6 +340,14 @@ function TurnProcess({ segments, active, paused, runStatus, usage, startedAt, co
     if (end && end >= startedAt) elapsed = formatElapsed(end - startedAt)
   }
   const stateLabel = runPresentation(runStatus, paused).label
+  const terminalNotice = !active && (canRetry || (runStatus?.status === 'error' && errorText)) ? (
+    <TaskNotice text={errorText || (runStatus?.status === 'cancelled' ? '任务已停止，可以继续。' : '这一轮没有正常结束，可以重试继续。')}
+      action={canRetry ? {
+        label: runStatus?.status === 'cancelled' ? '继续' : '重试',
+        onClick: onRetry,
+        title: '沿本轮上下文继续执行未完成的任务',
+      } : undefined} />
+  ) : null
 
   return (
     <>
@@ -387,14 +398,7 @@ function TurnProcess({ segments, active, paused, runStatus, usage, startedAt, co
           </Fragment>
         )
       })}
-      {!active && (canRetry || (runStatus?.status === 'error' && errorText)) && (
-        <div className="turn-error" role="status">
-          <span className="turn-error__text">{errorText || (runStatus?.status === 'cancelled' ? '任务已停止，可以继续。' : '这一轮没有正常结束，可以重试继续。')}</span>
-          {canRetry && (
-            <button type="button" className="turn-error__retry" onClick={onRetry} title="沿本轮上下文继续执行未完成的任务">{runStatus?.status === 'cancelled' ? '继续' : '重试'}</button>
-          )}
-        </div>
-      )}
+      {showBrowserNotice ? <BrowserControlNotice fallback={terminalNotice} /> : terminalNotice}
     </>
   )
 }
@@ -460,6 +464,7 @@ const TurnSection = memo(function TurnSection({
         canFork={!active}
         onFork={onFork}
         canRetry={canRetry}
+        showBrowserNotice={isLastTurn}
         onRetry={onRetry}
       />
       {turn.user?.message_id && change && <ChangeReview sessionId={sessionId} summary={change} />}
