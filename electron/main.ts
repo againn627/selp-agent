@@ -486,6 +486,11 @@ function setupIPC(): void {
     if (event.sender !== mainWindow?.webContents || !/^https?:\/\//i.test(url)) throw new Error('无法打开此地址')
     await shell.openExternal(url)
   })
+  ipcMain.handle('workspace:open-file', async (event, filePath: string) => {
+    if (event.sender !== mainWindow?.webContents || typeof filePath !== 'string' || !path.isAbsolute(filePath) || !existsSync(filePath) || !statSync(filePath).isFile()) throw new Error('文件不存在')
+    const error = await shell.openPath(filePath)
+    if (error) throw new Error(error)
+  })
   ipcMain.handle('workspace:reveal-file', (event, filePath: string) => {
     if (event.sender !== mainWindow?.webContents || !path.isAbsolute(filePath) || !existsSync(filePath)) throw new Error('文件不存在')
     shell.showItemInFolder(filePath)

@@ -16,6 +16,8 @@ interface ElectronAPI {
   browserCommand: (tool: string, args: unknown, projectId: string, sessionId: string) => Promise<unknown>
   browserControl: (action: 'takeover' | 'resume' | 'stop', sessionId?: string) => Promise<BrowserState>
   onBrowserState: (callback: (state: BrowserState) => void) => () => void
+  onBrowserZoom: (callback: (zoom: import('../../shared/browserViewport').BrowserPreviewZoom) => void) => () => void
+  onBrowserPan: (callback: (pan: import('../../shared/browserViewport').BrowserPreviewPan) => void) => () => void
 
   apiGet: (endpoint: string) => Promise<any>
   apiPost: (endpoint: string, body: unknown) => Promise<any>
@@ -30,6 +32,7 @@ interface ElectronAPI {
   getBackendUrl: () => Promise<string>
   openExternal: (url: string) => Promise<void>
   openWorkspaceExternal: (url: string) => Promise<void>
+  openWorkspaceFile: (path: string) => Promise<void>
   revealWorkspaceFile: (path: string) => Promise<void>
   onCopyContextMenu: (callback: (menu: CopyContextMenuData) => void) => () => void
   copyContext: (id: string, kind: 'text' | 'image') => Promise<void>

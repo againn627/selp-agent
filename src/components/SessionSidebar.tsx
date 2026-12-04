@@ -660,7 +660,7 @@ export default function SessionSidebar() {
             <ChevronRight className={`sidebar-project__chevron ${projectsCollapsed ? '' : 'sidebar-project__chevron--open'}`} size={13} />
             <span>项目</span>
           </button>
-          <button className="sidebar__search-btn" onClick={openSearch} title="搜索会话（Ctrl+K）" aria-label="搜索会话">
+          <button className="sidebar__search-btn" onClick={openSearch} title="搜索会话（Ctrl+`）" aria-label="搜索会话">
             <Search size={14} strokeWidth={1.9} />
           </button>
         </div>

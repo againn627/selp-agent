@@ -1,6 +1,8 @@
 export interface ViewportSize { width: number; height: number }
 export type PreviewPreset = 'auto' | 'desktop' | 'mobile'
-export interface BrowserPreviewLayout { viewport: ViewportSize }
+export interface BrowserPreviewLayout { viewport: ViewportSize; scale: number; offset: { x: number; y: number } }
+export interface BrowserPreviewZoom { tabId: string; direction: 'in' | 'out' | 'reset' }
+export interface BrowserPreviewPan { tabId: string; gesture: import('./previewPan').PreviewPanGesture }
 export interface PreviewBounds extends ViewportSize { x: number; y: number }
 
 export const DESKTOP_VIEWPORT: ViewportSize = { width: 1440, height: 900 }
@@ -23,4 +25,12 @@ export function clippedPreviewBounds(area: PreviewBounds, panel: PreviewBounds):
 
 export function previewScale(viewport: ViewportSize, available: ViewportSize): number {
   return Math.min(1, available.width / viewport.width, available.height / viewport.height)
+}
+
+/** Keep the same page coordinate under the zoom anchor, allowing centered previews. */
+export function previewZoomOffset(length: number, available: number, scale: number, next: number, scroll: number, anchor: number) {
+  const oldSize = Math.max(available, length * scale)
+  const newSize = Math.max(available, length * next)
+  const coordinate = (scroll + anchor - (oldSize - length * scale) / 2) / scale
+  return Math.max(0, Math.min(newSize - available, coordinate * next + (newSize - length * next) / 2 - anchor))
 }

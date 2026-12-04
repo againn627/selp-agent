@@ -1,7 +1,9 @@
-import { BrowserWindow, View, WebContentsView, ipcMain, nativeImage, type NativeImage, type Rectangle } from 'electron'
+import { BrowserWindow, View, WebContentsView, ipcMain, nativeImage, type NativeImage, type Rectangle, type WebContents } from 'electron'
 import WebSocket from 'ws'
 import { randomUUID, createHash } from 'crypto'
 import { DESKTOP_VIEWPORT, previewScale, type BrowserPreviewLayout, type ViewportSize } from '../shared/browserViewport'
+import { resolve } from 'path'
+import type { PreviewPanGesture } from '../shared/previewPan'
 
 interface Tab {
   id: string
@@ -14,6 +16,7 @@ interface Tab {
   screenshotId?: string
   screenshotState?: string
   viewport: ViewportSize
+  previewLayout?: BrowserPreviewLayout
   viewportRevision: number
   appliedMetrics?: string
   viewportTask?: Promise<void>
@@ -97,6 +100,23 @@ export class BrowserService {
     if (!this.disposed) this.window.webContents.send('browser:state', this.state())
   }
 
+  pan(sender: WebContents, gesture: PreviewPanGesture) {
+    const tab = this.tabs.get(this.activeId)
+    if (!this.bounds || !tab || tab.inRenderHost || tab.view.webContents !== sender ||
+      !gesture || !['start', 'move', 'end'].includes(gesture.phase) || ![gesture.x, gesture.y].every(Number.isFinite)) return
+    this.window.webContents.send('browser:pan', { tabId: tab.id, gesture })
+  }
+
+  private syncPanState(tab: Tab) {
+    const scale = this.previewScale(tab)
+    const bounds = !tab.inRenderHost && tab.id === this.activeId ? this.bounds : null
+    tab.view.webContents.send('browser:pan-state', {
+      outsideX: !!bounds && tab.viewport.width * scale > bounds.width + 1,
+      outsideY: !!bounds && tab.viewport.height * scale > bounds.height + 1,
+      scale,
+    })
+  }
+
   layout(bounds: Rectangle | null, tabId?: string, preview?: BrowserPreviewLayout) {
     if (this.disposed) return
     const next = bounds && bounds.width > 0 && bounds.height > 0 ? {
@@ -112,7 +132,10 @@ export class BrowserService {
     if (selected && preview && next) {
       const { width, height } = preview.viewport
       if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1 || width > 8192 || height > 8192) throw new Error('页面尺寸无效')
+      if (!Number.isFinite(preview.scale) || preview.scale <= 0 || preview.scale > 8 ||
+        !preview.offset || ![preview.offset.x, preview.offset.y].every(value => Number.isFinite(value) && value >= 0)) throw new Error('页面缩放无效')
       const viewport = { width: Math.round(width), height: Math.round(height) }
+      selected.previewLayout = { viewport, scale: preview.scale, offset: { ...preview.offset } }
       viewportChanged = selected.viewport.width !== viewport.width || selected.viewport.height !== viewport.height
       if (viewportChanged) {
         selected.viewport = viewport
@@ -170,14 +193,15 @@ export class BrowserService {
     const width = Math.round(viewport.width * scale)
     const height = Math.round(viewport.height * scale)
     const bounds = visible ? {
-      x: Math.max(0, Math.floor((this.bounds!.width - width) / 2)),
-      y: 0,
+      x: Math.max(0, Math.floor((this.bounds!.width - width) / 2)) - Math.round(tab.previewLayout?.offset.x || 0),
+      y: Math.max(0, Math.floor((this.bounds!.height - height) / 2)) - Math.round(tab.previewLayout?.offset.y || 0),
       width, height,
     } : { x: 0, y: 0, ...viewport }
     if (!sameBounds(tab.viewBounds, bounds)) {
       tab.view.setBounds(bounds)
       tab.viewBounds = bounds
     }
+    this.syncPanState(tab)
   }
 
   private url(raw: string) {
@@ -188,7 +212,7 @@ export class BrowserService {
 
   private create(projectId: string, sessionId: string) {
     const partition = `persist:browser-${createHash('sha256').update(projectId).digest('hex').slice(0,24)}`
-    const view = new WebContentsView({ webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true } })
+    const view = new WebContentsView({ webPreferences: { partition, preload: resolve(__dirname, 'browser-preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true } })
     const contents = view.webContents
     const tab: Tab = { id: randomUUID(), projectId, sessionId, view, viewport:{...DESKTOP_VIEWPORT},viewportRevision:0 }
     this.tabs.set(tab.id, tab)
@@ -197,6 +221,17 @@ export class BrowserService {
     // 否则并行会话会互相把对方挤下去。
     if (!this.bounds) this.activeId = tab.id
     view.setVisible(false)
+    // Ctrl+滚轮由 Electron 接收，React 宿主收不到原生网页内的 DOM 事件。
+    contents.on('zoom-changed', (_event, direction) => {
+      if (!this.bounds || tab.inRenderHost || tab.id !== this.activeId) return
+      this.window.webContents.send('browser:zoom', { tabId: tab.id, direction })
+    })
+    contents.on('before-input-event', (event, input) => {
+      if (!this.bounds || tab.inRenderHost || tab.id !== this.activeId || input.type !== 'keyDown' || !input.control || input.key !== '1') return
+      event.preventDefault()
+      this.window.webContents.send('browser:zoom', { tabId: tab.id, direction: 'reset' })
+    })
+    contents.on('dom-ready', () => this.syncPanState(tab))
     contents.on('input-event', (_event, input) => {
       const modifiers = (input as typeof input & { _modifiers?: number })._modifiers || 0
       if (modifiers & INPUT_FROM_DEBUGGER) return
@@ -279,7 +314,7 @@ export class BrowserService {
 
   private previewScale(tab: Tab) {
     if (tab.inRenderHost || tab.id !== this.activeId || !this.bounds) return 1
-    return previewScale(tab.viewport, this.bounds)
+    return tab.previewLayout?.scale ?? previewScale(tab.viewport, this.bounds)
   }
 
   private metricsKey(tab: Tab) {
@@ -716,6 +751,7 @@ export class BrowserService {
 }
 
 export function registerBrowserIPC(getService: () => BrowserService | null, getWindow: () => BrowserWindow | null) {
+  ipcMain.on('browser:pan-gesture', (event, gesture: PreviewPanGesture) => getService()?.pan(event.sender, gesture))
   for (const channel of ['state', 'layout', 'command', 'control']) ipcMain.handle(`browser:${channel}`, async (event, ...args) => {
     if (event.sender !== getWindow()?.webContents) throw new Error('无权控制浏览器')
     const service = getService()

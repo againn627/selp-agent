@@ -1,4 +1,6 @@
 import { create } from 'zustand'
+import { useBrowserStore } from './browserStore'
+import { useUIStore } from './uiStore'
 import { useSessionStore } from './sessionStore'
 import { useAppStore } from './appStore'
 import type { BrowserState } from '@/types'
@@ -21,13 +23,14 @@ interface WorkspaceState {
   open: (target: string) => void
   syncBrowser: (state: BrowserState) => void
   close: (id: string) => void
+  closeMany: (ids: string[]) => Promise<void>
   show: () => void
   hide: () => void
   rename: (id: string, title: string) => void
   select: (id: string) => void
 }
 
-export const useWorkspaceStore = create<WorkspaceState>((set) => ({
+export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   tabs: [],
   activeId: null,
   visible: false,
@@ -71,17 +74,41 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
     const activeId = show && newTab ? browser.activeId : existingActive ? state.activeId : sessionTabs[0]?.id || files[0]?.id || null
     return {tabs:[...files,...webTabs], activeId, visible: state.visible || show && (newTab || runningHere)}
   }),
-  close: (id) => set((state) => {
-    const index = state.tabs.findIndex((tab) => tab.id === id)
-    if (index < 0) return state
-    if (state.tabs[index].kind === 'web' && window.electronAPI) {
-      const tab = state.tabs[index]
-      void window.electronAPI.browserCommand('tabs',{action:'close',tab_id:tab.id},useAppStore.getState().currentProjectHashId||'default',useSessionStore.getState().currentSessionId||'').catch(console.error)
+  close: (id) => { void get().closeMany([id]).catch(error => useUIStore.getState().showNotice(String(error), 'error')) },
+  closeMany: async (ids) => {
+    const projectId = useAppStore.getState().currentProjectHashId || 'default'
+    const sessionId = useSessionStore.getState().currentSessionId || ''
+    const owned = new Set(useBrowserStore.getState().tabs
+      .filter(tab => tab.projectId === projectId && tab.sessionId === sessionId).map(tab => tab.id))
+    const before = get()
+    const visibleTabs = before.tabs.filter(tab => tab.kind === 'file' || owned.has(tab.id))
+    const requested = new Set(ids)
+    const targets = visibleTabs.filter(tab => requested.has(tab.id))
+    if (!targets.length) return
+    const closed = new Set<string>()
+    const failed: string[] = []
+    for (const tab of targets) {
+      try {
+        if (tab.kind === 'web' && window.electronAPI) {
+          await window.electronAPI.browserCommand('tabs', { action: 'close', tab_id: tab.id }, projectId, sessionId)
+        }
+        closed.add(tab.id)
+      } catch { failed.push(tab.title) }
     }
-    const tabs = state.tabs.filter((tab) => tab.id !== id)
-    const activeId = state.activeId === id ? tabs[Math.min(index, tabs.length - 1)]?.id || null : state.activeId
-    return { tabs, activeId, visible: tabs.length > 0 && state.visible }
-  }),
+    set(state => {
+      const tabs = state.tabs.filter(tab => !closed.has(tab.id))
+      const currentProject = useAppStore.getState().currentProjectHashId || 'default'
+      const currentSession = useSessionStore.getState().currentSessionId || ''
+      const currentOwned = new Set(useBrowserStore.getState().tabs
+        .filter(tab => tab.projectId === currentProject && tab.sessionId === currentSession).map(tab => tab.id))
+      const remaining = tabs.filter(tab => tab.kind === 'file' || currentOwned.has(tab.id))
+      const previousIndex = Math.max(0, visibleTabs.findIndex(tab => tab.id === before.activeId))
+      const activeId = remaining.some(tab => tab.id === state.activeId) ? state.activeId
+        : remaining[Math.min(previousIndex, remaining.length - 1)]?.id || null
+      return { tabs, activeId, visible: state.visible && remaining.length > 0 }
+    })
+    if (failed.length) throw new Error(`无法关闭页签：${failed.join('、')}`)
+  },
   show: () => set({ visible: true }),
   hide: () => set({ visible: false }),
   rename: (id, title) => set((state) => ({ tabs: state.tabs.map((tab) => tab.id === id ? { ...tab, title } : tab) })),

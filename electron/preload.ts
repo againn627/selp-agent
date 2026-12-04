@@ -36,9 +36,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('browser:state', listener)
     return () => ipcRenderer.removeListener('browser:state', listener)
   },
+  onBrowserZoom: (callback: (zoom: import('../shared/browserViewport').BrowserPreviewZoom) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, zoom: import('../shared/browserViewport').BrowserPreviewZoom) => callback(zoom)
+    ipcRenderer.on('browser:zoom', listener)
+    return () => ipcRenderer.removeListener('browser:zoom', listener)
+  },
+  onBrowserPan: (callback: (pan: import('../shared/browserViewport').BrowserPreviewPan) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, pan: import('../shared/browserViewport').BrowserPreviewPan) => callback(pan)
+    ipcRenderer.on('browser:pan', listener)
+    return () => ipcRenderer.removeListener('browser:pan', listener)
+  },
   getBackendUrl: () => ipcRenderer.invoke('get:backendUrl'),
   openExternal: (url: string) => ipcRenderer.invoke('browser:open-external', url),
   openWorkspaceExternal: (url: string) => ipcRenderer.invoke('workspace:open-external', url),
+  openWorkspaceFile: (path: string) => ipcRenderer.invoke('workspace:open-file', path),
   revealWorkspaceFile: (path: string) => ipcRenderer.invoke('workspace:reveal-file', path),
   onCopyContextMenu: (callback: (menu: unknown) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, menu: unknown) => callback(menu)

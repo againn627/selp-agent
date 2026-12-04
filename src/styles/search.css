@@ -1,4 +1,4 @@
-/* ─── 全局搜索浮层（Ctrl+K / 侧栏搜索按钮）─── */
+/* ─── 全局搜索浮层（Ctrl+反引号 / 侧栏搜索按钮）─── */
 .search-backdrop {
   position: fixed;
   inset: 0;

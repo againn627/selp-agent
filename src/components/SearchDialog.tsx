@@ -17,7 +17,7 @@ const KIND_LABEL: Record<string, string> = {
 }
 
 /**
- * 全局搜索（Ctrl+K）：跨项目搜会话标题、对话内容与工具调用/结果。
+ * 全局搜索（Ctrl+反引号）：跨项目搜会话标题、对话内容与工具调用/结果。
  * 工具消息默认一起搜（常要按命令、报错原文找会话），嫌吵可切到“只搜对话”。
  */
 export default function SearchDialog() {
@@ -58,10 +58,10 @@ export default function SearchDialog() {
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [open, closeSearch])
 
-  // Ctrl+K 唤起：在输入框里打字时也生效，所以用捕获阶段。
+  // Ctrl+反引号唤起：在输入框里打字时也生效，所以用捕获阶段。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key.toLowerCase() !== 'k' || !event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return
+      if (event.code !== 'Backquote' || !event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return
       event.preventDefault()
       if (useUIStore.getState().searchOpen) closeSearch()
       else useUIStore.getState().openSearch()
@@ -71,7 +71,7 @@ export default function SearchDialog() {
   }, [closeSearch])
 
   // 首次搜索前确保拿到后端地址与 token：它们由 initBackendUrl() 填，
-  // 应用初始化未完成就按 Ctrl+K 会带着空 token 发请求，直接被后端 401。
+  // 应用初始化未完成就按快捷键会带着空 token 发请求，直接被后端 401。
   useEffect(() => {
     if (open) void api.initBackendUrl()
   }, [open])

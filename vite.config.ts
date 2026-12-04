@@ -23,7 +23,7 @@ export default defineConfig({
           },
         },
         {
-          entry: 'electron/preload.ts',
+          entry: ['electron/preload.ts', 'electron/browser-preload.ts'],
           onstart(args) { args.reload() },
           vite: {
             build: {
