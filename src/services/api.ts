@@ -1,4 +1,5 @@
 import type { Session, ProviderConfig, ProviderModel, ActiveModel, ProjectConfig, AppConfig, Skill, AppStatus, Message, MemoryOverview, MemoryScope, RuntimeComponentId, RuntimeStatus, CodeBuddyStatus, CodeBuddyCatalogModel, CodeBuddyUsage, ContentPart, ServiceCapability, ServiceConfig, ServiceStatus } from '@/types'
+import type { SkillDetail } from '@/types'
 
 // 用量类型在此重导出，供 chatStore 以 api.Xxx 形式引用。
 export type { UsageRecord, UsageSummary, UsageDaily } from '@/types'
@@ -309,7 +310,7 @@ export function saveMemory(scope: MemoryScope, content: string, projectId = 'def
 export function listSkills(): Promise<{ skills: Skill[] }> {
   return get('/api/skills')
 }
-export function getSkill(name: string): Promise<Skill> {
+export function getSkill(name: string): Promise<SkillDetail> {
   return get(`/api/skills/${name}`)
 }
 export function setSkillEnabled(name: string, enabled: boolean): Promise<{ status: string; enabled: boolean }> {

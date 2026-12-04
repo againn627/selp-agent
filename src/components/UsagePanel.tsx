@@ -1,26 +1,17 @@
 import { agentDisplayName } from '../../shared/agentDisplay'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import '@/styles/usage.css'
 import * as api from '@/services/api'
-import { BarChart3, ChevronDown, ChevronRight, RefreshCw, Layers } from 'lucide-react'
+import { ChevronDown, ChevronRight, RefreshCw, Layers } from 'lucide-react'
 import type { UsageDaily, UsageRecord, UsageScene, UsageSceneStat, UsageSessionStat } from '@/types'
+import UsageChart from './UsageChart'
+import { USAGE_RANGES as RANGE_LABELS, USAGE_SCENES as SCENE_META, usageRangeParams as rangeParams, usagePeriod, type UsageRange as RangeKey } from '@/utils/usageTrend'
 
 /**
  * 设置页「用量」面板：纯 token 统计，无价格。
  * 默认按天趋势 + 场景分布；明细按「会话（标题）→ run（用户输入）」两级下钻；
  * 子 Agent 用量单独成条、缩进显示，汇总到所属 run。
  */
-type RangeKey = 'today' | '7d' | '30d' | 'all'
-
-function localDate(offsetDays = 0): string {
-  const d = new Date()
-  d.setDate(d.getDate() + offsetDays)
-  const y = d.getFullYear()
-  const m = String(d.getMonth() + 1).padStart(2, '0')
-  const day = String(d.getDate()).padStart(2, '0')
-  return `${y}-${m}-${day}`
-}
-
 function fmt(n: number | null | undefined): string {
   return typeof n === 'number' && Number.isFinite(n) ? n.toLocaleString('zh-CN') : '—'
 }
@@ -33,66 +24,17 @@ function rate(cached: number, prompt: number): string {
   return prompt > 0 ? `${Math.round(Math.min(1, cached / prompt) * 100)}%` : '—'
 }
 
-const RANGE_LABELS: Record<RangeKey, string> = {
-  today: '今天', '7d': '近 7 天', '30d': '近 30 天', all: '全部',
-}
-
-const SCENE_META: Record<UsageScene, { label: string; cls: string }> = {
-  chat: { label: '主对话', cls: 'chat' },
-  sub_agent: { label: '子 Agent', cls: 'sub' },
-  title: { label: '标题生成', cls: 'title' },
-  compact: { label: '上下文压缩', cls: 'compact' },
-}
-
-function rangeParams(key: RangeKey): { date_from?: string; date_to?: string } {
-  if (key === 'today') return { date_from: localDate(), date_to: localDate() }
-  if (key === '7d') return { date_from: localDate(-6), date_to: localDate() }
-  if (key === '30d') return { date_from: localDate(-29), date_to: localDate() }
-  return {}
-}
-
 function sceneOf(s: string): UsageScene {
   return (['chat', 'sub_agent', 'title', 'compact'] as string[]).includes(s) ? s as UsageScene : 'chat'
 }
 
-/** 每日 token 趋势柱状图：输入/输出堆叠，纯 CSS。 */
-function DailyChart({ days }: { days: UsageDaily[] }) {
-  const sorted = useMemo(() => [...days].sort((a, b) => a.day.localeCompare(b.day)), [days])
-  const max = Math.max(1, ...sorted.map(d => d.prompt_tokens + d.completion_tokens))
-  if (!sorted.length) return null
-  return (
-    <div className="usage-chart">
-      <div className="usage-chart__head">
-        <span className="usage-chart__title"><BarChart3 size={14} strokeWidth={1.8} /> 每日用量趋势</span>
-        <span className="usage-chart__legend"><i className="usage-chart__dot usage-chart__dot--in" />输入<i className="usage-chart__dot usage-chart__dot--out" />输出</span>
-      </div>
-      <div className="usage-chart__plot">
-        {sorted.map((d) => {
-          const total = d.prompt_tokens + d.completion_tokens
-          const inH = (d.prompt_tokens / max) * 100
-          const outH = (d.completion_tokens / max) * 100
-          return (
-            <div className="usage-chart__col" key={d.day}>
-              <span className="usage-chart__value">{total > 0 ? fmt(total) : ''}</span>
-              <div className="usage-chart__bars" title={`${d.day}　输入 ${fmt(d.prompt_tokens)}　输出 ${fmt(d.completion_tokens)}　共 ${fmt(total)} tok`}>
-                <div className="usage-chart__bar usage-chart__bar--out" style={{ height: `${outH}%` }} />
-                <div className="usage-chart__bar usage-chart__bar--in" style={{ height: `${inH}%` }} />
-              </div>
-              <span className="usage-chart__label">{d.day.slice(5)}</span>
-            </div>
-          )
-        })}
-      </div>
-    </div>
-  )
-}
-
 /** 场景分布条：四类场景全展示（含 0），点击某行筛选下方明细，再点取消。 */
-function SceneBars({ stats, total, activeScene, onSelect }: {
+function SceneBars({ stats, total, activeScene, onSelect, period }: {
   stats: UsageSceneStat[]
   total: number
   activeScene: UsageScene | null
   onSelect: (scene: UsageScene | null) => void
+  period: string
 }) {
   // 后端只返回有数据的场景；补齐四类固定场景，保证占比视图稳定、无数据的场景也可见。
   const sumBy = useMemo(() => {
@@ -106,7 +48,7 @@ function SceneBars({ stats, total, activeScene, onSelect }: {
   return (
     <div className="usage-scenes">
       <div className="usage-panel__subsection">
-        <Layers size={14} strokeWidth={1.8} /> 用量构成
+        <Layers size={14} strokeWidth={1.8} /> {period}用量构成
         <span className="usage-panel__hint">按场景{activeScene ? ' · 已筛选，点同一项取消' : ' · 点击筛选明细'}</span>
       </div>
       <div className="usage-scenes__list">
@@ -134,8 +76,14 @@ function SceneBars({ stats, total, activeScene, onSelect }: {
 }
 
 export default function UsagePanel() {
-  const [range, setRange] = useState<RangeKey>('today')
+  const [range, setRange] = useState<RangeKey>('overview')
   const [days, setDays] = useState<UsageDaily[]>([])
+  const [trendDays, setTrendDays] = useState<UsageDaily[]>([])
+  const [refreshKey, setRefreshKey] = useState(0)
+  const requestVersion = useRef(0)
+  const currentRange = useRef(range)
+  currentRange.current = range
+  const period = usagePeriod(range)
   const [scenes, setScenes] = useState<UsageSceneStat[]>([])
   const [sessions, setSessions] = useState<UsageSessionStat[]>([])
   const [loading, setLoading] = useState(false)
@@ -149,38 +97,52 @@ export default function UsagePanel() {
   const [error, setError] = useState('')
 
   const load = useCallback(async () => {
+    const version = ++requestVersion.current
+    const current = () => version === requestVersion.current && currentRange.current === range
     setLoading(true)
     setError('')
-    const rp = rangeParams(range)
+    setDays([])
+    setTrendDays([])
+    setScenes([])
+    setSessions([])
+    setExpandedSession(null)
+    setSessionRuns({})
+    setLoadingSession(null)
+    setDetail(null)
+    const now = new Date()
+    const rp = rangeParams(range, now)
+    const trendParams = rangeParams(range === 'overview' ? '7d' : range, now)
     try {
       const [d, sc, se] = await Promise.all([
-        api.getUsageDaily(rp), api.getUsageScenes(rp), api.getUsageSessions(rp),
+        api.getUsageDaily(trendParams), api.getUsageScenes(rp), api.getUsageSessions(rp),
       ])
-      setDays(d.days)
+      if (!current()) return
+      setDays(range === 'overview' ? d.days.filter(day => day.day === rp.date_from) : d.days)
+      setTrendDays(d.days)
       setScenes(sc.scenes)
       setSessions(se.sessions)
-      setExpandedSession(null)
-      setSessionRuns({})
-      setSceneRecords([])
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载用量统计失败')
+      if (current()) setError(err instanceof Error ? err.message : '加载用量统计失败')
     } finally {
-      setLoading(false)
+      if (current()) setLoading(false)
     }
   }, [range])
 
   const loadSessionRuns = useCallback(async (sessionId: string) => {
     if (sessionRuns[sessionId]) return
+    const version = requestVersion.current
+    const current = () => version === requestVersion.current && currentRange.current === range
     setLoadingSession(sessionId)
     const rp = rangeParams(range)
     try {
       const res = await api.getUsageRecords({ ...rp, session_id: sessionId, page: 1, page_size: 500 })
+      if (!current()) return
       // 按 run 分组：chat 记录带出归属它的 sub_agent，形成两级。
       setSessionRuns(prev => ({ ...prev, [sessionId]: res.records }))
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载会话明细失败')
+      if (current()) setError(err instanceof Error ? err.message : '加载会话明细失败')
     } finally {
-      setLoadingSession(null)
+      if (current()) setLoadingSession(value => value === sessionId ? null : value)
     }
   }, [sessionRuns, range])
 
@@ -189,11 +151,15 @@ export default function UsagePanel() {
     void loadSessionRuns(sessionId)
   }, [loadSessionRuns])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    void load()
+    return () => { requestVersion.current++ }
+  }, [load, refreshKey])
 
   // 选中场景时加载该场景的扁平明细（跨会话）。
   useEffect(() => {
-    if (!sceneFilter) return
+    setSceneRecords([])
+    if (!sceneFilter) { setLoadingScene(false); return }
     let cancelled = false
     setLoadingScene(true)
     const rp = rangeParams(range)
@@ -202,7 +168,7 @@ export default function UsagePanel() {
       .catch((err) => { if (!cancelled) setError(err instanceof Error ? err.message : '加载场景明细失败') })
       .finally(() => { if (!cancelled) setLoadingScene(false) })
     return () => { cancelled = true }
-  }, [sceneFilter, range])
+  }, [sceneFilter, range, refreshKey])
 
   const summary = useMemo(() => {
     const prompt = days.reduce((s, d) => s + d.prompt_tokens, 0)
@@ -226,33 +192,34 @@ export default function UsagePanel() {
   return (
     <div className="settings-section usage-panel">
       <div className="section-header">
-        <span className="section-header__title">Token 用量</span>
+        <span className="section-header__title">Token 用量 · {period}</span>
         <div className="usage-panel__range" role="group" aria-label="时间范围">
           {(Object.keys(RANGE_LABELS) as RangeKey[]).map((key) => (
             <button key={key} className={`usage-range-btn ${range === key ? 'usage-range-btn--active' : ''}`}
+              aria-pressed={range === key}
               onClick={() => setRange(key)}>{RANGE_LABELS[key]}</button>
           ))}
           <button className="usage-refresh-btn" title="刷新" aria-label="刷新" disabled={loading}
-            onClick={() => void load()}><RefreshCw size={14} className={loading ? 'usage-refresh-btn--spin' : ''} /></button>
+            onClick={() => setRefreshKey(value => value + 1)}><RefreshCw size={14} className={loading ? 'usage-refresh-btn--spin' : ''} /></button>
         </div>
       </div>
       {error && <div className="general-message general-message--error">{error}</div>}
 
       <div className="usage-summary-grid">
-        <div className="usage-stat usage-stat--primary"><span className="usage-stat__label">总 token</span><span className="usage-stat__value">{fmt(summary.total)}</span></div>
-        <div className="usage-stat"><span className="usage-stat__label">输入</span><span className="usage-stat__value">{fmt(summary.prompt)}</span></div>
-        <div className="usage-stat"><span className="usage-stat__label">输出</span><span className="usage-stat__value">{fmt(summary.completion)}</span></div>
-        <div className="usage-stat"><span className="usage-stat__label">缓存命中率</span><span className="usage-stat__value">{rate(summary.cached, summary.prompt)}</span></div>
-        <div className="usage-stat"><span className="usage-stat__label">对话轮数</span><span className="usage-stat__value">{fmt(summary.rounds)}</span></div>
+        <div className="usage-stat usage-stat--primary"><span className="usage-stat__label">总 token</span><span className="usage-stat__value">{loading ? '…' : fmt(summary.total)}</span></div>
+        <div className="usage-stat"><span className="usage-stat__label">输入</span><span className="usage-stat__value">{loading ? '…' : fmt(summary.prompt)}</span></div>
+        <div className="usage-stat"><span className="usage-stat__label">输出</span><span className="usage-stat__value">{loading ? '…' : fmt(summary.completion)}</span></div>
+        <div className="usage-stat"><span className="usage-stat__label">缓存命中率</span><span className="usage-stat__value">{loading ? '…' : rate(summary.cached, summary.prompt)}</span></div>
+        <div className="usage-stat"><span className="usage-stat__label">对话轮数</span><span className="usage-stat__value">{loading ? '…' : fmt(summary.rounds)}</span></div>
       </div>
 
-      <DailyChart days={days} />
-      <SceneBars stats={scenes} total={summary.total} activeScene={sceneFilter} onSelect={setSceneFilter} />
+      <UsageChart days={trendDays} range={range} loading={loading} />
+      <SceneBars stats={scenes} total={summary.total} activeScene={sceneFilter} onSelect={setSceneFilter} period={period} />
 
       {sceneFilter ? (
         <>
           <div className="usage-panel__subsection">
-            {SCENE_META[sceneFilter].label}明细
+            {period} · {SCENE_META[sceneFilter].label}明细
             <span className="usage-panel__hint">
               共 {sceneRecords.length} 条 · 点击场景占比里的同一项可返回会话明细
             </span>
@@ -277,7 +244,7 @@ export default function UsagePanel() {
         </>
       ) : (
         <>
-      <div className="usage-panel__subsection">会话明细 <span className="usage-panel__hint">点击会话展开每一轮；子 Agent 消耗单独列出</span></div>
+      <div className="usage-panel__subsection">{period}会话明细 <span className="usage-panel__hint">点击会话展开每一轮；子 Agent 消耗单独列出</span></div>
       <div className="usage-days">
         {sessions.length === 0 && <div className="usage-days__empty">{loading ? '加载中…' : '暂无数据'}</div>}
         {sessions.map((s) => {

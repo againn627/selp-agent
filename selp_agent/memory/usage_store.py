@@ -216,14 +216,23 @@ class UsageStore:
                    SUM(prompt_tokens)     AS prompt_tokens,
                    SUM(completion_tokens) AS completion_tokens,
                    SUM(cached_tokens)     AS cached_tokens,
-                   SUM(CASE WHEN scene='chat' THEN 1 ELSE 0 END) AS rounds
+                   SUM(CASE WHEN scene='chat' THEN 1 ELSE 0 END) AS rounds,
+                   SUM(CASE WHEN scene='chat' THEN prompt_tokens + completion_tokens ELSE 0 END) AS chat_tokens,
+                   SUM(CASE WHEN scene='sub_agent' THEN prompt_tokens + completion_tokens ELSE 0 END) AS sub_agent_tokens,
+                   SUM(CASE WHEN scene='title' THEN prompt_tokens + completion_tokens ELSE 0 END) AS title_tokens,
+                   SUM(CASE WHEN scene='compact' THEN prompt_tokens + completion_tokens ELSE 0 END) AS compact_tokens
             FROM usage_records
             {clause}
             GROUP BY day ORDER BY day DESC
             """,
             tuple(params),
         )
-        return [dict(row) for row in rows]
+        days = []
+        for row in rows:
+            day = dict(row)
+            day["scenes"] = {name: int(day.pop(f"{name}_tokens") or 0) for name in SCENES}
+            days.append(day)
+        return days
 
     def by_session(
         self,

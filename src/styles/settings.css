@@ -706,61 +706,6 @@ html[data-background='on'] .settings-panel {
 
 .skill-search input::placeholder { color: var(--text-dim); }
 
-.skill-detail {
-  margin-top: 18px;
-  padding-top: 16px;
-  border-top: 1px solid var(--border);
-}
-
-.skill-detail__header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 12px;
-}
-
-.skill-detail__title {
-  color: var(--text);
-  font-size: var(--font-sm);
-  font-weight: 600;
-}
-
-.skill-detail__description {
-  margin-top: 4px;
-  color: var(--text-dim);
-  font-size: var(--font-xs);
-  line-height: 1.5;
-}
-
-.skill-detail__close {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  flex-shrink: 0;
-  border-radius: 4px;
-  color: var(--text-dim);
-}
-
-.skill-detail__close:hover { background: var(--bg-hover); color: var(--text); }
-
-.skill-detail__readme {
-  max-height: 260px;
-  margin: 0;
-  padding: 12px;
-  overflow: auto;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  background: var(--bg-surface1);
-  color: var(--text-sub);
-  font-family: var(--font-sans);
-  font-size: var(--font-base);
-  line-height: 1.75;
-  white-space: pre-wrap;
-}
-
 /* ─── 记忆管理 ─── */
 .memory-auto-toggle {
   display: flex;

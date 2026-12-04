@@ -164,6 +164,7 @@ export interface UsageDaily {
   completion_tokens: number
   cached_tokens: number
   rounds: number
+  scenes: Record<UsageScene, number>
 }
 
 export interface UsageSceneStat {
@@ -397,7 +398,11 @@ export interface Skill {
   name: string
   description: string
   enabled: boolean
-  skill_md?: string
+}
+
+export interface SkillDetail extends Skill {
+  path: string
+  skill_md: string
 }
 
 // ─── Runtime ─────────────────────────────────

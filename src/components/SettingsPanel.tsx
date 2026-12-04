@@ -4,7 +4,7 @@ import { useAppStore } from '@/stores/appStore'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import * as api from '@/services/api'
-import type { MemoryOverview, MemoryScope, ProjectConfig, RuntimeComponentId, RuntimeComponentStatus, RuntimeStatus, Session, Skill } from '@/types'
+import type { MemoryOverview, MemoryScope, ProjectConfig, RuntimeComponentId, RuntimeComponentStatus, RuntimeStatus, Session } from '@/types'
 import { Archive, ArchiveRestore, Brain, Coins, FolderKanban, KeyRound, LoaderCircle, Mic, Server, Settings, Smartphone, Sparkles, Wrench } from 'lucide-react'
 import CredentialSettings from './CredentialSettings'
 import RemoteSettings from './RemoteSettings'
@@ -12,6 +12,7 @@ import SpeechSetup from './SpeechSetup'
 import ProviderSettings from './ProviderSettings'
 import GeneralSettings, { type CloseAction } from './GeneralSettings'
 import UsagePanel from './UsagePanel'
+import SkillsSettings from './SkillsSettings'
 import { useBackgroundStore } from '@/stores/backgroundStore'
 import type { BackgroundConfig } from '@/types'
 
@@ -61,7 +62,7 @@ function formatSessionTime(session: Session): string {
 
 export default function SettingsPanel() {
   const { settingsOpen, settingsTab, closeSettings, setSettingsTab, openProjectDialog, showConfirm, showNotice } = useUIStore()
-  const { projects, currentProjectHashId, skills, config, fetchProjects, fetchSkills, fetchConfig, saveAppConfig, setProjectEnabled, selectProject } = useAppStore()
+  const { projects, currentProjectHashId, config, fetchProjects, fetchConfig, saveAppConfig, setProjectEnabled, selectProject } = useAppStore()
   const currentSessionId = useSessionStore((state) => state.currentSessionId)
   // 设置页项目列表：默认工作区固定最上面，其余按最近活跃（有聊天）倒序，
   // 没聊天的按创建时间先后排在后面。
@@ -76,8 +77,6 @@ export default function SettingsPanel() {
     return (a.created_at ?? 0) - (b.created_at ?? 0)
   }), [projects])
   const refreshContextTokens = useChatStore((state) => state.refreshContextTokens)
-  const [selectedSkill, setSelectedSkill] = useState<Skill | null>(null)
-  const [skillQuery, setSkillQuery] = useState('')
   const [memoryOverview, setMemoryOverview] = useState<MemoryOverview | null>(null)
   const [memoryProjectId, setMemoryProjectId] = useState('')
   const [memoryScope, setMemoryScope] = useState<MemoryTab>('instructions')
@@ -115,12 +114,6 @@ export default function SettingsPanel() {
       .finally(() => { if (!disposed) setArchivedLoading(false) })
     return () => { disposed = true }
   }, [settingsOpen, settingsTab, archivedRefreshKey])
-
-  useEffect(() => {
-    if (settingsOpen && settingsTab === 'skills') {
-      void fetchSkills()
-    }
-  }, [settingsOpen, settingsTab, fetchSkills])
 
   // 打开项目页时刷新一次：最近活跃时间会随对话变化，不能只用启动时的缓存。
   useEffect(() => {
@@ -260,22 +253,6 @@ export default function SettingsPanel() {
     })
   }
 
-  const handleDeleteSkill = (name: string) => {
-    showConfirm({
-      message: `确定要删除技能"${name}"吗？此操作不可撤销。`, danger: true, confirmText: '删除',
-      onConfirm: async () => { await api.deleteSkill(name); await fetchSkills(); setSelectedSkill(null) },
-    })
-  }
-
-  const handleSetSkillEnabled = async (name: string, enabled: boolean) => {
-    await api.setSkillEnabled(name, enabled)
-    await fetchSkills()
-    if (selectedSkill?.name === name) {
-      setSelectedSkill((skill) => skill ? { ...skill, enabled } : null)
-    }
-  }
-
-  const handleViewSkill = async (name: string) => setSelectedSkill(await api.getSkill(name))
   const handleSaveMemory = async (scope: MemoryScope) => {
     if (memorySaving !== null || memoryLoading || !memoryOverview) return
     setMemorySaving(scope)
@@ -432,9 +409,6 @@ export default function SettingsPanel() {
       onConfirm: () => { void handleInstallRuntime(component.id, true) },
     })
   }
-  const query = skillQuery.trim().toLocaleLowerCase()
-  const filteredSkills = skills.filter((skill) => !query || `${skill.name} ${skill.description}`.toLocaleLowerCase().includes(query))
-
   return (
     <>
       <div className="settings-overlay" onClick={closeSettings} />
@@ -459,7 +433,7 @@ export default function SettingsPanel() {
             })}
           </nav>
 
-          <div className="settings-panel__body">
+          <div className={`settings-panel__body${settingsTab === 'skills' ? ' settings-panel__body--skills' : ''}`}>
           {settingsTab === 'credentials' && <CredentialSettings />}
           {settingsTab === 'remote' && <RemoteSettings />}
           {settingsTab === 'providers' && <ProviderSettings />}
@@ -533,50 +507,7 @@ export default function SettingsPanel() {
             />
           )}
 
-          {settingsTab === 'skills' && (
-            <div className="settings-section">
-              <div className="section-header section-header--skills">
-                <SectionHeading title="技能" count={skills.length} />
-                <label className="skill-search">
-                  <SearchIcon />
-                  <input value={skillQuery} onChange={(event) => setSkillQuery(event.target.value)} placeholder="搜索技能" aria-label="搜索技能" />
-                </label>
-              </div>
-              {skills.length === 0 ? <EmptyState text="暂无技能。" /> : (
-                <>
-                  <div className="settings-list">
-                    {filteredSkills.map((skill) => (
-                      <div key={skill.name} className={`settings-list__item ${selectedSkill?.name === skill.name ? 'settings-list__item--active' : ''} ${skill.enabled ? '' : 'settings-list__item--disabled'}`}>
-                        <StatusDot active={skill.enabled} />
-                        <button className="settings-list__info settings-list__info--button" onClick={() => handleViewSkill(skill.name)}>
-                          <span className="settings-list__title">{skill.name}</span>
-                          <span className="settings-list__description settings-list__description--clamped">{skill.description}</span>
-                        </button>
-                        <div className="settings-list__actions">
-                          <IconButton title={skill.enabled ? '禁用技能' : '启用技能'} onClick={() => handleSetSkillEnabled(skill.name, !skill.enabled)}><PowerIcon /></IconButton>
-                          <IconButton title="查看详情" onClick={() => handleViewSkill(skill.name)}><EyeIcon /></IconButton>
-                          <IconButton title="卸载技能" danger onClick={() => handleDeleteSkill(skill.name)}><TrashIcon /></IconButton>
-                        </div>
-                      </div>
-                    ))}
-                    {filteredSkills.length === 0 && <div className="settings-list__empty">没有匹配的技能</div>}
-                  </div>
-                  {selectedSkill && (
-                    <section className="skill-detail">
-                      <div className="skill-detail__header">
-                        <div>
-                          <div className="skill-detail__title">{selectedSkill.name}</div>
-                          <div className="skill-detail__description">{selectedSkill.description}</div>
-                        </div>
-                        <IconButton title="关闭详情" onClick={() => setSelectedSkill(null)}><CloseIcon /></IconButton>
-                      </div>
-                      {selectedSkill.skill_md && <pre className="skill-detail__readme">{selectedSkill.skill_md}</pre>}
-                    </section>
-                  )}
-                </>
-              )}
-            </div>
-          )}
+          {settingsTab === 'skills' && <SkillsSettings />}
 
           {settingsTab === 'general' && (
             <GeneralSettings
@@ -793,9 +724,6 @@ function IconButton({ title, onClick, danger, disabled, children }: { title: str
 const EditIcon = () => <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M13.5 5.5l5 5M4.75 19.25l3.1-.6L19 7.5a1.4 1.4 0 000-2l-.5-.5a1.4 1.4 0 00-2 0L5.35 16.15l-.6 3.1z" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg>
 const TrashIcon = () => <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M4 7h16M9 7V4.75h6V7M7 7l.75 12.25h8.5L17 7M10 10.5v5M14 10.5v5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg>
 const PowerIcon = () => <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M12 3v9M7.3 5.8a8 8 0 109.4 0" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
-const EyeIcon = () => <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M2.75 12s3.25-5.25 9.25-5.25S21.25 12 21.25 12 18 17.25 12 17.25 2.75 12 2.75 12z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" /><circle cx="12" cy="12" r="2.25" stroke="currentColor" strokeWidth="1.7" /></svg>
-const SearchIcon = () => <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><circle cx="11" cy="11" r="6.5" stroke="currentColor" strokeWidth="1.8" /><path d="M16 16l4 4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
-const CloseIcon = () => <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M2 2l10 10M12 2L2 12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
 const RefreshIcon = () => <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M20 7v5h-5M4 17v-5h5M6.1 8.5A7 7 0 0118.3 7L20 12M4 12l1.7 5A7 7 0 0017.9 15.5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg>
 const SaveIcon = () => <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M5 4h12l2 2v14H5V4zM8 4v6h8V4M8 20v-6h8v6" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" /></svg>
 const DownloadIcon = () => <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M12 3v12M7.5 10.5L12 15l4.5-4.5M5 20h14" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg>
