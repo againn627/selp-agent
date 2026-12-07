@@ -29,7 +29,7 @@ def register_interaction_tools(registry, backend):
         "弹窗底部自带“补充说明”框，fields 不要重复加同类字段。"
         "返回 status(submitted/cancelled)、values(字段值)、note(用户补充，可能为空)；取消时 values 为空，note 当作正式输入处理。"
         "select 须给 options，fields=[] 请求确认，密码字段值会返回。"
-        "所有字段均非必填，用户可留空或直接取消；等待用户最多 3 分钟，超时自动取消。"
+        "所有字段均非必填，用户可留空或直接取消；会一直等待用户提交或取消，不会超时，只有任务被停止时才中断。"
     ),
         {"type": "object", "properties": {"title": {"type": "string", "maxLength": 160}, "message": {"type": "string"}, "fields": {"type": "array", "maxItems": 20, "items": {"type": "object", "properties": {"name": {"type": "string", "minLength": 1}, "label": {"type": "string"}, "type": {"enum": ["text", "textarea", "number", "select", "multiselect", "boolean", "password"]}, "required": {"type": "boolean"}, "options": {"type": "array", "items": {"type": "string"}}}, "required": ["name", "label", "type"], "additionalProperties": False}}}, "required": ["title", "fields"], "additionalProperties": False}, request_user_input))
 

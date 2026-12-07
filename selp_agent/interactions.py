@@ -8,11 +8,6 @@ import uuid
 
 from jsonschema import Draft202012Validator
 
-from .logging_utils import get_logger
-
-# 请求用户输入后等待响应的最大时长；超时自动取消，避免空表单长期阻塞任务。
-USER_INPUT_WAIT_TIMEOUT_SECONDS = 180.0
-
 FIELD_TYPES = {"text", "textarea", "number", "select", "multiselect", "boolean", "password"}
 
 
@@ -83,18 +78,13 @@ class InteractionService:
         emit = context.get("on_event")
         if emit:
             emit({"type": "interaction_updated", "request_id": request_id})
-        deadline = time.monotonic() + USER_INPUT_WAIT_TIMEOUT_SECONDS
+        # 一直等到用户提交/取消，或整个任务被停止；不设超时自动取消。
         try:
             while not context.get("cancelled", {}).get("value"):
                 with self.lock:
                     response = self.responses.pop(request_id, None)
                 if response:
                     return response
-                if time.monotonic() >= deadline:
-                    get_logger("selp_agent.interactions").warning(
-                        "等待用户填写超时(%.0fs): request_id=%s", USER_INPUT_WAIT_TIMEOUT_SECONDS, request_id,
-                    )
-                    return {"status": "cancelled", "values": {}}
                 time.sleep(0.1)
             return {"status": "cancelled", "values": {}}
         finally:
