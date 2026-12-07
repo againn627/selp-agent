@@ -47,6 +47,7 @@ def _resolve_session(session: str, current: str) -> str | None:
 def _tidy(result: dict[str, Any]) -> dict[str, Any]:
     """精简轮次返回：去掉空字段、冗余 ID，时间转可读格式。"""
     for turn in result.get("turns", []):
+        turn.pop("run_id", None)
         turn.pop("mode", None)
         turn.pop("start_message_id", None)
         turn.pop("end_message_id", None)
@@ -91,7 +92,7 @@ def register_history_tools(registry: ToolRegistry, memory, *, exclude_session_id
                           "读当前会话传 session='this'，读其它会话传具体 session_id。")
 
     def _dumps(payload: dict[str, Any]) -> str | ToolResult:
-        text = json.dumps(payload, ensure_ascii=False)
+        text = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
         if len(text) > MAX_RESULT_CHARS:
             return ToolResult.error(
                 f"本次结果 {len(text)} 字符，超过单次上限 {MAX_RESULT_CHARS}；"
@@ -135,6 +136,7 @@ def register_history_tools(registry: ToolRegistry, memory, *, exclude_session_id
             "query": str(query or ""),
             "include_tools": False,
             "offset": offset,
+            "limit": limit,
         }
         if target is None:
             params["exclude_session_id"] = current
@@ -144,24 +146,25 @@ def register_history_tools(registry: ToolRegistry, memory, *, exclude_session_id
             result = chat.search_flat(**params)
         except ValueError as exc:
             return ToolResult.error(str(exc), "INVALID_ARGUMENT")
-        hits = [
-            {
-                "session_id": h["session_id"],
-                "session_title": h.get("session_title", ""),
+        sessions: dict[str, dict[str, Any]] = {}
+        for rank, h in enumerate(result.get("hits", [])[:limit], start=offset + 1):
+            group = sessions.setdefault(h["session_id"], {
+                "session_id": h["session_id"], "title": h.get("session_title", ""), "hits": [],
+            })
+            group["hits"].append({
+                "rank": rank,
                 "message_id": h["message_id"],
                 "anchor_message_id": h.get("turn_message_id", 0),
                 "role": h["role"],
                 "created_at": _timestamp(h["created_at"]),
                 "snippet": h.get("snippet", ""),
-            }
-            for h in result.get("hits", [])[:limit]
-        ]
+            })
         scope = "其它会话" if target is None else ("当前会话" if target == current else f"会话 {target}")
         return _dumps({
-            "mode": "hits", "scope": scope, "total": result["total"], "hits": hits,
+            "mode": "hits", "scope": scope, "total": result["total"], "sessions": list(sessions.values()),
             "next_offset": result.get("next_offset"),
             "hint": "拿 session_id + anchor_message_id 用 read_conversation_turns(session=...) 精读；"
-                    "没命中就换词或把 session 留空搜其它会话。" if hits else
+                    "没命中就换词或把 session 留空搜其它会话。" if sessions else
                     "未命中：换更具体的关键词，或把 session 留空搜其它会话。",
         })
 
@@ -227,7 +230,7 @@ def register_history_tools(registry: ToolRegistry, memory, *, exclude_session_id
     registry.register(ToolDef(
         name="history_search",
         description=(
-            "搜历史会话正文，命中返回约 200 字片段、session_id、message_id 和 anchor_message_id。"
+            "搜历史会话正文，命中按会话分组返回 sessions：每组带 session_id、title，hits 带片段、message_id 和 anchor_message_id；rank 是本次搜索的命中顺序。"
             + ("session 留空搜索其他会话，也可指定搜索命中的 session_id；只能查询其他会话。" if other_sessions_only else
             "session 省略/留空 = 搜其它全部会话（自动排除当前），这是最常用方式——开始时通常不知道 session_id；"
             "session='this' = 只搜当前会话（含压缩前的历史）；session=具体 session_id = 只搜该会话。"

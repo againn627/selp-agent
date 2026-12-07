@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import time
-import uuid
+from ..ids import new_id
 from typing import Any
 
 FORK_TITLE_SUFFIX = " · 分支"
@@ -45,7 +45,7 @@ class SessionStore:
         self.logger = db.logger.getChild("session")
 
     def create_session(self, project_id: str, title: str = "默认会话", model: dict | None = None) -> str:
-        session_id = str(uuid.uuid4())
+        session_id = new_id()
         now = time.time()
         with self.db.transaction() as conn:
             conn.execute("INSERT INTO sessions (id, project_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
@@ -530,7 +530,7 @@ class SessionStore:
         if not rows or int(rows[-1]["id"]) != message_id:
             raise ValueError("分支点必须是该会话中的消息")
 
-        new_session_id = str(uuid.uuid4())
+        new_session_id = new_id()
         title = fork_title(source["title"])
         now = time.time()
         # 与 MemoryManager 写入大结果时用的是同一个目录（默认 USER_DATA_DIR/tool_results）。
@@ -538,7 +538,7 @@ class SessionStore:
         old_dir, new_dir = root / session_id, root / new_session_id
         old_path, new_path = str(old_dir), str(new_dir)
         sub_map = {
-            row["sub_session_id"]: str(uuid.uuid4())
+            row["sub_session_id"]: new_id()
             for row in rows
             if row["sub_session_id"]
         }
@@ -589,7 +589,7 @@ class SessionStore:
                 for row in rows:
                     old_run = row["run_id"]
                     if old_run and old_run not in run_map:
-                        new_run = uuid.uuid4().hex
+                        new_run = new_id()
                         run_map[old_run] = new_run
                         conn.execute("""INSERT INTO runs(id, project_id, session_id, model_id, status, error, started_at, finished_at, attempt_no)
                             SELECT ?, project_id, ?, model_id, CASE WHEN status='running' THEN 'cancelled' ELSE status END,

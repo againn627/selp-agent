@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 import json
 import time
-import uuid
+from .ids import new_id
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -64,7 +64,7 @@ class RunManager:
             if existing and existing in self._runs:
                 raise ValueError("该会话已有正在运行的任务")
             run = RunContext(
-                run_id=resume_run_id or uuid.uuid4().hex,
+                run_id=resume_run_id or new_id(),
                 project=project,
                 session_id=session_id,
                 memory=memory,

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import time
-import uuid
+from ..ids import new_id
 from typing import Any
 
 from ..agent.context import build_context
@@ -26,7 +26,7 @@ class SubMemory:
         self.on_compact_end = None
 
     def create_session(self, parent_session_id: str, agent_type: str, title: str = "") -> str:
-        session_id = str(uuid.uuid4())
+        session_id = new_id()
         now = time.time()
         title = title or f"subagent-{agent_type}-{session_id[:8]}"
         self.store.execute(
