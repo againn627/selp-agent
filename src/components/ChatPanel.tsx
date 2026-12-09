@@ -5,7 +5,7 @@ import { useSessionStore } from '@/stores/sessionStore'
 import { useUIStore } from '@/stores/uiStore'
 import { useNewSessionDraftStore } from '@/stores/newSessionDraftStore'
 import type { ChatBubble as ChatBubbleType } from '@/types'
-import ChatBubble, { ToolActionLabel, countToolFailures, extensionOperation } from './ChatBubble'
+import ChatBubble, { CompactionEvent, ToolActionLabel, countToolFailures, extensionOperation } from './ChatBubble'
 import ChangeReview from './ChangeReview'
 import InteractionForms from './InteractionForms'
 import InputBar from './InputBar'
@@ -200,7 +200,7 @@ function withoutAgentCalls(items: ChatBubbleType[]): ChatBubbleType[] {
 
 /** 步骤数只算过程项，助手正文不算一步。 */
 function countSteps(items: ChatBubbleType[]): number {
-  return items.filter((item) => item.role !== 'assistant').length
+  return items.filter((item) => item.role !== 'assistant' && item.role !== 'compaction').length
 }
 
 /** 把一段过程按“连续步骤 / 单条消息”切开，时间线里消息单独成行。 */
@@ -208,7 +208,7 @@ function groupTimeline(items: ChatBubbleType[]) {
   const segments: Array<{ id: number; message?: ChatBubbleType; steps?: ChatBubbleType[] }> = []
   let pending: ChatBubbleType[] = []
   for (const item of items) {
-    if (item.role === 'assistant') {
+    if (item.role === 'assistant' || item.role === 'compaction') {
       if (pending.length) {
         segments.push({ id: pending[0].id, steps: pending })
         pending = []
@@ -305,6 +305,7 @@ function TurnProcess({ segments, active, paused, runStatus, usage, startedAt, co
   // 这几个派生值原来是渲染期现算：整条时间线每次重渲染都要重新分组建轮、数步骤，
   // 滚一下导航高亮就全量算一遍。segments 来自 memo 化的轮次组件，引用稳定，可以直接缓住。
   const units = useMemo(() => buildTurnUnits(segments), [segments, active])
+  const compactions = useMemo(() => units.flatMap(unit => unit.process || []).flatMap(item => item.compaction ? [item.compaction] : []), [units])
   const { steps, failures, errorText, supplements } = useMemo(() => {
     const processItems = units.flatMap((unit) => unit.process || [])
     return {
@@ -351,16 +352,19 @@ function TurnProcess({ segments, active, paused, runStatus, usage, startedAt, co
 
   return (
     <>
-      {(steps > 0 || errorText) && (
+      {(steps > 0 || errorText || compactions.length > 0) && (
         <div className="process-group">
+          <div className="compact-process-heading">
           <button className="process-group__summary" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
-            <span className="process-group__state">{stateLabel}</span>
+            <span className="process-group__state">{!runStatus && steps === 0 && compactions.length > 0 ? '上下文整理' : stateLabel}</span>
             {elapsed && <span className="process-group__meta">用时 {elapsed}</span>}
             {steps > 0 && <span className="process-group__meta">{steps} 个步骤</span>}
             {supplements > 0 && <span className="process-group__meta">{supplements} 条补充</span>}
             {failures > 0 && <span className="process-item__tool-status process-item__tool-failure">{failures} 个工具失败</span>}
             <ChevronDown className={`process-group__chevron ${expanded ? 'process-group__chevron--open' : ''}`} size={14} aria-hidden="true" />
           </button>
+          {compactions.length > 0 && <CompactionEvent compaction={compactions[compactions.length - 1]} history={compactions} variant="trigger" load={api.getCompaction} />}
+          </div>
         </div>
       )}
       {units.map((unit) => {

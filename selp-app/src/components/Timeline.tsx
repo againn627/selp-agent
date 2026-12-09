@@ -1,3 +1,5 @@
+import { CompactionEvent as SharedCompactionEvent, formatCompactionResult, type CompactionStep, type CompactionViewProps } from '../../../shared/CompactionReview'
+import { getCompaction } from '../api'
 import { agentActionLabel } from '../../../shared/agentDisplay'
 import { ToolDetails } from '../../../shared/ToolDetails'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
@@ -135,7 +137,7 @@ function MessageMeta({ item, canEdit, onEdit, canFork, onFork, minimal, speechEn
 }
 
 /** 单个工具步骤：展开后两端共用参数摘要和结果卡片。 */
-function ToolStep({ item }: { item: TimelineItem }) {
+function ToolStep({ item, rawResult }: { item: TimelineItem; rawResult?: string }) {
   const [open, setOpen] = useState(false)
   const display = toolDisplay(item.toolName)
   const failed = isToolFailed(item.code)
@@ -167,6 +169,7 @@ function ToolStep({ item }: { item: TimelineItem }) {
       {open && hasBody && (
         <div className="step__body step__body--tool">
           <ToolDetails args={item.args} result={item.result} resultChars={item.resultChars} failed={failed} />
+          {rawResult && <details className="compact-review__raw"><summary>原始返回</summary><pre>{rawResult}</pre></details>}
         </div>
       )}
     </li>
@@ -291,11 +294,28 @@ function groupTimeline(items: TimelineItem[]): Array<{ key: string; message?: Ti
   let pending: TimelineItem[] = []
   const flush = () => { if (pending.length) { segments.push({ key: pending[0].key, steps: pending }); pending = [] } }
   for (const item of items) {
-    if (item.kind === 'assistant') { flush(); segments.push({ key: item.key, message: item }) }
+    if (item.kind === 'assistant' || item.kind === 'compaction') { flush(); segments.push({ key: item.key, message: item }) }
     else pending.push(item)
   }
   flush()
   return segments
+}
+
+function renderCompactionStep(step: CompactionStep) {
+  if (step.kind === 'tool') {
+    const formatted = step.result ? formatCompactionResult(step.result.content) : undefined
+    return <ul className="compact-review__native-steps"><ToolStep item={{
+      key: String(step.message.id), kind: 'tool', label: '', text: '', toolName: step.message.tool_name,
+      args: step.message.tool_args == null ? undefined : JSON.stringify(step.message.tool_args),
+      result: formatted?.text, code: step.result?.code, loading: step.message.loading,
+    }} rawResult={formatted?.raw} /></ul>
+  }
+  if (step.kind === 'thinking') return <ul className="compact-review__native-steps"><ThinkingStep item={{ key: String(step.message.id), kind: 'thinking', label: '', text: step.message.content, loading: step.message.loading }} /></ul>
+  return <div className="timeline-message"><MarkdownContent content={step.message.content} /></div>
+}
+
+function CompactionEvent(props: CompactionViewProps) {
+  return <SharedCompactionEvent {...props} renderStep={renderCompactionStep} isToolFailed={isToolFailed} />
 }
 
 /** 子 agent 状态点与文案，与桌面端 SubAgentCard 一致。 */
@@ -331,6 +351,8 @@ function AgentStep({ item }: { item: TimelineItem }) {
       {open && hasDetails && (
         <div className="agent-card__body">
           {children.map((child) => {
+            if (child.kind === 'compaction') return <CompactionEvent key={child.key} compaction={child.compaction!} load={getCompaction} />
+            if (child.kind === 'agent') return <AgentStep key={child.key} item={child} />
             if (child.kind === 'thinking') return <ThinkingStep key={child.key} item={child} />
             if (child.kind === 'assistant') {
               return <div key={child.key} className="agent-card__final"><MarkdownContent content={child.text} /></div>
@@ -361,6 +383,7 @@ function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onRetry, runs
 
   const segments = useMemo(() => segmentTurnBody(turn.body), [turn.body])
   const units = useMemo(() => buildUnits(segments), [segments, running])
+  const compactions = useMemo(() => units.flatMap(unit => unit.process || []).flatMap(item => item.compaction ? [item.compaction] : []), [units])
   const processItems = units.flatMap((u) => u.process || []).filter((it) => isProcess(it.kind))
   const steps = processItems.filter((it) => it.kind !== 'error' && it.kind !== 'status')
   const totalSteps = steps.length
@@ -420,10 +443,11 @@ function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onRetry, runs
       )}
 
       {/* 一个轮次一个状态头：状态 → 用时 → 总步骤数（含补充后）→ 补充数。 */}
-      {(totalSteps > 0 || errorText) && (
+      {(totalSteps > 0 || errorText || compactions.length > 0) && (
         <div className="process-group">
+          <div className="compact-process-heading">
           <button className="process-group__summary" onClick={() => setExpanded((v) => !v)} aria-expanded={expanded}>
-            {state && <span className="process-group__state">{state}</span>}
+            {(state || compactions.length > 0) && <span className="process-group__state">{!runStatus && totalSteps === 0 && compactions.length > 0 ? '上下文整理' : state}</span>}
             {elapsed && <span className="process-group__meta">用时 {elapsed}</span>}
             {totalSteps > 0 && <span className="process-group__meta">{totalSteps} 个步骤</span>}
             {supplementCount > 0 && <span className="process-group__meta">{supplementCount} 条补充</span>}
@@ -431,6 +455,8 @@ function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onRetry, runs
             <Icon name="chevron-down" size={15}
               className={`process-group__chevron ${expanded ? 'process-group__chevron--open' : ''}`} />
           </button>
+          {compactions.length > 0 && <CompactionEvent compaction={compactions[compactions.length - 1]} history={compactions} variant="trigger" load={getCompaction} />}
+          </div>
         </div>
       )}
 
@@ -457,7 +483,9 @@ function TurnBlock({ turn, phase, canEdit, onEdit, isLast, onFork, onRetry, runs
               <div className="process-group__caption">补充后 · {unit.process!.filter((it) => isProcess(it.kind) && it.kind !== 'error' && it.kind !== 'status').length} 个步骤</div>
             )}
             {expanded && timeline.map((seg) => seg.message
-              ? <div key={seg.message.key} className="timeline-message"><MarkdownContent content={seg.message.text} /></div>
+              ? seg.message.kind === 'compaction'
+                ? <CompactionEvent key={seg.message.key} compaction={seg.message.compaction!} load={getCompaction} />
+                : <div key={seg.message.key} className="timeline-message"><MarkdownContent content={seg.message.text} /></div>
               : <StepGroup key={seg.key} items={seg.steps!} />)}
             {unit.answer && (
               <div className="bubble bubble--assistant">

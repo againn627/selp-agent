@@ -11,7 +11,7 @@ function escapeHtml(value: string): string {
 }
 
 /** No metadata, images or media are requested until the user clicks. */
-export function MarkdownContent({ content, className = '' }: { content: string; className?: string }) {
+export function MarkdownContent({ content, className = '', basePath }: { content: string; className?: string; basePath?: string }) {
   const [selected, setSelected] = useState<string | null>(null)
   const html = useMemo(() => {
     const renderer = new marked.Renderer()
@@ -20,7 +20,11 @@ export function MarkdownContent({ content, className = '' }: { content: string; 
     const fileLink = (path: string, label: string) => `<a href="#" class="markdown-file-link" data-desktop-path="${escapeHtml(path)}">${label}</a>`
     renderer.html = token => escapeHtml(token.text)
     renderer.link = token => {
-      const target = workspaceTarget(token.href)
+      let href = token.href
+      if (basePath && !/^[a-z][a-z\d+.-]*:/i.test(href) && !href.startsWith('#')) {
+        try { href = new URL(href.replace(/\\/g, '/'), 'file:///' + encodeURI(basePath.replace(/\\/g, '/'))).href } catch { /* Keep original reference. */ }
+      }
+      const target = workspaceTarget(href)
       const previous = renderingLink
       renderingLink = true
       let label: string
@@ -42,7 +46,7 @@ export function MarkdownContent({ content, className = '' }: { content: string; 
       return `<span>${label}（路径不可用）</span>`
     }
     return marked.parse(normalizeFileLinks(content), { async: false, renderer }) as string
-  }, [content])
+  }, [content, basePath])
   return <>
     <div className={`markdown-body ${className}`.trim()} dangerouslySetInnerHTML={{ __html: html }}
       onClick={event => {

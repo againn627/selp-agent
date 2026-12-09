@@ -489,3 +489,8 @@ export const getUsageRecords = (params: { day?: string; session_id?: string; pro
   const suffix = q.toString()
   return get<{ total: number; page: number; page_size: number; records: import('@/types').UsageRecord[] }>(`/api/usage/records${suffix ? '?' + suffix : ''}`)
 }
+
+export function getCompaction(sessionId: string, id: string) {
+  return req<import('../../shared/CompactionReview').CompactionDetail>(
+    'get', `/api/sessions/${encodeURIComponent(sessionId)}/compactions/${encodeURIComponent(id)}`)
+}

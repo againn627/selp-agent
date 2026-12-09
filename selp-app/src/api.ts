@@ -366,3 +366,8 @@ export function openGlobalEvents(
 export function sessionFetch(path: string, init: RequestInit): Promise<Response> {
   return fetch(endpoint(path), { ...init, headers: { ...init.headers, Authorization: `Bearer ${getToken()}` } })
 }
+
+export function getCompaction(sessionId: string, id: string) {
+  return req<import('../../shared/CompactionReview').CompactionDetail>(
+    'GET', `/api/sessions/${encodeURIComponent(sessionId)}/compactions/${encodeURIComponent(id)}`)
+}

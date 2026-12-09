@@ -13,6 +13,25 @@ export interface SyncMessage {
   sub_agent_messages?: SyncMessage[]
   [key: string]: any
 }
+export interface SyncCompaction {
+  id: string
+  session_id: string
+  sub_session_id?: string | null
+  run_id?: string | null
+  parent_tool_call_id?: string | null
+  anchor_message_id: number
+  source_from_message_id: number
+  source_until_message_id: number
+  status: 'running' | 'completed' | 'failed' | 'stopped'
+  started_at: number
+  finished_at?: number | null
+  summary_path?: string
+  step_count?: number
+  tool_failures?: number
+  context_version_hash?: string | null
+  error?: string | null
+}
+
 export interface SyncRun {
   id: string
   status: string
@@ -29,6 +48,7 @@ export interface SyncEvent {
 }
 export interface ReplicaView {
   messages: SyncMessage[]
+  compactions: SyncCompaction[]
   runs: SyncRun[]
   turns: { id: number; content: string; created_at: number }[]
   signals: Record<string, any>[]
@@ -46,6 +66,7 @@ export class CommandError extends Error {
 export class SessionReplica {
   private messages = new Map<number, SyncMessage>()
   private children = new Map<string, Map<number, SyncMessage>>()
+  private compactions = new Map<string, SyncCompaction>()
   private runs = new Map<string, SyncRun>()
   private turns = new Map<number, { id: number; content: string; created_at: number }>()
   private signals = new Map<string, Record<string, any>>()
@@ -72,7 +93,7 @@ export class SessionReplica {
         && item.id > (m.sub_agent_after_id ?? 0)
         && (m.sub_agent_until_id == null || item.id <= m.sub_agent_until_id)).sort((a, b) => a.id - b.id) } : m
     })
-    return { messages: [...messages, ...[...this.pending.values()].filter(m => !this.messages.has(m.id))], runs: [...this.runs.values()], turns: [...this.turns.values()].sort((a, b) => a.id - b.id),
+    return { compactions: [...this.compactions.values()], messages: [...messages, ...[...this.pending.values()].filter(m => !this.messages.has(m.id))], runs: [...this.runs.values()], turns: [...this.turns.values()].sort((a, b) => a.id - b.id),
       signals: [...this.signals.values()], connection: this.connection, error: this.error,
       hasMore: this.hasMore, seq: this.cursor ?? 0 }
   }
@@ -97,6 +118,7 @@ export class SessionReplica {
     if (event.session_id !== this.sessionId) return
     if (event.type === 'snapshot') {
       if (this.cursor !== null && event.seq < this.cursor) return
+      this.compactions = new Map((event.compactions || []).map((c: SyncCompaction) => [c.id, c]))
       const fresh = event.messages as SyncMessage[]
       const first = fresh[0]?.id ?? 0
       const runs = new Map((event.runs as SyncRun[]).map(run => [run.id, run]))
@@ -131,6 +153,7 @@ export class SessionReplica {
       } else if (event.type === 'history.rewound') {
         ++this.historyEpoch
         const removed = new Set<string>(event.removed_run_ids)
+        for (const [id, c] of this.compactions) if ((!c.sub_session_id && c.anchor_message_id >= event.from_message_id) || (c.run_id && removed.has(c.run_id))) this.compactions.delete(id)
         for (const [id, message] of this.messages) {
           if (id >= event.from_message_id || (message.run_id && removed.has(message.run_id))) {
             this.messages.delete(id)
@@ -147,6 +170,8 @@ export class SessionReplica {
         for (const id of this.turns.keys()) if (id >= event.from_message_id) this.turns.delete(id)
         for (const id of removed) this.runs.delete(id)
         for (const [id, message] of this.pending) if (message.run_id && removed.has(message.run_id)) this.pending.delete(id)
+      } else if (event.type === 'compaction.upsert') {
+        this.compactions.set(event.compaction.id, event.compaction)
       } else if (event.type === 'run.upsert') {
         const run = event.run as SyncRun
         const old = this.runs.get(run.id)

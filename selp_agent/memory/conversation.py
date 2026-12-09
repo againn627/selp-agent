@@ -65,7 +65,7 @@ class ConversationHistory:
                     before_message_id: int | None = None, summary: dict | None = None) -> dict | None:
         """Use only a summary that cannot conceal this task's unextracted messages."""
         if summary is None:
-            summary = self.store.summaries.get_latest_summary(session_id)
+            summary = self.store.compactions.get_latest_summary(session_id)
         boundary = int((summary or {}).get("source_until_message_id", 0))
         if not summary or not summary.get("summary_text") or boundary <= 0:
             return None
@@ -510,7 +510,7 @@ class ConversationHistory:
         只搜人话：工具调用和工具结果的机械输出精度低，需要的细节走 read_turns(mode="full")。
         多个关键词为 OR 匹配，按输入顺序递减加权，命中首个关键词的结果排在前面。
         """
-        summary = self.store.summaries.get_latest_summary(session_id)
+        summary = self.store.compactions.get_latest_summary(session_id)
         scope_end = int((summary or {}).get("source_until_message_id", 0))
         if scope_end <= 0:
             return {"message": "本会话尚未压缩，全部消息仍在上下文中，无需检索历史原文"}

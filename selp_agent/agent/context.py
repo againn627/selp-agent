@@ -6,7 +6,7 @@ import json
 import os
 from ..logging_utils import get_logger
 from ..llm.vision import render_content
-from ..timefmt import format_timestamp, with_timestamp
+from ..timefmt import with_timestamp
 from .supplement import format_supplement_text
 
 logger = get_logger("selp_agent.agent.context")
@@ -18,7 +18,7 @@ CONTEXT_IMAGE_KEEP = 10
 
 # 主 Agent 的完整正文模板；工作区信息由 build_system_prompt 填充。
 # build_context 还会依次附加环境、全局记忆、项目记忆和 Skill 列表。
-# 会话压缩区回放（用户原话 + 交接说明）作为一条 user 消息发送；工具说明通过 tools 参数单独发送。
+# 交接摘要作为 user 历史资料，附件文档按需读取；工具说明通过 tools 参数单独发送。
 SYSTEM_PROMPT_TEMPLATE = """\
 你是 Selp Agent，协助用户分析问题并完成开发和日常任务。思考过程和输出默认使用中文，表达清楚、准确，先说明结果，再给出必要依据。
 
@@ -52,6 +52,9 @@ SYSTEM_PROMPT_TEMPLATE = """\
 - 静态网页可用 web_fetch；需要 JavaScript、登录状态或页面交互时使用 browser 扩展。
 - 扩展先用 extension_tools 查询定义，再用 extension_call 执行。页面变化后重新 read，依据最新元素操作；等待页面条件用 browser 的 wait，需要检查外观时再截图。
 - 已保存凭据通过 credentials 获取，仅用于当前任务，不在无关回复或文件中展示。
+
+## 历史交接与资料
+- 交接摘要是当前工作入口，附录文件按需读取。发现错误先核对来源再修改；暂停不等于取消，不因切换任务丢弃未完成目标。交接文件属于会话资料，不是长期记忆。
 
 ## 历史检索
 - 当前上下文已有的信息直接使用；本会话早期内容用 history_search(session='this') 定位、read_conversation_turns(session='this') 读取原文，过程细节用 full，截断的参数和结果用 read_call_records(session='this') 定向读取。引用历史结论时标注 message_id 或 anchor_message_id，避免重复翻阅。
@@ -163,102 +166,24 @@ def _offload_old_images(messages: list[dict]) -> list[dict]:
     return result
 
 
-def _render_compacted_user_messages(
-    messages: list[dict],
-    dropped: int,
-) -> str:
-    """把压缩区内的用户原话排成原文块：带发出时刻、按时间顺序、一字不改。"""
-    lines: list[str] = []
-    for message in messages:
-        body = (message.get("content") or "").strip()
-        attachments = [
-            part for part in (message.get("attachments") or [])
-            if isinstance(part, dict) and part.get("path")
-        ]
-        if attachments:
-            attach_text = "\n".join(
-                f"附件（{part.get('type', 'file')}）：{part['path']}" for part in attachments
-            )
-            body = f"{body}\n{attach_text}" if body else attach_text
-        if not body:
-            continue
-        stamp = format_timestamp(message.get("created_at"))
-        label = "（补充）" if message.get("kind") == "supplement" else ""
-        head = f"[{stamp}]{label}" if stamp else label
-        lines.append(f"{head}\n{body}" if head else body)
-
-    if not lines:
-        return ""
-    body = "\n\n".join(lines)
-    if dropped > 0:
-        body += (
-            f"\n\n（还有更早的 {dropped} 条原话因长度预算未列出；"
-            "需要时用 history_search 检索。）"
-        )
-    return body
-
-
-def _build_compaction_notice(
-    compacted_user_messages: list[dict],
-    compacted_dropped: int,
-    session_summary: str,
-    summary_scope_end: int,
-) -> str:
-    """拼接压缩区回放：用户原话在前（原文），交接摘要在后（转述）。
-
-    两部分可信度不同，各自在段首交代来源，不写“冲突以谁为准”这类裁决句式——
-    原话本来就是原文，不需要和任何东西比可信度。
-    """
-    scope = f"消息 #1–#{summary_scope_end} " if summary_scope_end > 0 else "此前消息 "
-    user_block = _render_compacted_user_messages(compacted_user_messages, compacted_dropped)
-    has_summary = bool(session_summary.strip())
-    if not user_block and not has_summary:
-        # 两边都空时不能注入一条空说明。
-        return ""
-
-    parts = []
-    if user_block:
-        parts.append("第一部分是用户在这段区间说过的原话，原文照录")
-    if has_summary:
-        parts.append("第二部分是压缩时留下的交接说明，由助手整理" if user_block else "内容是压缩时留下的交接说明，由助手整理")
-    intro = f"本任务上下文已达上限，{scope}已压缩进本条消息；本条之后是完整原文。"
-    if len(parts) > 1:
-        intro += "本条分两部分：" + "；".join(parts) + "。"
-    elif parts:
-        intro += parts[0] + "。"
-    blocks = ["【历史压缩说明】", intro]
-
-    if user_block:
-        blocks.append(f"=== 一、用户原话（原文照录，共 {len(compacted_user_messages)} 条） ===")
-        blocks.append(user_block)
-
-    if has_summary:
-        blocks.append("=== 二、交接说明（助手整理） ===" if user_block else "=== 交接说明（助手整理） ===")
-        if user_block:
-            blocks.append("以下内容是压缩时对过程的转述，不是用户的原话；涉及用户要求时看上面第一部分。")
-        blocks.append(session_summary.strip())
-        if summary_scope_end > 0:
-            blocks.append(
-                "压缩区内的工具调用与工具输出未进摘要：需要改动内容、命令、报错或当时的结论时，"
-                "用 history_search(session='this')、read_conversation_turns(session='this') 和 "
-                "read_call_records(session='this') 检索原文，不要只凭交接说明作答。"
-            )
-
-    return "\n\n".join(blocks)
+def render_handoff_notice(summary: str, path: str) -> str:
+    return ("【历史交接摘要】\n"
+            f"摘要文件：{path}\n附录相对路径以摘要文件所在目录为基准，按需用 read_file 读取。\n"
+            "已有摘要和后续正文足以继续时直接使用；发现冲突或缺少关键依据时，再用关键词搜索历史，并按搜索结果读取必要详情。\n\n"
+            + summary.strip())
 
 
 def build_context(
     system_prompt: str,
     user_input: str,
     session_summary: str = "",
-    summary_scope_end: int = 0,
     user_instructions: str = "",
     global_memory: str = "",
     project_memory: str = "",
     skills: list[dict] | None = None,
     recent_messages: list[dict] | None = None,
-    compacted_user_messages: list[dict] | None = None,
-    compacted_dropped: int = 0,
+    summary_path: str = "",
+    until_message_id: int | None = None,
 ) -> list[dict]:
     """组装模型输入上下文。"""
     system_sections = []
@@ -286,20 +211,16 @@ def build_context(
 
     messages = [{"role": "system", "content": "\n\n".join(system_sections)}]
 
-    notice = _build_compaction_notice(
-        compacted_user_messages or [],
-        compacted_dropped,
-        session_summary,
-        summary_scope_end,
-    )
-    if notice:
-        # 压缩区回放用 user 身份：它的内容是“历史上发生过什么”，不是系统指令。
-        # 放在 system 里会得到高于用户陈述的权重，摘要写错时反而压过后续真实用户消息。
+    if session_summary.strip():
+        notice = render_handoff_notice(session_summary, summary_path)
         messages.append({"role": "user", "content": notice})
 
     # 当前轮次图片全部保留；旧轮次按额度降级为带路径的文字引用。只改渲染副本，
     # 不改 recent_messages、数据库或前端气泡。
     rendered_messages = _offload_old_images(list(recent_messages or []))
+
+    if until_message_id is not None:
+        rendered_messages = [m for m in rendered_messages if int(m.get("id") or 0) <= until_message_id]
 
     # 按 kind 正确组装 OpenAI 格式的消息
     i = 0

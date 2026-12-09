@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import * as api from './api'
 import type { HistoryMessage, Session, TimelineItem, RunInfo } from './types'
 import { normalizeToolName, argsPreview, toolDisplay, toolSummary, isToolFailed } from './tools'
-import { SessionReplica, type ReplicaView } from '../../shared/sessionSync'
+import { SessionReplica, type ReplicaView, type SyncCompaction } from '../../shared/sessionSync'
 
 type Phase = 'idle' | 'loading' | 'streaming' | 'reconnecting' | 'done'
 const DEFAULT_TITLES = ['默认会话', '新会话', '']
@@ -29,11 +29,22 @@ function readToolArg(raw: string, field: string): string {
 }
 
 /** 历史消息转时间线条目；tool_result 按 tool_call_id 合并到对应的 tool 上。 */
-function historyToItems(messages: HistoryMessage[]): TimelineItem[] {
+export function historyToItems(messages: HistoryMessage[], compactions: SyncCompaction[] = []): TimelineItem[] {
   const items: TimelineItem[] = []
   const callIndex = new Map<string, number>()
 
-  for (const m of messages) {
+  const records = [...messages, ...compactions.filter(c => !c.sub_session_id).map(c => ({
+    id: c.anchor_message_id + .5, role: 'assistant', kind: 'compaction', content: '', compaction: c,
+  } as HistoryMessage & { compaction: SyncCompaction }))].sort((a, b) => a.id - b.id)
+  for (const m of records) {
+    if (m.kind === 'compaction') {
+      const c = (m as HistoryMessage & { compaction: SyncCompaction }).compaction
+      items.push({ key: `compaction-${c.id}`, kind: 'compaction', label: '上下文整理', text: '',
+        runId: c.run_id, createdAt: c.started_at, compaction: c, loading: c.status === 'running',
+        agentStatus: c.status === 'completed' ? 'success' : c.status === 'failed' ? 'error' : c.status,
+        agentTask: `消息 #${c.source_from_message_id}～#${c.source_until_message_id}` })
+      continue
+    }
     const key = m.client_request_id ? `request-${m.client_request_id}` : `h-${m.id}`
     if (m.role === 'user') {
       // 补充消息（kind=supplement）也属用户输入，但在执行中追加，标签区分一下。
@@ -67,7 +78,7 @@ function historyToItems(messages: HistoryMessage[]): TimelineItem[] {
           agentTask,
           agentStatus: m.sub_agent_status || 'running',
           loading: m.sub_agent_status === 'running', runId: m.run_id,
-          agentChildren: historyToItems(m.sub_agent_messages || []),
+          agentChildren: historyToItems(m.sub_agent_messages || [], compactions.filter(c => c.sub_session_id === m.sub_session_id && c.parent_tool_call_id === m.tool_call_id).map(c => ({ ...c, sub_session_id: null }))),
           messageId: m.id,
           createdAt: m.created_at,
         })
@@ -169,7 +180,7 @@ export function useTask(options: Options) {
     binding.current?.off()
     const off = replicaFor(sid).subscribe((state: ReplicaView, event) => {
       if (!mounted.current || sessionRef.current !== sid) return
-      const timeline = historyToItems(state.messages as HistoryMessage[])
+      const timeline = historyToItems(state.messages as HistoryMessage[], state.compactions.filter(c => c.sub_session_id || state.messages.some(m => c.run_id ? m.run_id === c.run_id : m.id <= c.anchor_message_id && m.id >= c.source_from_message_id)))
       for (const signal of state.signals) {
         if (signal.type === 'supplement_received') timeline.push({
           key: `request-${signal.id}`, kind: 'user', label: '补充（待生效）', text: signal.text,

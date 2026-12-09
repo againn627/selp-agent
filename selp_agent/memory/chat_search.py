@@ -164,6 +164,7 @@ class ChatSearch:
         size = max(1, min(int(limit), 10))
         start = max(int(offset), 0)
         kinds = CHAT_KINDS + (TOOL_KINDS if include_tools else ())
+        text_expr = "CASE WHEN m.kind='tool_call' THEN COALESCE(m.tool_name,'') || ' ' || COALESCE(m.tool_args_json,'') ELSE COALESCE(m.content,'') END"
         where = [f"m.kind IN ({_placeholders(len(kinds))})"]
         params: list[Any] = list(kinds)
         if session_id:
@@ -193,20 +194,20 @@ class ChatSearch:
             params.extend(ECHO_TOOLS)
         # 计数和分页必须使用同一组关键词条件，避免空页仍提示继续翻页。
         if terms:
-            where.append("(" + " OR ".join("instr(lower(m.content), ?) > 0" for _ in terms) + ")")
+            where.append("(" + " OR ".join(f"instr(lower({text_expr}), ?) > 0" for _ in terms) + ")")
             params.extend(terms)
         condition = " AND ".join(where)
         total = self.store.fetchone(
             f"SELECT COUNT(*) AS n FROM messages m WHERE {condition}", tuple(params),
         )["n"]
-        base = "m.id, m.session_id, m.role, m.kind, m.tool_name, m.created_at, m.content, s.title AS session_title"
+        base = f"m.id, m.session_id, m.role, m.kind, m.tool_name, m.created_at, {text_expr} AS content, s.title AS session_title"
         if terms:
             weights = [(term, len(terms) - index) for index, term in enumerate(terms)]
             score_expr = " + ".join(
-                f"CASE WHEN instr(lower(m.content), ?) > 0 THEN {weight} * {CHAT_SCORE_SQL} ELSE 0 END"
+                f"CASE WHEN instr(lower({text_expr}), ?) > 0 THEN {weight} * {CHAT_SCORE_SQL} ELSE 0 END"
                 for _, weight in weights
             )
-            singles = ["NULLIF(instr(lower(m.content), ?), 0)" for _ in weights]
+            singles = [f"NULLIF(instr(lower({text_expr}), ?), 0)" for _ in weights]
             pos_expr = singles[0] if len(singles) == 1 else "COALESCE(" + ", ".join(singles) + ")"
             rows = self.store.fetchall(
                 f"""SELECT hit.id, hit.session_id, hit.role, hit.kind, hit.tool_name, hit.created_at,
@@ -226,8 +227,8 @@ class ChatSearch:
             )
         else:
             rows = self.store.fetchall(
-                f"""SELECT {base}, substr(m.content, 1, ?) AS snippet, 0 AS has_head,
-                           length(m.content) > ? AS has_tail
+                f"""SELECT {base}, substr({text_expr}, 1, ?) AS snippet, 0 AS has_head,
+                           length({text_expr}) > ? AS has_tail
                     FROM messages m LEFT JOIN sessions s ON s.id = m.session_id
                     WHERE {condition}
                     ORDER BY m.id DESC LIMIT ? OFFSET ?""",
@@ -300,7 +301,9 @@ class ChatSearch:
                 SELECT * FROM (
                     SELECT id, session_id, role, kind, tool_name, created_at, content,
                            ({score_expr}) AS score, ({pos_expr}) AS pos
-                    FROM messages
+                    FROM (SELECT id,session_id,role,kind,tool_name,created_at,
+                      CASE WHEN kind='tool_call' THEN COALESCE(tool_name,'') || ' ' || COALESCE(tool_args_json,'') ELSE COALESCE(content,'') END AS content
+                      FROM messages)
                     WHERE kind IN ({_placeholders(len(kinds))}){scope_sql}{echo_sql}
                 ) WHERE score > 0
                 ORDER BY score DESC, id DESC

@@ -10,7 +10,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from .config import SKILLS_DIR
+from .config import SKILLS_DIR, USER_DATA_DIR
 
 _APP_ROOT: Path | None = None
 
@@ -50,4 +50,5 @@ def _is_skill_path(p: Path) -> bool:
 
 def write_blocked(p: Path) -> bool:
     """检查路径是否禁止写入（自身程序目录只读，skill 目录例外）。"""
-    return is_self_path(p) and not _is_skill_path(p)
+    context_document = p.suffix.lower() == ".md" and p.resolve().is_relative_to((USER_DATA_DIR / "contexts").resolve())
+    return is_self_path(p) and not _is_skill_path(p) and not context_document

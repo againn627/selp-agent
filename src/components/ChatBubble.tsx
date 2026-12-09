@@ -1,3 +1,5 @@
+import { getCompaction } from '@/services/api'
+import { CompactionEvent as SharedCompactionEvent, formatCompactionResult, type CompactionStep, type CompactionViewProps } from '../../shared/CompactionReview'
 import ContentImages from './ContentImages'
 import { agentDisplayName } from '../../shared/agentDisplay'
 import { memoryEditsSummary } from '../../shared/memoryEdits'
@@ -574,6 +576,7 @@ function ChatBubbleInner({ bubble, showMeta = true, canEdit, onEdit, canFork, on
   if (bubble.role === 'thinking') return <ThinkingCard content={bubble.content} loading={bubble.loading} />
   if (bubble.role === 'tool' && bubble.tool_name && PLAN_TOOL_NAMES.includes(bubble.tool_name)) return <PlanCard bubble={bubble} />
   if (bubble.role === 'tool') return <ToolCard bubble={bubble} />
+  if (bubble.compaction_id) return <CompactionEvent compaction={bubble.compaction!} load={getCompaction} />
   if (bubble.role === 'sub_agent') return <SubAgentCard bubble={bubble} />
   return null
 }
@@ -699,7 +702,26 @@ function StepList({ steps }: { steps: PlanStep[] }) {
   )
 }
 
-function ToolCard({ bubble }: { bubble: ChatBubbleType }) {
+const compactionToolFailed = (code?: string) => deriveStatus(code) === 'error'
+
+function renderCompactionStep(step: CompactionStep) {
+  if (step.kind === 'tool') {
+    const formatted = step.result ? formatCompactionResult(step.result.content) : undefined
+    return <ToolCard bubble={{
+      id: step.message.id, role: 'tool', content: '', tool_name: step.message.tool_name,
+      tool_args: step.message.tool_args == null ? undefined : JSON.stringify(step.message.tool_args),
+      tool_result: formatted?.text, code: step.result?.code, loading: step.message.loading,
+    }} rawResult={formatted?.raw} />
+  }
+  if (step.kind === 'thinking') return <ThinkingCard content={step.message.content} loading={step.message.loading} />
+  return <ChatBubbleInner bubble={{ id: step.message.id, role: 'assistant', content: step.message.content }} showMeta={false} />
+}
+
+export function CompactionEvent(props: CompactionViewProps) {
+  return <SharedCompactionEvent {...props} renderStep={renderCompactionStep} isToolFailed={compactionToolFailed} />
+}
+
+function ToolCard({ bubble, rawResult }: { bubble: ChatBubbleType; rawResult?: string }) {
   const [expanded, setExpanded] = useState(false)
   return (
     <div className="process-item">
@@ -709,6 +731,7 @@ function ToolCard({ bubble }: { bubble: ChatBubbleType }) {
       {expanded && (bubble.tool_args || bubble.tool_result) && (
         <div className="process-item__tool-body">
           <ToolDetails args={bubble.tool_args} result={bubble.tool_result} resultChars={bubble.tool_result_chars} failed={deriveStatus(bubble.code) === 'error'} />
+          {rawResult && <details className="compact-review__raw"><summary>原始返回</summary><pre>{rawResult}</pre></details>}
           {bubble.attachments?.length ? <ContentImages parts={bubble.attachments}/> : null}
         </div>
       )}

@@ -58,6 +58,23 @@ def _enrich_sub_agent(messages: list[dict], sub_memory: SubMemory) -> None:
         )
 
 
+@router.get("/api/sessions/{session_id}/compactions/{compaction_id}")
+def get_compaction(session_id: str, compaction_id: str) -> dict:
+    b = get_backend()
+    row = b.store.fetchone("SELECT * FROM context_compactions WHERE id=? AND session_id=?", (compaction_id,session_id))
+    if not row:
+        raise HTTPException(404, "交接记录不存在")
+    documents = []
+    if row["status"] == "completed" and row["context_version_hash"]:
+        files = b.store.compactions.files
+        try:
+            documents = [{"path": path, "content": files.get(digest).decode("utf-8")}
+                         for path, digest in sorted(files.manifest(row["context_version_hash"]).items())]
+        except (OSError, ValueError, UnicodeError) as exc:
+            raise HTTPException(500, "交接资料读取失败") from exc
+    return {"compaction": b.store.compactions.describe(row), "messages": b.store.compactions.messages(compaction_id), "documents": documents}
+
+
 @router.get("/api/sessions/{session_id}/turns")
 def get_turns(session_id: str) -> dict:
     b = get_backend()
@@ -98,6 +115,7 @@ def get_messages(
             # 权威 run 终态随消息一起返回：前端按 run 状态渲染轮次，
             # 拉一次消息即可得到一致状态，无需额外请求、不引入轮询。
             "runs": b.store.sessions.get_runs(session_id),
+            "compactions": b.store.compactions.list(session_id),
         }
     messages, has_more = b.store.sessions.get_messages_page(
         session_id=session_id,
@@ -125,6 +143,7 @@ def get_messages(
         "messages": messages,
         "has_more": has_more,
         "runs": b.store.sessions.get_runs(session_id),
+        "compactions": b.store.compactions.list(session_id),
     }
 
 

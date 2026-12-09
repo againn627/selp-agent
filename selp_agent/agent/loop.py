@@ -163,6 +163,8 @@ def run_agent_sync(
     if cancelled is None:
         cancelled = {"value": False}
 
+    memory.cancelled = cancelled
+    memory.tool_registry = tools
     limit = getattr(llm, "max_tokens", DEFAULT_MAX_TOKENS)
     system_prompt += f"\n单次输出上限为 {limit} tokens（含工具参数）。请留足余量，长内容分批输出或分批写入。"
     output_prefixes: list[str] = []
@@ -215,7 +217,7 @@ def run_agent_sync(
                 # 这样不会打断流式思考，也能确保所有 tool_result 都已进入上下文。
                 # 注意：这是“每个 ReAct turn 一次”，不是“每个用户轮次一次”；同一轮内因切点
                 # 无法越过本轮起点而多次放弃是正常的，压缩会在用户发下一条消息时自然发生。
-                if turn > 1 and not is_sub_agent:
+                if turn > 1:
                     check_and_compact = getattr(memory, "check_and_compact_sync", None)
                     if callable(check_and_compact) and check_and_compact(
                         session_id,
@@ -251,6 +253,9 @@ def run_agent_sync(
                 if recovery_hint:
                     messages.append({"role": "user", "content": recovery_hint})
                     recovery_hint = None
+                refresh = getattr(memory, "refresh_summary", None)
+                if callable(refresh):
+                    refresh(session_id, messages)
                 turn_final = _execute_turn(
                     llm, tools, memory, session_id, messages, cb, cancelled, logger,
                     is_sub_agent, llm_factory, register_sub_agent_llm, unregister_sub_agent_llm,
@@ -563,6 +568,7 @@ def _execute_turn(
                             "plan_store": memory.store.plans,
                             "is_sub_agent": is_sub_agent,
                             "change_recorder": getattr(memory, "change_recorder", None),
+                            "context_root": str(memory._context_directory(session_id)) if hasattr(memory, "_context_directory") else None,
                             # 子 Agent 用量：单独记账到 sub_agent 场景，归属父 run。
                             "_record_usage": cb.get("_record_usage"),
                             "_parent_run_id": cb.get("_parent_run_id"),

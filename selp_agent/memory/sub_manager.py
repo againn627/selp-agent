@@ -10,9 +10,11 @@ from typing import Any
 from ..agent.context import build_context
 from ..logging_utils import get_logger
 from .live_messages import LiveMessages
+from .manager import MemoryManager
+import threading
 
 
-class SubMemory:
+class SubMemory(MemoryManager):
     """使用 sub_sessions/sub_messages，避免子 Agent 污染主会话列表。"""
 
     def __init__(self, store, project_context=None, parent_session_id: str = "", user_instructions: str = ""):
@@ -24,6 +26,16 @@ class SubMemory:
         self.logger = get_logger("selp_agent.memory.sub_manager")
         self.on_compact_start = None
         self.on_compact_end = None
+        from ..config import COMPACT_THRESHOLD, KEEP_TOKENS
+        self.compact_threshold, self.keep_tokens = COMPACT_THRESHOLD, KEEP_TOKENS
+        self._compact_lock = threading.Lock()
+        self._compact_skipped_turn_id = 0
+        self.last_prompt_tokens = 0
+        self.on_prompt_tokens = None
+        self.tool_registry = None
+        self.run_id = None
+        self.project_id = getattr(project_context, "project_id", "default")
+        self.parent_tool_call_id = None
 
     def create_session(self, parent_session_id: str, agent_type: str, title: str = "") -> str:
         session_id = new_id()
@@ -89,14 +101,14 @@ class SubMemory:
         return dict(row) if row else {**self.get_session_info(agent_id), "start_message_id": 0, "end_message_id": None}
 
     @staticmethod
-    def copy_calls(conn, old_id: str, new_id: str, tool_call_ids: set[str]) -> None:
+    def copy_calls(conn, old_id: str, new_id: str, tool_call_ids: set[str], until_time: float | None = None) -> dict[int, int]:
         """Fork only the selected calls, remapping their message boundaries."""
         calls = [r for r in conn.execute("SELECT * FROM sub_agent_calls WHERE sub_session_id=? ORDER BY start_message_id", (old_id,))
                  if r["tool_call_id"] in tool_call_ids]
         end = max((r["end_message_id"] for r in calls if r["end_message_id"] is not None), default=None)
         if any(r["end_message_id"] is None for r in calls):
             end = None
-        rows = conn.execute("SELECT * FROM sub_messages WHERE sub_session_id=? AND (? IS NULL OR id<=?) ORDER BY id", (old_id, end, end)).fetchall()
+        rows = conn.execute("SELECT * FROM sub_messages WHERE sub_session_id=? AND (? IS NULL OR id<=?) AND (? IS NULL OR created_at<=?) ORDER BY id", (old_id, end, end, until_time, until_time)).fetchall()
         remap = {0: 0}
         for row in rows:
             cursor = conn.execute("""INSERT INTO sub_messages
@@ -106,10 +118,11 @@ class SubMemory:
             remap[row["id"]] = cursor.lastrowid
         for call in calls:
             conn.execute("INSERT INTO sub_agent_calls VALUES (?,?,?,?,?)", (new_id, call["tool_call_id"],
-                         "stopped" if call["status"] == "running" else call["status"], remap[call["start_message_id"]],
-                         remap[call["end_message_id"]] if call["end_message_id"] is not None else max(remap.values())))
+                         "stopped" if call["status"] == "running" or call["end_message_id"] not in remap else call["status"], remap.get(call["start_message_id"], max(remap.values())),
+                         remap.get(call["end_message_id"], max(remap.values()))))
         if calls:
-            conn.execute("UPDATE sub_sessions SET status=? WHERE id=?", ("stopped" if calls[-1]["status"] == "running" else calls[-1]["status"], new_id))
+            conn.execute("UPDATE sub_sessions SET status=? WHERE id=?", ("stopped" if calls[-1]["status"] == "running" or calls[-1]["end_message_id"] not in remap else calls[-1]["status"], new_id))
+        return {old: new for old, new in remap.items() if old > 0}
 
     def record_user_message(self, session_id: str, content: str) -> int:
         return self._add_message(session_id, "user", "user", content)
@@ -170,18 +183,25 @@ class SubMemory:
         row = self.store.fetchone("SELECT status, agent_type FROM sub_sessions WHERE id = ?", (session_id,))
         return {"status": str(row["status"]), "agent_type": str(row["agent_type"])} if row else {"status": "error", "agent_type": ""}
 
-    def build_prompt_messages(
-        self,
-        session_id: str,
-        system_prompt: str,
-        user_input: str = "",
-        llm: Any | None = None,
-    ) -> list[dict[str, Any]]:
-        recent = self.get_messages_since(session_id)
-        if user_input:
-            recent.append({"role": "user", "kind": "user", "content": user_input})
-        return build_context(system_prompt=system_prompt, user_input="", recent_messages=recent,
-                             user_instructions=self.user_instructions)
+    def _active_context(self, session_id):
+        return self.store.compactions.current_summary(self.parent_session_id, session_id)
+
+    def _context_directory(self, session_id):
+        return self.store.compactions.files.directory(self.parent_session_id, session_id)
+
+    def _recent_context_rows(self, session_id):
+        active = self._active_context(session_id)
+        return self._clear_old_tool_results(self.get_messages_since(session_id,
+            after_message_id=active["source_until_message_id"] if active else 0))
+
+    def _compose_context(self, session_id, system_prompt, recent=None, user_input="", until_message_id=None):
+        active = self._active_context(session_id)
+        return build_context(system_prompt=system_prompt, user_input=user_input,
+            session_summary=active["summary_text"] if active else "",
+            summary_path=str(self._context_directory(session_id) / "summary.md"),
+            user_instructions=self.user_instructions,
+            recent_messages=self._recent_context_rows(session_id) if recent is None else recent,
+            until_message_id=until_message_id)
 
     def get_messages_since(self, session_id: str, after_message_id: int = 0,
                            result_preview: int | None = None, until_message_id: int | None = None) -> list[dict[str, Any]]:

@@ -39,6 +39,11 @@ def run_sub_agent(
         parent_session_id=session_id,
         user_instructions=memory.file_store.read_instructions(),
     )
+    sub_memory.compact_threshold = memory.compact_threshold
+    sub_memory.keep_tokens = memory.keep_tokens
+    sub_memory.run_id = parent_run_id
+    sub_memory.parent_tool_call_id = parent_tool_call_id
+    sub_memory.tool_registry = tools
     try:
         sub_session_id = sub_memory.begin_call(
             session_id, agent_type, task, parent_tool_call_id,

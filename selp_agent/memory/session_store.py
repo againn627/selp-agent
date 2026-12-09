@@ -429,8 +429,8 @@ class SessionStore:
 
             summary = conn.execute(
                 """
-                SELECT MAX(source_until_message_id) AS boundary FROM session_summaries
-                WHERE session_id = ?
+                SELECT MAX(source_until_message_id) AS boundary FROM context_compactions
+                WHERE session_id = ? AND sub_session_id IS NULL AND status='completed'
                 """,
                 (session_id,),
             ).fetchone()
@@ -477,6 +477,7 @@ class SessionStore:
                            if r["tool_call_id"] not in keep]
                 if removed:
                     boundary = min(r["start_message_id"] for r in removed)
+                    self.db.compactions.rewind(conn, session_id, boundary + 1, sub_id)
                     conn.execute("DELETE FROM sub_messages WHERE sub_session_id=? AND id>?", (sub_id, boundary))
                     conn.executemany("DELETE FROM sub_agent_calls WHERE sub_session_id=? AND tool_call_id=?",
                                      [(sub_id, r["tool_call_id"]) for r in removed])
@@ -491,6 +492,7 @@ class SessionStore:
                 (session_id, session_id),
             ).fetchall()]
             conn.execute("DELETE FROM runs WHERE session_id=? AND id NOT IN (SELECT run_id FROM messages WHERE session_id=? AND run_id IS NOT NULL)", (session_id, session_id))
+            self.db.compactions.rewind(conn, session_id, message_id)
             self.db.sync.append(conn, session_id, {
                 "type": "history.rewound", "from_message_id": message_id,
                 "removed_run_ids": removed_run_ids,
@@ -500,20 +502,7 @@ class SessionStore:
         return row["content"] or ""
 
     def fork_session(self, session_id: str, message_id: int) -> dict[str, Any]:
-        """以某条消息为分支点新建会话，复制会话开头到该消息的全部内容。
-
-        分支点之后的消息、计划、变更记录和 token 统计都不复制；摘要从版本历史
-        里选「边界 <= 分支点」的最大一版随消息一起复制，并把边界映射成新消息 ID。
-
-        为什么必须要求「边界 <= 分支点」：
-        - 摘要的语义是「覆盖 [1, 边界] 的压缩结果」。如果拿来一份边界 > 分支点的摘要，
-          它里面就包含了分支点之后的内容（另一条支线上发生的事），带过去就是脏的。
-        - 丢弃摘要的代价很重：复制的原文全部失去压缩，新会话会按原重建整份上下文。
-          实例：源会话 63b92310 分支点 94607，过去只保留最新一版时，
-          只有边界 98718 这一版（> 94607），只能丢弃，4106 条（206 万 token）全量进上下文。
-        - session_summaries 改为追加式保留每一版后，边界落在分支点之前的旧版
-          总能取到，不再需要丢弃。
-        """
+        """复制分支点之前的原文与当时已生效的交接版本，文件从不可变内容恢复。"""
         source = self.get_session(session_id)
         if not source:
             raise ValueError("会话不存在")
@@ -582,8 +571,9 @@ class SessionStore:
                          info["input_file"], info["created_at"], info["updated_at"]),
                     )
                     from .sub_manager import SubMemory
-                    SubMemory.copy_calls(conn, old_sub, new_sub,
-                                         {r["tool_call_id"] for r in rows if r["sub_session_id"] == old_sub})
+                    sub_id_map = SubMemory.copy_calls(conn, old_sub, new_sub,
+                                         {r["tool_call_id"] for r in rows if r["sub_session_id"] == old_sub}, until_time=rows[-1]["created_at"])
+                    self.db.compactions.clone_for_fork(conn, session_id, new_session_id, sub_id_map, {}, old_sub, new_sub, published_before=rows[-1]["created_at"])
 
                 run_map = {}
                 for row in rows:
@@ -624,38 +614,12 @@ class SessionStore:
                     if copied[-1]["id"] < full_end:
                         conn.execute("UPDATE runs SET status='cancelled', finished_at=? WHERE id=?", (copied[-1]["created_at"], new_run))
 
-                # 从版本历史选「边界 <= 分支点」的最大一版；边界更大的版本包含
-                # 分支点之后的内容，不能带过去。
-                summary = conn.execute(
-                    """
-                    SELECT summary_text, source_until_message_id
-                    FROM session_summaries
-                    WHERE session_id = ? AND source_until_message_id <= ?
-                    ORDER BY source_until_message_id DESC, id DESC
-                    LIMIT 1
-                    """,
-                    (session_id, message_id),
-                ).fetchone()
-                if summary and 0 < summary["source_until_message_id"] <= message_id:
-                    # 边界映射成新会话里对应的新消息 id。映射不到（说明边界那条没被复制）则保持 0，
-                    # 宁可新会话没有摘要，也不能写入一个指向复制范围以外的边界。
-                    boundary = max(
-                        (new for old, new in id_map.items() if old <= summary["source_until_message_id"]),
-                        default=0,
-                    )
-                    if boundary:
-                        conn.execute(
-                            """
-                            INSERT INTO session_summaries
-                                (session_id, summary_text, source_until_message_id, created_at)
-                            VALUES (?, ?, ?, ?)
-                            """,
-                            (new_session_id, summary["summary_text"], boundary, now),
-                        )
+                self.db.compactions.clone_for_fork(conn, session_id, new_session_id, id_map, run_map, published_before=rows[-1]["created_at"])
 
         except Exception:
             if created_dir:
                 shutil.rmtree(new_dir, ignore_errors=True)
+            self.db.compactions.files.remove_session(new_session_id)
             raise
 
         self.logger.info(
@@ -721,6 +685,8 @@ class SessionStore:
 
     def delete_session(self, session_id: str) -> bool:
         cursor = self.db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+        if cursor.rowcount > 0:
+            self.db.compactions.files.remove_session(session_id)
         self.logger.info("删除会话: session_id=%s", session_id)
         return cursor.rowcount > 0
 

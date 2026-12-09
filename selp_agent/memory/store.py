@@ -15,7 +15,7 @@ from .change_store import ChangeStore
 from .plan_store import PlanStore
 from .project_store import ProjectStore
 from .session_store import SessionStore
-from .summary_store import SummaryStore
+from .compaction_store import CompactionStore
 from .usage_store import UsageStore
 from .session_sync import SessionSync
 from .sync_migration import ATTEMPT_SCHEMA, migrate_session_sync
@@ -29,7 +29,7 @@ class MemoryStore:
         if db_path is None:
             db_path = str(DATABASE_PATH)
         path = Path(db_path)
-        self.data_dir = path.resolve().parent.parent
+        self.data_dir = path.resolve().parent.parent if path.parent.name == "data" else path.resolve().parent
         # 工具结果文件目录：默认与 MemoryManager 一致，测试可注入临时目录。
         self.tool_results_dir = Path(tool_results_root) if tool_results_root else USER_DATA_DIR / "tool_results"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -39,6 +39,17 @@ class MemoryStore:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.execute("PRAGMA busy_timeout=5000")
+        if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_summaries'").fetchone():
+            backup = path.with_name(f"{path.stem}.before-context-files-{time.time_ns()}.db")
+            try:
+                with sqlite3.connect(str(backup)) as target:
+                    self._conn.backup(target)
+                    if target.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                        raise RuntimeError("旧摘要迁移前备份校验失败，未进行迁移")
+                self.logger.info("旧摘要迁移前数据库备份: %s", backup)
+            except BaseException:
+                self._conn.close()
+                raise
         columns = {row[1] for row in self._conn.execute("PRAGMA table_info(messages)")}
         if columns and "attempt_no" not in columns:
             try:
@@ -65,7 +76,7 @@ class MemoryStore:
             for row in conn.execute("SELECT session_id FROM session_sync_heads").fetchall():
                 self.sync.append(conn, row[0], {"type": "reset"})
         self.changes = ChangeStore(self)
-        self.summaries = SummaryStore(self)
+        self.compactions = CompactionStore(self)
         self.plans = PlanStore(self)
         self.usage = UsageStore(self)
         self.projects.ensure_default()
@@ -254,17 +265,6 @@ class MemoryStore:
                     end_message_id INTEGER,
                     PRIMARY KEY (sub_session_id, tool_call_id)
                 );
-
-                CREATE TABLE IF NOT EXISTS session_summaries (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    session_id TEXT NOT NULL,
-                    summary_text TEXT NOT NULL,
-                    source_until_message_id INTEGER NOT NULL DEFAULT 0,
-                    created_at REAL NOT NULL,
-                    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
-                );
-                CREATE INDEX IF NOT EXISTS idx_session_summaries_session_id
-                    ON session_summaries(session_id);
 
                 CREATE TABLE IF NOT EXISTS plans (
                     plan_id TEXT PRIMARY KEY,

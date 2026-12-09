@@ -102,7 +102,7 @@ def register_history_tools(registry: ToolRegistry, memory, *, exclude_session_id
         return text
 
     def history_search(query: str = "", session: str = "", limit: int = SEARCH_LIMIT,
-                       offset: int = 0, context: dict | None = None) -> str | ToolResult:
+                       offset: int = 0, include_tools: bool = False, context: dict | None = None) -> str | ToolResult:
         try:
             current, target = resolve_target(session, context)
         except ValueError as exc:
@@ -134,7 +134,7 @@ def register_history_tools(registry: ToolRegistry, memory, *, exclude_session_id
 
         params: dict[str, Any] = {
             "query": str(query or ""),
-            "include_tools": False,
+            "include_tools": include_tools,
             "offset": offset,
             "limit": limit,
         }
@@ -142,6 +142,8 @@ def register_history_tools(registry: ToolRegistry, memory, *, exclude_session_id
             params["exclude_session_id"] = current
         else:
             params["session_id"] = target
+            if target == current and (context or {}).get("history_until_message_id"):
+                params["end_message_id"] = context["history_until_message_id"]
         try:
             result = chat.search_flat(**params)
         except ValueError as exc:
@@ -156,6 +158,8 @@ def register_history_tools(registry: ToolRegistry, memory, *, exclude_session_id
                 "message_id": h["message_id"],
                 "anchor_message_id": h.get("turn_message_id", 0),
                 "role": h["role"],
+                "kind": h.get("kind"),
+                "tool_name": h.get("tool_name"),
                 "created_at": _timestamp(h["created_at"]),
                 "snippet": h.get("snippet", ""),
             })
@@ -172,7 +176,7 @@ def register_history_tools(registry: ToolRegistry, memory, *, exclude_session_id
                                 mode: str = "io", direction: str = "forward",
                                 context: dict | None = None) -> str | ToolResult:
         try:
-            _, target = resolve_target(session, context)
+            current, target = resolve_target(session, context)
         except ValueError as exc:
             return ToolResult.error(str(exc), "INVALID_ARGUMENT")
         if target is None:
@@ -194,7 +198,7 @@ def register_history_tools(registry: ToolRegistry, memory, *, exclude_session_id
             count = min(count, IO_TURN_LIMIT)
         try:
             result = history.read_turns(
-                target, int(anchor_message_id), count, mode, direction, None, None,
+                target, int(anchor_message_id), count, mode, direction, (context or {}).get("history_until_message_id") if target == current else None, None,
                 max_chars=MAX_RESULT_CHARS,
             )
         except ValueError as exc:
@@ -205,7 +209,7 @@ def register_history_tools(registry: ToolRegistry, memory, *, exclude_session_id
                           offset: int = 0, max_chars: int = 4000,
                           context: dict | None = None) -> str | ToolResult:
         try:
-            _, target = resolve_target(session, context)
+            current, target = resolve_target(session, context)
         except ValueError as exc:
             return ToolResult.error(str(exc), "INVALID_ARGUMENT")
         if target is None:
@@ -220,6 +224,9 @@ def register_history_tools(registry: ToolRegistry, memory, *, exclude_session_id
         if not ids:
             return ToolResult.error("ids 不能为空", "INVALID_ARGUMENT")
         try:
+            bound = (context or {}).get("history_until_message_id")
+            if bound and target == current and any(int(i) > bound for i in ids):
+                raise ValueError("消息超出本次交接边界")
             result = history.read_call_records(
                 target, [int(i) for i in ids], part, int(offset), int(max_chars),
             )
@@ -236,11 +243,12 @@ def register_history_tools(registry: ToolRegistry, memory, *, exclude_session_id
             "session='this' = 只搜当前会话（含压缩前的历史）；session=具体 session_id = 只搜该会话。"
             ) +
             "多个关键词空格分隔按 OR 匹配。query 留空且 session 留空时，按时间列最近其它会话。"
-            "只给片段不给全文，看原文拿坐标去 read_conversation_turns。"
+            "include_tools=true 可搜索工具名称、参数与结果；默认只搜对话。只给片段不给全文，看原文拿坐标去 read_conversation_turns。"
         ),
         parameters={
             "type": "object",
             "properties": {
+                "include_tools": {"type": "boolean", "default": False, "description": "是否搜索工具调用参数和结果，默认 false"},
                 "query": {"type": "string", "description": "搜索关键词，空格分隔；留空则列最近会话"},
                 "session": {"type": "string", "description": "选填；留空=其他会话；也可传搜索命中的 session_id" if other_sessions_only else "选填；留空=其它全部会话；'this'=当前会话；具体 session_id=该会话"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": SEARCH_LIMIT, "description": f"默认 {SEARCH_LIMIT}"},

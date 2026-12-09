@@ -6,6 +6,7 @@ import { useChatStore } from './chatStore'
 import { useNewSessionDraftStore } from './newSessionDraftStore'
 
 const sessionModelVersions = new Map<string, number>()
+const sessionModelWrites = new Map<string, Promise<unknown>>()
 
 const catalogVersions = new Map<string, number>()
 
@@ -120,6 +121,8 @@ export const useAppStore = create<AppDataState>((set, get) => ({
   },
 
   fetchSessionModel: async (sessionId) => {
+    const pending = sessionModelWrites.get(sessionId)
+    if (pending) await pending.catch(() => undefined)
     const version = (sessionModelVersions.get(sessionId) || 0) + 1
     sessionModelVersions.set(sessionId, version)
     const data = await api.getSessionModel(sessionId)
@@ -133,9 +136,15 @@ export const useAppStore = create<AppDataState>((set, get) => ({
     if (sessionId) {
       const version = (sessionModelVersions.get(sessionId) || 0) + 1
       sessionModelVersions.set(sessionId, version)
-      const data = await api.setSessionModel(sessionId, model)
-      if (sessionModelVersions.get(sessionId) === version) {
-        set(state => ({ sessionModels: { ...state.sessionModels, [sessionId]: data.model } }))
+      const request = api.setSessionModel(sessionId, model)
+      sessionModelWrites.set(sessionId, request)
+      try {
+        const data = await request
+        if (sessionModelVersions.get(sessionId) === version) {
+          set(state => ({ sessionModels: { ...state.sessionModels, [sessionId]: data.model } }))
+        }
+      } finally {
+        if (sessionModelWrites.get(sessionId) === request) sessionModelWrites.delete(sessionId)
       }
     } else {
       await api.switchModel(providerId, modelId, reasoningEffort)

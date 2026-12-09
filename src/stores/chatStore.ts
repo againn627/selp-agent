@@ -6,7 +6,7 @@ import * as api from '@/services/api'
 import { isSessionWatched, useSessionStore } from '@/stores/sessionStore'
 import { useUIStore } from '@/stores/uiStore'
 import { deriveStatus } from '@/utils/toolStatus'
-import { SessionReplica, type ReplicaView } from '../../shared/sessionSync'
+import { SessionReplica, type ReplicaView, type SyncCompaction } from '../../shared/sessionSync'
 
 export type SupplementDropReason = 'completed' | 'cancelled' | 'error' | 'network'
 export interface PendingSupplement {
@@ -76,9 +76,21 @@ function replicaFor(sessionId: string) {
   return replica
 }
 
-function messagesToBubbles(messages: Message[]): ChatBubble[] {
+export function messagesToBubbles(messages: Message[], compactions: SyncCompaction[] = []): ChatBubble[] {
   const bubbles: ChatBubble[] = []
-  for (const message of messages) {
+  const records = [...messages, ...compactions.filter(c => !c.sub_session_id).map(c => ({
+    id: c.anchor_message_id + .5, role: 'assistant', kind: 'compaction', content: '', created_at: c.started_at,
+    run_id: c.run_id, compaction: c,
+  } as Message & { compaction: SyncCompaction }))].sort((a, b) => a.id - b.id)
+  for (const message of records) {
+    if (message.kind === 'compaction') {
+      const c = (message as Message & { compaction: SyncCompaction }).compaction
+      bubbles.push({ id: nextId(), role: 'compaction', content: '上下文整理',
+        compaction_id: c.id, compaction: c, session_id: c.session_id, run_id: c.run_id,
+        status: c.status === 'completed' ? 'success' : c.status === 'failed' ? 'error' : c.status,
+        loading: c.status === 'running', created_at: c.started_at })
+      continue
+    }
     const kind = message.kind || message.role
     if (kind === 'supplement') {
       // 补充消息仍显示在右侧，但不作为新一轮的起点。
@@ -155,7 +167,7 @@ function messagesToBubbles(messages: Message[]): ChatBubble[] {
         sub_session_id: message.sub_session_id, tool_call_id: message.tool_call_id, run_id: message.run_id,
         loading: message.sub_agent_status === 'running',
         agent_task: typeof agentTask === 'string' ? agentTask : undefined,
-        children: messagesToBubbles(message.sub_agent_messages || []),
+        children: messagesToBubbles(message.sub_agent_messages || [], compactions.filter(c => c.sub_session_id === message.sub_session_id && c.parent_tool_call_id === message.tool_call_id).map(c => ({ ...c, sub_session_id: null }))),
       })
     }
   }
@@ -170,6 +182,7 @@ export function runStatusForMessage(runs: RunInfo[] | undefined, runId: string |
 }
 
 function bubbleIdentity(bubble: ChatBubble): string | null {
+  if (bubble.compaction_id) return `compaction:${bubble.compaction_id}`
   if (bubble.client_request_id) return `request:${bubble.client_request_id}`
   if (bubble.sub_session_id) return `sub:${bubble.sub_session_id}:${bubble.tool_call_id}`
   if (bubble.message_id != null) return `msg:${bubble.message_id}:${bubble.role}`
@@ -281,7 +294,7 @@ export const useChatStore = create<ChatState>((set, get) => {
   }
   const project = (sessionId: string, state: ReplicaView) => {
     const chat = chatFor(sessionId)
-    chat.bubbles = reuseBubbleIds(messagesToBubbles(state.messages as Message[]), chat.bubbles)
+    chat.bubbles = reuseBubbleIds(messagesToBubbles(state.messages as Message[], state.compactions.filter(c => c.sub_session_id || state.messages.some(m => c.run_id ? m.run_id === c.run_id : m.id <= c.anchor_message_id && m.id >= c.source_from_message_id))), chat.bubbles)
     chat.runs = state.runs
     chat.turnSummaries = state.turns
     chat.loading = state.runs.some(run => run.status === 'running') || submitting.has(sessionId)

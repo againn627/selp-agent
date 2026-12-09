@@ -80,7 +80,7 @@ def compare_text(old: str, new: str, filename: str | None = None) -> dict:
     elif old_style and new_style and old_style != new_style:
         result["note"] = f"换行格式变化：{old_style} → {new_style}（字符统计不计换行编码差异）"
     if result["added_chars"] is None:
-        result["note"] = "；".join(filter(None, [result["note"], "字符比较范围超出上限，未统计字符数"]))
+        result["note"] = "；".join(filter(None, [result["note"], "本次改动较大，未计算精确的新增／删除字符数"]))
     if filename is not None:
         patch: list[str] = []
         for group in matcher.get_grouped_opcodes(3):

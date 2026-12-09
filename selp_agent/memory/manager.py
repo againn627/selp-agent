@@ -5,8 +5,6 @@ from __future__ import annotations
 import json
 import shutil
 import threading
-import time
-from pathlib import Path
 from typing import Any, Callable
 
 import tiktoken
@@ -19,7 +17,6 @@ from .file_memory import MemoryFileStore
 from .skill_store import SkillFileStore
 from .store import MemoryStore
 from .live_messages import LiveMessages
-from .tool_names import MEMORY_TOOLS
 
 # 上下文、工具输出和 Skill 都是普通文本，计数/截断时不解释特殊 token 字面量。
 _tiktoken_enc = tiktoken.get_encoding("cl100k_base")
@@ -50,66 +47,6 @@ DEDUP_TOOLS = {
     "read_call_records",
 }
 
-# 会话摘要是写给"接手同一个任务的另一个模型"的交接说明，不是给用户看的报告。
-# 用户原话会在压缩后作为原文另行注入，所以摘要不复述用户要求——转述必错，且与原文重复。
-# 工具调用参数和工具输出属于过程痕迹，原文完整保存在 messages 表里，需要时用
-# history_search / read_conversation_turns / read_call_records 检索，不必让摘要承载。
-SUMMARY_RULES = """\
-材料范围：
-- 只依据下面给出的对话正文（用户消息和助手回复），不要引入记忆内容、系统配置或工具输出；
-- 用户消息与助手回复严格区分，不得把助手自己的做法写成用户要求。
-
-写作要求：
-- 这是给另一个模型看的交接说明，目的是让它能直接接着干活，不需要重复已完成的工作；
-- 不复述用户的要求和偏好：用户原话会另外以原文形式提供，你只需要写清发生了什么、结论是什么；
-- 同一件事只保留最后一版结论。旧方案被否定时只留一行“旧方案名——被否决原因”，不展开旧方案；
-- “下一步”只写还没做的事；旧摘要里的待办状态一律视为过期，除非本次对话里出现了明确的完成或取消证据；
-- 保留关键文件路径、命令、配置名和关键数字，但不要抄写工具调用参数或工具输出正文；
-- 不得猜测或添加给定文本中不存在的信息；
-- 不要添加体裁标记（如“摘要”“以下是”），直接写正文。
-
-输出结构（四块，没有内容的块直接省略）：
-一、任务目标
-    2–3 句，能直接引用用户原句就不改写。
-二、当前进度与最终决定
-    - 已完成的改动：文件、函数、配置项，一行一条；
-    - 当前方案：一句话结论；
-    - 被否决的方案：方案名 + 一行原因；
-    - 当前卡点：阻塞在哪、报什么错、谁的原因。
-三、下一步
-    只写还没做的，按执行顺序排列。
-四、关键路径、数字、命令
-    仓库/分支/文件路径、环境事实、实测数字、可重跑的命令。
-
-长度：常规任务 3000–6000 字；信息量大时可到 10000 字。宁可短、每条都有用，不要为了“完整”罗列所有版本和过程。
-"""
-
-
-# 压缩区回放的 token 预算：常规会话的用户原话远小于此值，等于全留；
-# 只有贴长文本的长会话才会触顶，触顶后从最旧的开始丢。
-COMPACTED_USER_MAX_TOKENS = 20_000
-# 单条用户原话回放上限，超过只截断该条并注明完整原文可检索。
-COMPACTED_USER_MESSAGE_MAX_TOKENS = 4_000
-
-# 压缩与摘要的角色分工（改这块之前先读这段）：
-# 1. 摘要（session_summaries.summary_text）只放助手侧的交接说明，不写用户原话；
-# 2. 用户原话不存进摘要表，每次从 messages 表按摘要边界 [1, 边界] 重新取出，
-#    以 role='user' 单独注入。注意：原话可重算，摘要不可重算（调模型生成），
-#    因此摘要不能当成可丢弃的缓存；
-# 3. 压缩只是把原文挤出上下文，原文从未删表：被压消息仍在 messages 里，
-#    靠 history_search / read_conversation_turns / read_call_records 取回。
-# 4. 摘要边界（source_until_message_id）是压缩覆盖到的最后一条消息 id，语义是“闭区间”。
-#    边界之后的原文进上下文，边界及之前的只靠摘要 + 原话回放。
-#    分支、回退、重新编辑都依赖这个语义，改动时三处要一起看。
-# 5. 摘要历史：session_summaries 追加式保留每一版，不设有效期；
-#    上下文组装取边界最大的最新一版（get_latest_summary），
-#    记忆提取取「边界 <= 任务边界」的版本（get_summary_for_boundary），
-#    分支继承取「边界 <= 分支点」的版本（fork_session）。
-#    三处语义同源：边界更大的摘要会包含任务/分支范围之外的内容，不能引用。
-# 6. 本轮内容永远不进摘要。这个约束没有显式开关，靠切点对齐隐式保证（见 _compact_sync）。
-#    因此“某个用户轮次内检查了很多次都没压缩”是正常现象，不要当成 bug 去放宽切点。
-
-
 class MemoryManager:
     def __init__(
         self,
@@ -138,11 +75,9 @@ class MemoryManager:
         self.on_compact_start: Callable[[], None] | None = None
         self.on_compact_end: Callable[[], None] | None = None
         self.on_prompt_tokens: Callable[[int], None] | None = None
-        self.on_compact_saved: Callable[[str, int, dict[str, Any] | None], None] | None = None
         # 本轮已判定压缩不了时的轮次起点消息 id；同一个 MemoryManager 实例对应一轮用户输入，
         # 用户发下一条消息会新建实例，标记自然失效。
         self._compact_skipped_turn_id = 0
-        self._compact_skipped_count = 0
 
     def _insert_message(self, **kwargs):
         kwargs.setdefault("run_id", self.run_id)
@@ -310,182 +245,56 @@ class MemoryManager:
         )
         return message_id
 
-    def _compact_sync(
-        self,
-        session_id: str,
-        all_messages: list[dict[str, Any]],
-        llm: Any,
-    ) -> bool:
-        """同步压缩历史，完成后才允许当前请求继续。
-
-        压缩时机没有“轮次已结束”的显式开关，靠切点对齐隐式保证：
-        - 切点对齐后必定落在轮次起点（role='user' 且 kind='user'）上，或列表末尾；
-        - 落在末尾（split_idx >= len）说明回溯 keep_tokens 时切进了正在跑的这一轮，
-          没有任何合法切点，于是本次放弃，等用户发下一条消息时再压。
-          正常一轮结束时序列末尾就是新 user 消息，下次检查自然能切。
-        - 本轮内容因此永远不会进摘要，也不会被从上下文移除。
-
-        注意收益口径：一次中途压缩能省的只有「本轮起点之前」那段 token，
-        本轮自身一条也省不掉。所以本轮之前本来就不多时放弃是对的，不是漏压。
-        另外 split_idx <= 0 表示边界之后全部消息加起来还不足 keep_tokens，同样无内容可压。
-        两种放弃都在下一轮开头发言时自然恢复，不属于“压缩卡死”。
-
-        一个常见的误判：看到“本轮内一直 compacted=False”就判定压缩有 bug。
-        实际上这正是设计的行为——本轮不被压缩，是轮次不被拆开的必要条件。
-        判断是否真的有问题，看的是“下一轮开头发言时到底压没压”（日志里的启动同步压缩）。
-        """
-        keep_target = self.keep_tokens
-        kept_tokens = 0
-        split_idx = 0
-        # 从末尾向旧回溯，数满 keep_tokens 就停。注意：keep_tokens 只是“切点落在以前时保留多少原文”，
-        # 不是“本轮之前至少多少才值得压”的门槛；切点落进本轮时保留区是整个本轮，与 keep_tokens 无关。
+    def _compact_sync(self, session_id, all_messages, llm, system_prompt="", trigger=None) -> bool:
+        from ..agent.compaction import run_handoff
+        # Keep the existing configured token cut and align it to whole user turns.
+        kept, split = 0, 0
         for i in range(len(all_messages) - 1, -1, -1):
-            msg_tokens = self._estimate_message_tokens(all_messages[i])
-            if kept_tokens + msg_tokens > keep_target:
-                split_idx = i + 1
+            size = self._estimate_message_tokens(all_messages[i])
+            if kept + size > self.keep_tokens:
+                split = i + 1
                 break
-            kept_tokens += msg_tokens
-        else:
-            split_idx = 0
-
-        # 将近似 token 切分点对齐到下一轮 user 消息。这样摘要以完整的
-        # 助手轮次结束，压缩后保留的上下文始终从 user 消息开始。
-        # 补充消息（kind='supplement'）也是 role='user'，但属于轮内内容，
-        # 不能当成轮次起点，否则会把原始输入和补充切开。
-        # 找不到下一个轮次起点就会一路走到列表末尾，由下面的边界判断放弃本次压缩。
-        # 两个 while 方向不同：第一个向新找（不能把半个轮次留在保留区），
-        # 第二个向旧退（不能把 user 起点切进摘要区）。改任何一个都会破坏“轮次不被拆开”。
-        while split_idx < len(all_messages) and not _is_turn_start(all_messages[split_idx]):
-            split_idx += 1
-        while split_idx > 0 and _is_turn_start(all_messages[split_idx - 1]):
-            split_idx -= 1
-
-        # 两种放弃都是“本次不压”，不是错误：
-        # split_idx >= len：切点落进了正在跑的这一轮，等下一轮；
-        # split_idx <= 0：边界之后总量不足 keep_tokens，压了也省不出空间。
-        if split_idx <= 0 or split_idx >= len(all_messages):
+            kept += size
+        while split < len(all_messages) and not _is_turn_start(all_messages[split]):
+            split += 1
+        while split > 0 and _is_turn_start(all_messages[split - 1]):
+            split -= 1
+        if split <= 0 or split >= len(all_messages):
             return False
-        candidates = all_messages[:split_idx]
-
+        candidates = all_messages[:split]
         with self._compact_lock:
-            self.logger.info(
-                "启动同步压缩: session_id=%s candidate_messages=%s",
-                session_id,
-                len(candidates),
-            )
             if self.on_compact_start:
-                try:
-                    self.on_compact_start()
-                except Exception:
-                    self.logger.exception("on_compact_start 回调异常")
+                self.on_compact_start()
             try:
-                old_summary_row = self.store.summaries.get_latest_summary(session_id)
-                existing_summary = old_summary_row["summary_text"] if old_summary_row else ""
-                summary_text = self._summarize_messages(
-                    candidates, llm=llm, existing_summary=existing_summary, session_id=session_id
-                )
-                source_until_message_id = candidates[-1]["id"]
-                self.store.summaries.save_summary(
-                    session_id=session_id,
-                    summary_text=summary_text,
-                    source_until_message_id=source_until_message_id,
-                )
-                if self.on_compact_saved:
-                    try:
-                        self.on_compact_saved(session_id, source_until_message_id)
-                    except Exception:
-                        self.logger.exception("提交记忆提取任务失败")
-                self.logger.info(
-                    "同步压缩完成: session_id=%s compacted_messages=%s source_until=%s",
-                    session_id,
-                    len(candidates),
-                    source_until_message_id,
-                )
-                return True
-            except Exception as exc:
-                self.logger.exception("同步压缩失败")
-                raise RuntimeError("上下文压缩失败，请稍后重试") from exc
+                prefix = self._compose_context(session_id, system_prompt, all_messages,
+                                               until_message_id=candidates[-1]["id"])
+                return run_handoff(self, session_id, candidates, llm, prefix,
+                                   getattr(self, "cancelled", {"value": False}), trigger=trigger)
             finally:
                 if self.on_compact_end:
-                    try:
-                        self.on_compact_end()
-                    except Exception:
-                        self.logger.exception("on_compact_end 回调异常")
+                    self.on_compact_end()
 
-    def check_and_compact_sync(
-        self,
-        session_id: str,
-        llm: Any,
-        recent_dialogue: list[dict[str, Any]] | None = None,
-        system_prompt: str = "",
-        user_input: str = "",
-    ) -> bool:
-        """检查上下文大小，超过阈值时同步压缩并返回是否已压缩。
-
-        调用时机（两处，都不是“每轮用户输入一次”）：
-        1. build_prompt_messages：用户发消息、组装首轮上下文时；
-        2. agent/loop.py turn > 1：每批工具调用跑完、下一次模型请求前。
-        所以同一个用户轮次内会被反复调用，这也是下面轮次冷却存在的原因。
-
-        门槛口径注意：compact_threshold 比的是整份上下文（摘要+原文+系统提示词+工具 schema），
-        而中途压缩能省下的只有「本轮起点之前」那段。两者口径不同，
-        不能因为 total_tokens 超阈值就断定本次该压。
-        """
+    def check_and_compact_sync(self, session_id, llm, recent_dialogue=None,
+                               system_prompt="", user_input="") -> bool:
         if not llm:
             return False
-
         if recent_dialogue is None:
-            latest_summary = self.store.summaries.get_latest_summary(session_id)
-            after_message_id = latest_summary["source_until_message_id"] if latest_summary else 0
-
-            recent_dialogue = self.store.sessions.get_messages_since(
-                session_id=session_id,
-                after_message_id=after_message_id,
-            )
-            recent_dialogue = self._clear_old_tool_results(recent_dialogue)
-
-        # 本轮已在第一次判定中放弃过，本轮内不再重算。
-        # 切点不允许越过本轮起点，所以轮次起点不变，后续不论本轮再多多少内容，
-        # 结论一定还是“不可压”；重复构建上下文和做 tiktoken 估算是纯浪费
-        # （历史日志里单会话可达 195 次白算、每次 167～661ms）。
-        turn_start_id = self._current_turn_start_id(recent_dialogue)
-        if turn_start_id and turn_start_id == self._compact_skipped_turn_id:
-            self._compact_skipped_count += 1
-            self.logger.info(
-                "本轮已判定不可压缩，跳过后继检查: session_id=%s turn_start=%s skipped=%s",
-                session_id,
-                turn_start_id,
-                self._compact_skipped_count,
-            )
+            recent_dialogue = self._recent_context_rows(session_id)
+        start = self._current_turn_start_id(recent_dialogue)
+        if start and start == self._compact_skipped_turn_id:
             return False
-        if turn_start_id:
-            self._compact_skipped_turn_id = 0
-            self._compact_skipped_count = 0
-
-        total_tokens = (
-            self.estimate_context_tokens(session_id, system_prompt, llm, user_input=user_input)
-            if system_prompt
-            else sum(self._estimate_message_tokens(m) for m in recent_dialogue)
-        )
-        # 本地只能按单价近似图片成本；服务端回传的 prompt_tokens 是实测值，取两者较大值，
-        # 避免估算偏低时错过压缩时机（该会话就是估算 5.5 万、实测 15.1 万，没能触发）。
-        total_tokens = max(total_tokens, self.store.sessions.get_prompt_tokens(session_id))
-        if total_tokens > self.compact_threshold:
-            compacted = self._compact_sync(session_id, recent_dialogue, llm)
-            self.logger.info(
-                "触发同步压缩: session_id=%s total_tokens=%s threshold=%s compacted=%s",
-                session_id,
-                total_tokens,
-                self.compact_threshold,
-                compacted,
-            )
-            # 本轮压不了就记下轮次起点，本轮内不再重复尝试。
-            # 标记靠“新建 MemoryManager 实例”失效：chat.py 每轮 create_run 都会新建，
-            # 用户发下一条消息时自然重置，不需要额外的定时器或数据库字段。
-            self._compact_skipped_turn_id = 0 if compacted else turn_start_id
-            self._compact_skipped_count = 0
-            return compacted
-        return False
+        total = self.estimate_context_tokens(session_id, system_prompt, llm, user_input)
+        actual = getattr(self, "last_prompt_tokens", 0)
+        if not getattr(self, "parent_session_id", ""):
+            actual = max(actual, self.store.sessions.get_prompt_tokens(session_id))
+        if max(total, actual) <= self.compact_threshold:
+            return False
+        done = self._compact_sync(session_id, recent_dialogue, llm, system_prompt,
+                                  trigger={"estimated": total, "actual": actual})
+        self._compact_skipped_turn_id = 0 if done else start
+        if done:
+            self.last_prompt_tokens = 0
+        return done
 
     @staticmethod
     def _current_turn_start_id(messages: list[dict[str, Any]]) -> int:
@@ -533,264 +342,61 @@ class MemoryManager:
                     total += len(_tiktoken_enc.encode_ordinary(arguments))
         return total
 
-    @staticmethod
-    def _truncate_text_tokens(text: str, limit: int) -> str:
-        """按 token 截断正文，用于单条超长的用户原话回放。"""
-        tokens = _tiktoken_enc.encode_ordinary(text)
-        if len(tokens) <= limit:
-            return text
-        return _tiktoken_enc.decode(tokens[:limit]).rstrip() + "……（此条过长已截断，原文用 read_conversation_turns 检索）"
+    def _active_context(self, session_id):
+        return self.store.compactions.get_latest_summary(session_id)
 
-    def collect_compacted_user_messages(
-        self,
-        session_id: str,
-        until_message_id: int,
-    ) -> tuple[list[dict[str, Any]], int]:
-        """取压缩区间内的用户原话，供压缩后原文回放。
+    def _context_directory(self, session_id):
+        return self.store.compactions.files.directory(session_id)
 
-        从最新往回选，总预算 COMPACTED_USER_MAX_TOKENS；单条超限只截断该条。
-        超预算时丢弃最旧的若干条，返回丢弃条数，由调用方在提示里明说。
+    def _recent_context_rows(self, session_id):
+        active = self._active_context(session_id)
+        return self._clear_old_tool_results(self.store.sessions.get_messages_since(
+            session_id, after_message_id=active["source_until_message_id"] if active else 0))
 
-        为什么每次现取而不存库：原话在 messages 表里已经完整保存，按摘要边界
-        重取能保证“摘要到哪，原话就回到哪”，不会因为多次压缩叠加出重复内容。
-        代价：原话总量随会话变长而增长，到 20k token 上限后开始丢最旧的段，
-        所以很长会话的早期原话可能只剩摘要里的转述（剩原文靠 history_search）。
-        """
-        if until_message_id <= 0:
-            return [], 0
-        rows = self.store.sessions.get_user_messages(session_id, until_message_id=until_message_id)
-
-        selected: list[dict[str, Any]] = []
-        used = 0
-        dropped = 0
-        for message in reversed(rows):
-            text = (message.get("content") or "").strip()
-            parts = [
-                part for part in (message.get("attachments") or [])
-                if isinstance(part, dict) and part.get("path")
-            ]
-            if not text and not parts:
-                continue
-            text = self._truncate_text_tokens(text, COMPACTED_USER_MESSAGE_MAX_TOKENS)
-            tokens = len(_tiktoken_enc.encode_ordinary(text))
-            if used + tokens > COMPACTED_USER_MAX_TOKENS:
-                dropped += 1
-                continue
-            used += tokens
-            selected.append({
-                "content": text,
-                "kind": message.get("kind") or "user",
-                "created_at": message.get("created_at"),
-                "attachments": [
-                    {"type": part.get("type", "file"), "path": part["path"]}
-                    for part in parts
-                ],
-            })
-
-        selected.reverse()
-        self.logger.info(
-            "压缩区用户原话回放: session_id=%s kept=%s dropped=%s est_tokens=%s",
-            session_id,
-            len(selected),
-            dropped,
-            used,
-        )
-        return selected, dropped
-
-    def estimate_context_tokens(
-        self,
-        session_id: str,
-        system_prompt: str,
-        llm: Any,
-        user_input: str = "",
-    ) -> int:
-        """估算下一次请求的上下文 token 数，不触发压缩或修改状态。"""
-        latest_summary = self.store.summaries.get_latest_summary(session_id)
-        after_message_id = latest_summary["source_until_message_id"] if latest_summary else 0
-        recent_dialogue = self.store.sessions.get_messages_since(
-            session_id=session_id,
-            after_message_id=after_message_id,
-        )
-        recent_dialogue = self._clear_old_tool_results(recent_dialogue)
-        compacted_user_messages, compacted_dropped = self.collect_compacted_user_messages(
-            session_id,
-            latest_summary["source_until_message_id"] if latest_summary else 0,
-        )
-
+    def _compose_context(self, session_id, system_prompt, recent=None, user_input="", until_message_id=None):
+        active = self._active_context(session_id)
         skills = self.skill_store.list_enabled()
-        skill_text = "\n".join(f"- {s['name']}：{s['description']}" for s in skills)
-        if len(_tiktoken_enc.encode_ordinary(skill_text)) > SKILL_MAX_TOKENS:
-            skills = [{"name": s["name"], "description": ""} for s in skills]
+        text = "\n".join(f"- {item['name']}：{item['description']}" for item in skills)
+        if len(_tiktoken_enc.encode_ordinary(text)) > SKILL_MAX_TOKENS:
+            skills = [{"name": item["name"], "description": ""} for item in skills]
+        return build_context(
+            system_prompt=system_prompt, user_input=user_input,
+            session_summary=active["summary_text"] if active else "",
+            summary_path=str(self._context_directory(session_id) / "summary.md"),
+            user_instructions=self.file_store.read_instructions(),
+            global_memory=self.file_store.read("global"), project_memory=self.file_store.read("project"),
+            skills=skills, recent_messages=self._recent_context_rows(session_id) if recent is None else recent,
+            until_message_id=until_message_id)
 
-        messages = build_context(
-            system_prompt=system_prompt,
-            user_input=user_input,
-            session_summary=latest_summary["summary_text"] if latest_summary else "",
-            summary_scope_end=latest_summary["source_until_message_id"] if latest_summary else 0,
-            global_memory=self.file_store.read("global"),
-            project_memory=self.file_store.read("project"),
-            skills=skills,
-            recent_messages=recent_dialogue,
-            compacted_user_messages=compacted_user_messages,
-            compacted_dropped=compacted_dropped,
-        )
-        total = self._estimate_prompt_tokens(messages)
-        if self.tool_registry is not None:
-            total += len(_tiktoken_enc.encode_ordinary(json.dumps(
-                self.tool_registry.as_openai_schemas(), ensure_ascii=False,
-            )))
-        return total
+    def refresh_summary(self, session_id, messages):
+        from ..agent.context import render_handoff_notice
+        active = self._active_context(session_id)
+        if active:
+            content = render_handoff_notice(active["summary_text"],
+                                            str(self._context_directory(session_id) / "summary.md"))
+            for message in messages:
+                if message.get("role") == "user" and isinstance(message.get("content"), str) and message["content"].startswith("【历史交接摘要】"):
+                    message["content"] = content
+                    break
 
-    def estimate_context_breakdown(
-        self,
-        session_id: str,
-        system_prompt: str,
-        user_input: str = "",
-    ) -> dict[str, int]:
-        """估算上下文拆分（系统提示词/工具定义/对话消息），供用量 hover 展示。
+    def estimate_context_tokens(self, session_id, system_prompt, llm=None, user_input=""):
+        messages = self._compose_context(session_id, system_prompt, user_input=user_input)
+        return self._estimate_prompt_tokens(messages) + self._tool_schema_tokens()
 
-        与 estimate_context_tokens 同口径，只是按 role 归类；不会触发压缩或改动状态。
-        工具 schema 单独计，对话消息为 user/assistant/tool 之和。
-        """
-        latest_summary = self.store.summaries.get_latest_summary(session_id)
-        scope_end = latest_summary["source_until_message_id"] if latest_summary else 0
-        recent_dialogue = self._clear_old_tool_results(self.store.sessions.get_messages_since(
-            session_id=session_id, after_message_id=scope_end,
-        ))
-        compacted_user_messages, compacted_dropped = self.collect_compacted_user_messages(session_id, scope_end)
+    def _tool_schema_tokens(self):
+        return len(_tiktoken_enc.encode_ordinary(json.dumps(self.tool_registry.as_openai_schemas(), ensure_ascii=False))) if self.tool_registry else 0
 
-        skills = self.skill_store.list_enabled()
-        skill_text = "\n".join(f"- {s['name']}：{s['description']}" for s in skills)
-        if len(_tiktoken_enc.encode_ordinary(skill_text)) > SKILL_MAX_TOKENS:
-            skills = [{"name": s["name"], "description": ""} for s in skills]
+    def estimate_context_breakdown(self, session_id, system_prompt, user_input=""):
+        messages = self._compose_context(session_id, system_prompt, user_input=user_input)
+        return {"system_prompt_tokens": self._estimate_prompt_tokens([m for m in messages if m["role"] == "system"]),
+                "history_tokens": self._estimate_prompt_tokens([m for m in messages if m["role"] != "system"]),
+                "tools_tokens": self._tool_schema_tokens(), "input_user_tokens": 0}
 
-        messages = build_context(
-            system_prompt=system_prompt,
-            user_input=user_input,
-            session_summary=latest_summary["summary_text"] if latest_summary else "",
-            summary_scope_end=scope_end,
-            global_memory=self.file_store.read("global"),
-            project_memory=self.file_store.read("project"),
-            skills=skills,
-            recent_messages=recent_dialogue,
-            compacted_user_messages=compacted_user_messages,
-            compacted_dropped=compacted_dropped,
-        )
-
-        system_tokens = 0
-        dialogue_tokens = 0
-        for message in messages:
-            if message.get("role") == "system":
-                system_tokens += self._estimate_prompt_tokens([message])
-            else:
-                dialogue_tokens += self._estimate_prompt_tokens([message])
-
-        tools_tokens = 0
-        if self.tool_registry is not None:
-            tools_tokens = len(_tiktoken_enc.encode_ordinary(json.dumps(
-                self.tool_registry.as_openai_schemas(), ensure_ascii=False,
-            )))
-        return {
-            "system_prompt_tokens": system_tokens,
-            "tools_tokens": tools_tokens,
-            "history_tokens": dialogue_tokens,
-            "input_user_tokens": 0,
-        }
-
-    def build_prompt_messages(
-        self,
-        session_id: str,
-        system_prompt: str,
-        user_input: str,
-        llm: Any,
-    ) -> list[dict[str, str]]:
-        """组装一次模型请求的完整上下文。
-
-        消息顺序：system 提示词 → 压缩说明（摘要 + 用户原话回放，role='user'）
-        → 摘要边界之后的原文。被压原文不进上下文，但仍在 messages 表里。
-
-        压缩说明故意用 role='user' 而不是 system：放到 system 会让摘要获得高于
-        用户陈述的权重，摘要一旦写错就会压过后面真实的用户话。
-        """
-        # 加载最新摘要（一个 session 最多一份总摘要）
-        latest_summary = self.store.summaries.get_latest_summary(session_id)
-        after_message_id = latest_summary["source_until_message_id"] if latest_summary else 0
-        combined_summary_text = latest_summary["summary_text"] if latest_summary else ""
-        summary_scope_end = latest_summary["source_until_message_id"] if latest_summary else 0
-
-        # 取所有消息（包括 tool_call/tool_result/thinking）
-        recent_dialogue = self.store.sessions.get_messages_since(
-            session_id=session_id,
-            after_message_id=after_message_id,
-        )
-
-        # Layer 2: 清除非最近轮次的 compactable 工具结果内容
-        recent_dialogue = self._clear_old_tool_results(recent_dialogue)
-
-        # 检查并同步压缩；压缩完成后重新加载摘要和剩余对话再发给模型。
-        if self.check_and_compact_sync(
-            session_id,
-            llm,
-            recent_dialogue=recent_dialogue,
-            system_prompt=system_prompt,
-        ):
-            latest_summary = self.store.summaries.get_latest_summary(session_id)
-            after_message_id = latest_summary["source_until_message_id"] if latest_summary else 0
-            combined_summary_text = latest_summary["summary_text"] if latest_summary else ""
-            summary_scope_end = latest_summary["source_until_message_id"] if latest_summary else 0
-            recent_dialogue = self.store.sessions.get_messages_since(
-                session_id=session_id,
-                after_message_id=after_message_id,
-            )
-            recent_dialogue = self._clear_old_tool_results(recent_dialogue)
-
-        # 压缩区用户原话回放：随摘要一起注入，写在压缩说明的第一部分。
-        compacted_user_messages, compacted_dropped = self.collect_compacted_user_messages(
-            session_id, summary_scope_end,
-        )
-
-# 读取用户指令（用户维护、常驻、最高优先级）与文件化长期记忆
-        user_instructions = self.file_store.read_instructions()
-        global_memory = self.file_store.read("global")
-        project_memory = self.file_store.read("project")
-
-        # 注入已启用的 Skill，按 token 长度降级
-        skills = self.skill_store.list_enabled()
-        skill_text = "\n".join(f"- {s['name']}：{s['description']}" for s in skills)
-        estimated_tokens = len(_tiktoken_enc.encode_ordinary(skill_text))
-        if estimated_tokens > SKILL_MAX_TOKENS:
-            skills = [{"name": s["name"], "description": ""} for s in skills]
-            self.logger.info(
-                "Skill 全量注入(仅名称): count=%s est_tokens=%s", len(skills), estimated_tokens
-            )
-        else:
-            self.logger.info(
-                "Skill 全量注入: count=%s est_tokens=%s", len(skills), estimated_tokens
-            )
-
-        messages = build_context(
-            system_prompt=system_prompt,
-            user_input="",
-            session_summary=combined_summary_text,
-            summary_scope_end=summary_scope_end,
-            user_instructions=user_instructions,
-            global_memory=global_memory,
-            project_memory=project_memory,
-            skills=skills,
-            recent_messages=recent_dialogue,
-            compacted_user_messages=compacted_user_messages,
-            compacted_dropped=compacted_dropped,
-        )
-        self.logger.info(
-            "构建上下文: session_id=%s summaries=%s recent_messages=%s global_chars=%s project_chars=%s skills=%s",
-            session_id,
-            1 if latest_summary else 0,
-            len(recent_dialogue),
-            len(global_memory),
-            len(project_memory),
-            len(skills),
-        )
-        return messages
+    def build_prompt_messages(self, session_id, system_prompt, user_input, llm):
+        recent = self._recent_context_rows(session_id)
+        if self.check_and_compact_sync(session_id, llm, recent_dialogue=recent, system_prompt=system_prompt):
+            recent = self._recent_context_rows(session_id)
+        return self._compose_context(session_id, system_prompt, recent, user_input=user_input if getattr(self, "parent_session_id", "") else "")
 
     @staticmethod
     def _estimate_message_tokens(msg: dict[str, Any]) -> int:
@@ -864,6 +470,7 @@ class MemoryManager:
 
     def record_prompt_tokens(self, tokens: int) -> None:
         """记录模型返回的实际 prompt token 数，供 UI 优先展示。"""
+        self.last_prompt_tokens = tokens
         if tokens > 0 and self.on_prompt_tokens:
             try:
                 self.on_prompt_tokens(tokens)
@@ -896,128 +503,3 @@ class MemoryManager:
             self.logger.info("清理工具结果: session_id=%s", session_id)
         deleted = self.store.sessions.delete_session(session_id)
         return deleted
-
-    @staticmethod
-    def _summary_dialogue(
-        messages: list[dict[str, Any]],
-    ) -> str:
-        """把待压缩区间还原成纯对话正文，供摘要使用。
-
-        只保留用户消息和助手回复的正文及附件路径；thinking 是推理过程，
-        tool_call / tool_result 是过程痕迹，memory 类工具更与会话无关，
-        它们都不进入摘要（原文仍在 messages 表中可检索）。
-        """
-        lines: list[str] = []
-        for m in messages:
-            kind = m.get("kind")
-            if kind in {"tool_call", "tool_result"} and m.get("tool_name") in MEMORY_TOOLS:
-                # 记忆是独立存储、每次请求单独注入，不属于会话内容；这层判断在
-                # 将来恢复“工具摘要”时仍要保证记忆工具整类跳过。
-                continue
-            if kind not in {"user", "supplement", "assistant"}:
-                # 其余工具参数、工具输出和 thinking 都是过程痕迹，原文仍可检索。
-                continue
-            content = (m.get("content") or "").strip()
-            parts = [
-                part for part in (m.get("attachments") or [])
-                if isinstance(part, dict) and part.get("path")
-            ]
-            if not content and not parts:
-                continue
-            prefix = "用户（补充）" if kind == "supplement" else ("用户" if m.get("role") == "user" else "助手")
-            lines.append(f"{prefix}: {content}" if content else f"{prefix}:（仅附件）")
-            for part in parts:
-                lines.append(f"附件引用（{part.get('type', 'file')}）：{part['path']}")
-        return "\n\n".join(lines)
-
-    def _summarize_messages(
-        self,
-        messages: list[dict[str, Any]],
-        llm: Any,
-        existing_summary: str = "",
-        session_id: str | None = None,
-    ) -> str:
-        dialogue_text = self._summary_dialogue(messages)
-        if not dialogue_text:
-            # 该区间只有工具调用、记忆查询或思考，没有可复述的对话正文。
-            # 有旧摘要就沿用；没有则写一条明说“无正文”的占位，避免边界推进后
-            # 该段上下文彻底消失（原文仍可用检索工具取回）。
-            self.logger.info("压缩区间没有对话正文: has_existing=%s", bool(existing_summary))
-            if existing_summary and existing_summary.strip():
-                return existing_summary.strip()
-            return (
-                "（本段历史只有工具调用、记忆查询和推理过程，没有用户提问或助手答复正文；"
-                "需要细节时用 history_search(session='this')、read_conversation_turns(session='this') 和 "
-                "read_call_records(session='this') 检索原文。）"
-            )
-
-        if existing_summary and existing_summary.strip():
-            merge_hint = (
-                "你在为一个长任务写交接说明。材料分两部分：\n"
-                "【第一部分】是上一次压缩时留下的旧交接说明；\n"
-                "【第二部分】是从上次压缩结束到现在的新对话。\n"
-                "请把两部分合并成一份新的交接说明，让下一个模型看完就能接着干。\n\n"
-                f"{SUMMARY_RULES}"
-                "合并要求：\n"
-                "- 旧说明里的“用户明确要求”“用户要求”这类段落直接丢弃，不搬运：用户原话会另行以原文提供；\n"
-                "- 旧说明里的待办和“待确认”事项，只有在本次对话里能找到明确证据（已执行、已否决、用户已确认）时才更新状态，否则不写；\n"
-                "- 新对话推翻旧结论时，只保留新结论，并写明旧结论被否决（一行原因）；\n"
-                "- 同一件事在两部分里各说一遍时只留一版。\n\n"
-                f"【第一部分：旧交接说明】\n{existing_summary.strip()}\n\n"
-                f"【第二部分：新对话】\n{dialogue_text}"
-            )
-            prompt_content = f"请合并生成新的交接说明：\n\n{merge_hint}"
-        else:
-            prompt_content = (
-                "你在为一个长任务写交接说明，目的是让下一个模型直接接着干活，不重复已完成的工作。\n\n"
-                f"{SUMMARY_RULES}"
-                f"\n对话正文：\n\n{dialogue_text}"
-            )
-
-        prompt_messages = [
-            {
-                "role": "system",
-                "content": "你是严谨的中文技术交接作者，只写事实和结论，不堆砌过程。",
-            },
-            {
-                "role": "user",
-                "content": prompt_content,
-            },
-        ]
-        def on_compact_usage(info: dict) -> None:
-            if not session_id:
-                return
-            try:
-                self.store.usage.record(
-                    run_id=None,
-                    session_id=session_id,
-                    project_id=self.project_id,
-                    provider_id=None,
-                    model_id=getattr(llm, "model", None),
-                    started_at=time.time(),
-                    prompt_tokens=info.get("prompt_tokens") or 0,
-                    cached_tokens=info.get("cached_tokens"),
-                    completion_tokens=info.get("completion_tokens") or 0,
-                    scene="compact",
-                    owner_key=f"compact:{session_id}:{time.time():.0f}",
-                )
-            except Exception:
-                self.logger.exception("记录压缩用量失败")
-
-        summary = llm.complete_text(
-            messages=prompt_messages,
-            temperature=0.3,
-            on_usage=on_compact_usage,
-        )
-        self.logger.info("LLM 生成会话摘要: length=%s", len(summary))
-        cleaned = (summary or "").strip()
-        if not cleaned:
-            # 模型返回空正文时不能把空摘要写库，否则摘要注入直接失效、旧摘要也丢了。
-            self.logger.warning("摘要模型返回空正文，沿用原摘要")
-            return (existing_summary or "").strip() or (
-                "（本段历史的摘要生成失败，仅有工具调用和推理过程；需要细节时用 "
-                "history_search(session='this')、read_conversation_turns(session='this') 和 "
-                "read_call_records(session='this') 检索原文。）"
-            )
-        # 只存正文；展示时的【当前会话摘要】标题与检索提示由 build_context 统一添加。
-        return cleaned

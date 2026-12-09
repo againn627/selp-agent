@@ -78,6 +78,7 @@ export default function InputBar() {
   const [rewinding, setRewinding] = useState(false)
   const [creating, setCreating] = useState(false)
   const [savingModel, setSavingModel] = useState(false)
+  const [savingReasoning, setSavingReasoning] = useState(false)
   const [reasoningOpen, setReasoningOpen] = useState(false)
   const [pendingAttachments, setPendingAttachments] = useState(0)
   const [hasText, setHasText] = useState(false)
@@ -216,7 +217,7 @@ export default function InputBar() {
 
   const handleSend = async () => {
     const text = textareaRef.current?.value.trim() || ''
-    if ((!text && attachments.length === 0) || loading || savingModel || rewinding || pendingAttachments > 0 || creatingRef.current || !activeModel) return
+    if ((!text && attachments.length === 0) || loading || savingModel || savingReasoning || rewinding || pendingAttachments > 0 || creatingRef.current || !activeModel) return
     if (draftActive && !draftProjectId) return
     if (!draftActive && !currentSessionId) return
     const message = text
@@ -358,7 +359,7 @@ export default function InputBar() {
   // 任务运行中回车发送补充：不新建轮次，只向当前 run 投递约束变更。
   const handleSupplement = async () => {
     const text = textareaRef.current?.value.trim() || ''
-    if ((!text && attachments.length === 0) || !currentSessionId || savingModel || rewinding || pendingAttachments > 0 || !activeModel) return
+    if ((!text && attachments.length === 0) || !currentSessionId || savingModel || savingReasoning || rewinding || pendingAttachments > 0 || !activeModel) return
     if (pausePendingRef.current) {
       const pending = pausePendingRef.current
       pausePendingRef.current = null
@@ -843,7 +844,7 @@ export default function InputBar() {
               />
               <div className="input-bar__supplement-actions">
                 <button type="button" className="input-bar__supplement-cancel" onClick={handleCancelSupplement}>取消</button>
-                <button type="button" className="btn btn--primary input-bar__supplement-submit" onClick={() => void handleSupplement()} disabled={!canSubmit}>
+                <button type="button" className="btn btn--primary input-bar__supplement-submit" onClick={() => void handleSupplement()} disabled={!canSubmit || savingReasoning}>
                   确认补充
                 </button>
               </div>
@@ -914,7 +915,7 @@ export default function InputBar() {
 
           <div className="input-bar__actions">
             <ReasoningControl
-              key={`${activeModel?.provider_id}:${activeModel?.model_id}`}
+              key={`${modelSessionId || 'draft'}:${activeModel?.provider_id}:${activeModel?.model_id}`}
               model={modelLabel}
               effort={reasoningEffort}
               levels={reasoningLevels}
@@ -924,18 +925,19 @@ export default function InputBar() {
               onClose={() => setReasoningOpen(false)}
               onSave={async (effort) => {
                 if (!activeModel) return
-                setSavingModel(true)
+                setSavingReasoning(true)
                 clearNotice()
                 try {
                   await switchModel(activeModel.provider_id, activeModel.model_id, effort, modelSessionId)
                 } catch (err) {
                   showNotice(err instanceof Error ? err.message : '设置思考程度失败', 'error')
+                  throw err
                 } finally {
-                  setSavingModel(false)
+                  setSavingReasoning(false)
                 }
               }}
             />
-            <button className="input-bar__model-btn" title={modelTooltip} onClick={() => { setAttachmentMenuOpen(false); setReasoningOpen(false); toggleModelSelector() }} disabled={loading || savingModel}>
+            <button className="input-bar__model-btn" title={modelTooltip} onClick={() => { setAttachmentMenuOpen(false); setReasoningOpen(false); toggleModelSelector() }} disabled={loading || savingModel || savingReasoning}>
               <span className="truncate">{modelLabel}</span>
               <span className="model-selector__btn-arrow">▾</span>
             </button>
@@ -966,7 +968,7 @@ export default function InputBar() {
               <button
                 className="input-bar__send"
                 onClick={() => void handleSend()}
-                disabled={disabled}
+                disabled={disabled || savingReasoning}
                 title="发送"
               >
                 <svg width="13" height="13" viewBox="0 0 14 14" fill="none">

@@ -180,10 +180,13 @@ def _change_statistics(before: bytes, after: bytes) -> dict:
     try:
         if b"\0" in before or b"\0" in after:
             raise UnicodeError
-        result = compare_text(before.decode("utf-8"), after.decode("utf-8"))
-        return {key: result[key] for key in ("added_chars", "deleted_chars", "note")}
+        text = after.decode("utf-8")
+        result = compare_text(before.decode("utf-8"), text)
+        return {**{key: result[key] for key in ("added_chars", "deleted_chars", "note")},
+                "current_chars": len(text.replace("\r\n", "\n").replace("\r", "\n"))}
     except UnicodeError:
-        return {"added_chars": None, "deleted_chars": None, "note": "非 UTF-8 文本，无法统计字符变更"}
+        return {"added_chars": None, "deleted_chars": None, "current_chars": None,
+                "note": "非 UTF-8 文本，无法统计字符变更"}
 
 
 def _change_line(change: dict) -> str:
@@ -191,9 +194,24 @@ def _change_line(change: dict) -> str:
     text = f"{label}：{change['path']}"
     if change["added_chars"] is not None:
         text += f"（新增 {change['added_chars']}、删除 {change['deleted_chars']} 字符）"
+    if change.get("current_chars") is not None:
+        text += f"；文件正文共 {change['current_chars']} 字符"
     if change["note"]:
         text += f"；{change['note']}"
     return text
+
+
+def _context_size_note(path: Path, content: bytes, context) -> str:
+    root = (context or {}).get("context_root")
+    if not root or not path.resolve().is_relative_to(Path(root).resolve()):
+        return ""
+    from ..memory.context_files import length_note
+    try:
+        note = length_note(path.name, content.decode("utf-8"),
+                           summary=path.resolve() == (Path(root) / "summary.md").resolve())
+    except ValueError as exc:
+        raise ValueError(f"{exc} 本次内容尚未写入。") from exc
+    return f"\n提示：{note}" if note else ""
 
 
 def _write_file(path: str, content: str, context=None) -> str | ToolResult:
@@ -205,6 +223,10 @@ def _write_file(path: str, content: str, context=None) -> str | ToolResult:
         return ToolResult.error(f"不允许修改 selp-agent 自身程序目录: {p}")
     if _is_user_instructions_path(p):
         return ToolResult.error(f"不允许修改用户指令文件: {p}")
+    try:
+        size_note = _context_size_note(p, content.encode("utf-8"), context)
+    except ValueError as exc:
+        return ToolResult.error(str(exc), "CONTENT_TOO_LARGE")
     recorder = (context or {}).get("change_recorder")
     p.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -213,7 +235,7 @@ def _write_file(path: str, content: str, context=None) -> str | ToolResult:
         _write_text(p, content, recorder)
         change = {"path": str(p), "status": "modified" if existed else "added",
                   **_change_statistics(original, content.encode("utf-8"))}
-        return ToolResult("已更新以下文件：\n" + _change_line(change))
+        return ToolResult("已更新以下文件：\n" + _change_line(change) + size_note)
     except Exception as e:
         return ToolResult.error(f"写入失败: {e}")
 
@@ -297,6 +319,7 @@ def _edit_file(edits: list[dict], context=None) -> ToolResult:
         if not edits:
             raise ValueError("edits 不能为空")
         before, after = _prepare_file_edits(edits, context.get("project"))
+        size_notes = "".join(_context_size_note(path, content, context) for path, content in after.items())
     except (ValueError, OSError) as exc:
         return ToolResult.error(f"编辑校验失败：{exc}\n未修改任何文件。", "EDIT_VALIDATION_FAILED")
     changes = [
@@ -332,7 +355,7 @@ def _edit_file(edits: list[dict], context=None) -> ToolResult:
             text = f"写入失败：{path}：{exc}"
             text += "\n已完成以下文件：\n" + summary() if applied else "\n未修改任何文件。"
             return ToolResult.error(text, "EDIT_APPLY_FAILED")
-    return ToolResult("已更新以下文件：\n" + summary())
+    return ToolResult("已更新以下文件：\n" + summary() + size_notes)
 
 
 def _list_files(path: str = ".", context=None) -> str | ToolResult:
@@ -351,7 +374,22 @@ def _list_files(path: str = ".", context=None) -> str | ToolResult:
     return f"{p}/:\n" + "\n".join(lines)
 
 
+def _delete_file(path: str, context=None):
+    root = (context or {}).get("context_root")
+    if not root:
+        return ToolResult.error("delete_file 只用于维护本会话交接文档")
+    target = Path(path).expanduser()
+    target = (target if target.is_absolute() else Path(root) / target).resolve()
+    if not target.is_relative_to(Path(root).resolve()) or target.suffix.lower() != ".md" or target.name == "summary.md":
+        return ToolResult.error("只能删除本会话交接目录中的附录 Markdown，不能删除 summary.md")
+    if target.is_file():
+        target.unlink()
+    return ToolResult(f"已删除交接文档：{target}；请同时更新引用")
+
+
 def register_file_tools(registry: ToolRegistry) -> None:
+    registry.register(ToolDef(name="delete_file", description="删除本会话交接目录中的附录 Markdown 文件；需同时更新引用，不用于业务文件。",
+        parameters={"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"], "additionalProperties": False}, handler=_delete_file))
     registry.register(ToolDef(
         name="read_file",
         description="按行读取 UTF-8 文本，默认 200 行、最多 500 行和约 20000 字符。返回绝对路径、真实行号、总行数及续读位置。"

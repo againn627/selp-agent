@@ -90,7 +90,7 @@ export interface HistoryMessage {
  * - tool：args 是调用参数（JSON 字符串），result 是结果正文（后端可能已截断）
  * 参数与结果分开存，和桌面端工具卡一致，不再拼成一段。
  */
-export type TimelineKind = 'user' | 'assistant' | 'thinking' | 'tool' | 'error' | 'status' | 'agent'
+export type TimelineKind = 'user' | 'assistant' | 'thinking' | 'tool' | 'error' | 'status' | 'agent' | 'compaction'
 
 /** 消息附件引用：path 是后端所在电脑上的绝对路径。 */
 export interface ChatAttachmentRef {
@@ -100,6 +100,7 @@ export interface ChatAttachmentRef {
 }
 
 export interface TimelineItem {
+  compaction?: import("../../shared/sessionSync").SyncCompaction
   key: string
   kind: TimelineKind
   label: string

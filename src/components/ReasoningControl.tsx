@@ -19,24 +19,38 @@ interface Props {
 export default function ReasoningControl({ model, effort, levels, open, disabled, onToggle, onClose, onSave }: Props) {
   const triggerRef = useRef<HTMLButtonElement>(null)
   const committingRef = useRef(false)
+  const awaitingEffort = useRef<string | null>(null)
   const [preview, setPreview] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
   const selected = preview || effort
   const index = Math.max(0, levels.indexOf(selected))
   const position = levels.length > 1 ? index / (levels.length - 1) : 0.5
 
-  useEffect(() => { if (!open) setPreview(null) }, [open])
+  useEffect(() => { if (!open && !awaitingEffort.current) setPreview(null) }, [open])
+  useEffect(() => {
+    if (!saving && awaitingEffort.current === effort) {
+      awaitingEffort.current = null
+      setPreview(null)
+    }
+  }, [effort, saving])
 
   const commit = async (next: string) => {
-    if (disabled || committingRef.current || next === effort) {
-      if (!committingRef.current) setPreview(null)
+    if (disabled || committingRef.current || !levels.includes(next) || next === (awaitingEffort.current ?? effort)) {
+      if (!committingRef.current && !awaitingEffort.current) setPreview(null)
       return
     }
     committingRef.current = true
+    awaitingEffort.current = next
+    setPreview(next)
+    setSaving(true)
     try {
       await onSave(next)
+    } catch {
+      awaitingEffort.current = null
+      setPreview(null)
     } finally {
       committingRef.current = false
-      setPreview(null)
+      setSaving(false)
     }
   }
 
@@ -52,7 +66,7 @@ export default function ReasoningControl({ model, effort, levels, open, disabled
         ref={triggerRef}
         type="button"
         className={`reasoning-control__trigger${open ? ' reasoning-control__trigger--open' : ''}`}
-        aria-label={`思考程度：${labels[effort] || effort}`}
+        aria-label={`思考程度：${labels[selected] || selected}`}
         aria-expanded={open}
         aria-haspopup="dialog"
         disabled={disabled}
@@ -60,7 +74,7 @@ export default function ReasoningControl({ model, effort, levels, open, disabled
         title="调整思考程度"
       >
         <Zap size={13} strokeWidth={1.7} aria-hidden="true" />
-        <span>{labels[effort] || effort}</span>
+        <span>{labels[selected] || selected}</span>
         <ChevronDown size={12} aria-hidden="true" />
       </button>
       {open && (
@@ -70,7 +84,7 @@ export default function ReasoningControl({ model, effort, levels, open, disabled
             <span className="reasoning-control__model" title={model}>思考程度</span>
             <span className="reasoning-control__level">{labels[selected] || selected}</span>
           </div>
-          <div className="reasoning-control__slider" style={{ '--reasoning-position': position } as CSSProperties}>
+          {levels.length < 2 ? <p className="reasoning-control__fixed">当前模型可用的思考程度只有“{labels[selected] || selected}”。</p> : <div className="reasoning-control__slider" style={{ '--reasoning-position': position } as CSSProperties}>
             <div className="reasoning-control__fill" />
             <div className="reasoning-control__dots" aria-hidden="true">
               {levels.map((level, dotIndex) => <span key={level} className={dotIndex <= index ? 'is-active' : ''} />)}
@@ -84,10 +98,10 @@ export default function ReasoningControl({ model, effort, levels, open, disabled
               value={levels.length > 1 ? index : 1}
               aria-label="思考程度"
               aria-valuetext={labels[selected] || selected}
-              disabled={disabled || levels.length < 2}
+              disabled={disabled || saving}
               onChange={(event) => setPreview(levels[Number(event.currentTarget.value)])}
               onPointerUp={(event) => void commit(levels[Number(event.currentTarget.value)])}
-              onPointerCancel={() => setPreview(null)}
+              onPointerCancel={() => { if (!awaitingEffort.current) setPreview(null) }}
               onKeyUp={(event) => {
                 if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) {
                   void commit(levels[Number(event.currentTarget.value)])
@@ -95,7 +109,7 @@ export default function ReasoningControl({ model, effort, levels, open, disabled
               }}
               onBlur={(event) => void commit(levels[Number(event.currentTarget.value)])}
             />
-          </div>
+          </div>}
         </div>
       )}
     </div>

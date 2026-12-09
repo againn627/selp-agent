@@ -23,3 +23,6 @@ selp = "selp_agent.server:main"
 [tool.setuptools.packages.find]
 include = ["selp_agent*"]
 exclude = ["selp_data*"]
+
+[tool.setuptools.package-data]
+selp_agent = ["agent/prompts/*.md"]

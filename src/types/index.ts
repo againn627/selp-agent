@@ -236,8 +236,11 @@ export interface SSEEvent {
 
 // ─── ChatBubble（UI 状态） ────────────────────
 export interface ChatBubble {
+  compaction_id?: string
+  compaction?: import("../../shared/sessionSync").SyncCompaction
+  session_id?: string
   id: number
-  role: 'user' | 'assistant' | 'thinking' | 'tool' | 'sub_agent'
+  role: 'user' | 'assistant' | 'thinking' | 'tool' | 'sub_agent' | 'compaction'
   content: string
   loading?: boolean
   message_id?: number
