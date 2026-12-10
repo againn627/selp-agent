@@ -16,6 +16,9 @@ import { runStatusForMessage, type RunInfo } from '@/stores/chatStore'
 import { runPresentation } from '../../shared/runPresentation'
 import { agentActionLabel } from '../../shared/agentDisplay'
 
+// 已有会话内的上下文整理过程，暂时隐藏旧的底部提示。
+const SHOW_LEGACY_COMPACTION_STATUS = false
+
 const RETRYABLE_TOOLS = new Set([
   'read_file',
   'read_image',
@@ -953,7 +956,7 @@ export default function ChatPanel() {
         )}
       </div>
 
-      {statusText === '上下文压缩中' && (
+      {SHOW_LEGACY_COMPACTION_STATUS && statusText === '上下文压缩中' && (
         <div className="chat-compression-status" role="status" aria-live="polite">
           <LoaderCircle className="chat-compression-status__spinner" size={15} strokeWidth={2} />
           <span>上下文压缩中</span>

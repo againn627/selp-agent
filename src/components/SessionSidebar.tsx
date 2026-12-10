@@ -789,6 +789,7 @@ export default function SessionSidebar() {
         </>}
         {menuSession && <>
           <button role="menuitem" autoFocus disabled={savingTitleId === menuSession.id} onClick={() => { setMenu(null); setEditingSession({ id: menuSession.id, title: menuSession.title }) }}><Pencil size={15} />重命名</button>
+          <button role="menuitem" disabled={menuSession.running} onClick={() => { setMenu(null); void handleArchive(menuSession.id) }}><Archive size={15} />归档会话</button>
           <div className="sidebar-menu__submenu-group" onMouseEnter={() => { if (moveTriggerRef.current) openMoveMenu(moveTriggerRef.current) }} onMouseLeave={() => setMoveMenu(null)}>
             <button ref={moveTriggerRef} className="sidebar-menu__submenu-trigger" role="menuitem" aria-haspopup="menu" aria-expanded={Boolean(moveMenu)} disabled={menuSession.running || Boolean(movingTo)} title={menuSession.running ? '会话运行结束后可移动' : '选择目标项目'} onClick={(event) => openMoveMenu(event.currentTarget)} onKeyDown={(event) => {
               if (event.key !== 'ArrowRight') return
@@ -823,7 +824,6 @@ export default function SessionSidebar() {
               {!visibleProjects.length && <span className="sidebar-menu__empty">暂无可移动的项目</span>}
             </div>}
           </div>
-          <button role="menuitem" disabled={menuSession.running} onClick={() => { setMenu(null); void handleArchive(menuSession.id) }}><Archive size={15} />归档会话</button>
           <div className="sidebar-menu__divider" />
           <button className="sidebar-menu__danger" role="menuitem" onClick={() => { setMenu(null); handleDelete(menuSession.id, menuSession.title) }}><Trash2 size={15} />删除会话</button>
         </>}
