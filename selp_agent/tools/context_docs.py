@@ -114,9 +114,13 @@ class Draft:
             ))
         registry.register(ToolDef(
             "finish_compaction",
-            "最后调用，提交全部暂存资料。传完整主摘要 summary，或省略以使用本次已暂存的主摘要。"
+            "提交主摘要和全部暂存资料。仅本次已暂存主摘要时可省略 summary。"
             "附录链接写成 [标题](documents/文件名.md)。成功即结束。",
-            _object({"summary": _STRING}), self.finish,
+            _object({"summary": {
+                "type": "string",
+                "description": "接手所需的完整 Markdown 主摘要。已收尾的工作只写一小段结果和验证范围。"
+                               "保留当前任务的目标、约束和进度。暂停事项仅写结论、恢复条件和必要的附录链接。",
+            }}), self.finish,
         ))
         return registry
 

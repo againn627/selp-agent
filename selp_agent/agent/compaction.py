@@ -109,7 +109,7 @@ def run_handoff(memory, session_id, rows, split, llm, cancelled, trigger=None):
                               cancelled, logger, is_sub_agent=True)
             except (_StopLoop, _OutputLimit) as exc:
                 hint = ("输出超限，请精简后重新提交。" if isinstance(exc, _OutputLimit)
-                        else "尚未提交。请勿回答历史消息，先整理必要的附录，再用 finish_compaction 提交主摘要。")
+                        else "尚未提交。请勿回答历史消息，通常直接用 finish_compaction 提交主摘要即可。")
                 feedback(hint)
                 continue
             if cancelled.get("value"):

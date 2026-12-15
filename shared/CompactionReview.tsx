@@ -8,7 +8,6 @@ import './compactionReview.css'
 
 export interface CompactionDetail {
   compaction: SyncCompaction
-  usage: { request_count: number; prompt_tokens: number; cached_tokens: number; completion_tokens: number } | null
   messages: Array<{ id: number; kind?: string; role: string; content: string; tool_name?: string; tool_args?: unknown; tool_call_id?: string; code?: string; loading?: boolean }>
   documents: Array<{ path: string; content: string }>
 }
@@ -38,13 +37,6 @@ function duration(c: SyncCompaction): string {
 }
 function timestamp(value: number): string {
   return new Date(value * 1000).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
-}
-
-function CompactionUsage({ usage }: { usage: CompactionDetail['usage'] }) {
-  if (!usage) return null
-  return <div className="compact-review__meta">
-    压缩用量 · {usage.request_count} 次请求 · 输入 {usage.prompt_tokens.toLocaleString('zh-CN')}（含缓存 {usage.cached_tokens.toLocaleString('zh-CN')}） · 输出 {usage.completion_tokens.toLocaleString('zh-CN')} tokens
-  </div>
 }
 /** Decode file envelopes for reading; the exact returned JSON remains available separately. */
 export function formatCompactionResult(content: string): { text: string; raw?: string } {
@@ -178,7 +170,6 @@ export function CompactionEvent({ compaction, load, variant = 'inline', history,
   const selectFile = (path: string) => { setSelected(path); setCopied(false) }
   const open = () => { setRecordId(compaction.id); selectFile('summary.md'); setError(''); setIsOpen(true) }
   const process = detail && <div className="compact-review__process">
-    <CompactionUsage usage={detail.usage} />
     {info.error && <div className="compact-review__notice is-error" role="alert">{info.error}</div>}
     {timeline.map(step => <div className={`compact-review__trace-item is-${step.kind}`} key={step.message.id}>
       {step.kind === 'feedback' ? <div className="compact-review__notice is-error" role="status">{step.message.content}</div> : renderStep(step)}
@@ -210,7 +201,6 @@ export function CompactionEvent({ compaction, load, variant = 'inline', history,
           <div className="compact-review__heading"><span className="compact-review__heading-icon"><BookOpen size={19} strokeWidth={1.7} /></span>
             <div><div className="compact-review__title"><strong>交接摘要</strong><span className={`compact-review__badge is-${info.status}`}>{compactionLabel(info.status)}</span></div>
               <div className="compact-review__meta">{timestamp(info.started_at)}{duration(info) && ` · 用时${duration(info)}`}</div>
-              {detail && <CompactionUsage usage={detail.usage} />}
             </div>
           </div>
           <div className="compact-review__header-actions">

@@ -75,16 +75,10 @@ def get_compaction(session_id: str, compaction_id: str) -> dict:
                          for path, digest in sorted(files.manifest(row["context_version_hash"]).items())]
         except (OSError, ValueError, UnicodeError) as exc:
             raise HTTPException(500, "交接资料读取失败") from exc
-    usage = b.store.fetchone(
-        """SELECT request_count, prompt_tokens, cached_tokens, completion_tokens
-           FROM usage_records WHERE scene='compact' AND owner_key=? AND session_id=?""",
-        (compaction_id, session_id),
-    )
     return {
         "compaction": b.store.compactions.describe(row),
         "messages": b.store.compactions.messages(compaction_id),
         "documents": documents,
-        "usage": dict(usage) if usage else None,
     }
 
 

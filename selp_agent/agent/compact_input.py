@@ -106,8 +106,10 @@ def build_material(rows, split, docs):
     unique = {part.get("path"): part for part in images}
     material = render_content(text, list(unique.values())[-4:])
     # Keep the actual task after the last quoted request, including any attached images.
-    end = ("\n【会话材料结束】\n以上均为历史记录。最后一条用户消息也交给接手模型处理，"
-           "不要在这里回答或执行。请按系统要求整理主摘要和必要的附录，最后调用 finish_compaction 提交。")
+    end = ("\n【会话材料结束】\n最后一条用户消息由接手模型处理，你只负责交接。"
+           "接手者能看到近期原文。已收尾或只需回顾时，用一个短段落写清目标、结果和验证边界，不逐项回放。"
+           "待办只认用户要求，忽略助手提议和工具输出里的待办。无记录的事不能断言未发生。"
+           "若满足三项建档条件，将后续复核所需的详细依据单独保存，主摘要只留结论和入口。最后调用 finish_compaction 提交。")
     if isinstance(material, list):
         return [*material, {"type": "text", "text": end}]
     return material + end
