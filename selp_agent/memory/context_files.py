@@ -1,16 +1,21 @@
-"""Editable handoff files backed by immutable, content-addressed objects."""
+"""Immutable handoff snapshots with a local Markdown mirror."""
 from __future__ import annotations
 
 import hashlib
 import json
+import posixpath
 import re
-import threading
 import shutil
+import tempfile
+import threading
 from pathlib import Path
 from urllib.parse import unquote
 
-SUMMARY_SOFT_CHARS, SUMMARY_HARD_CHARS = 5000, 7000
+import yaml
+
+SUMMARY_SOFT_CHARS, SUMMARY_HARD_CHARS = 3000, 4000
 DOCUMENT_SOFT_CHARS, DOCUMENT_HARD_CHARS = 10000, 12000
+DESCRIPTION_MAX_CHARS = 300
 
 
 def character_count(text: str) -> int:
@@ -18,11 +23,11 @@ def character_count(text: str) -> int:
     return len(text.replace("\r\n", "\n").replace("\r", "\n"))
 
 
-def length_note(name: str, text: str, *, summary: bool, validate: bool = True) -> str:
+def length_note(name: str, text: str, *, summary: bool) -> str:
     count = character_count(text)
     soft, hard = ((SUMMARY_SOFT_CHARS, SUMMARY_HARD_CHARS) if summary
                   else (DOCUMENT_SOFT_CHARS, DOCUMENT_HARD_CHARS))
-    if validate and count > hard:
+    if count > hard:
         raise ValueError(
             f"{name} 当前 {count} 字符，篇幅过长。建议控制在 {soft} 字符以内，按此目标需减少 {count - soft} 字符。"
             "请保留关键结论和待办，精简到建议篇幅；详细过程移到附录，必要时按独立事项拆分后重试。")
@@ -30,6 +35,45 @@ def length_note(name: str, text: str, *, summary: bool, validate: bool = True) -
         return (f"{name} 当前 {count} 字符，比建议的 {soft} 字符多 {count - soft} 字符。"
                 f"建议减少至少 {count - soft} 字符，精简重复内容和已完成的过程。")
     return ""
+
+
+def document_path(name: str) -> str:
+    """Accept a basename or the relative path used in summary links."""
+    name = name.removeprefix("documents/")
+    if (name.casefold() == "summary.md" or not re.fullmatch(r'[^.<>:"/\\|?*\x00-\x1f][^<>:"/\\|?*\x00-\x1f]*\.md', name)
+            or Path(name).is_reserved()):
+        raise ValueError(f"附录必须使用单个 .md 文件名：{name}")
+    return "documents/" + name
+
+
+def parse_document(path: str, text: str) -> tuple[str, str]:
+    """Return the document and its index description, clipping only oversized metadata."""
+    match = re.match(r"\A---\n(.*?)\n---\n", text, re.S)
+    if not match or not text[match.end():].strip():
+        raise ValueError(f"{path} 需要 YAML 头部和非空正文")
+    try:
+        data = yaml.safe_load(match[1])
+    except yaml.YAMLError as exc:
+        raise ValueError(f"{path} 的 YAML 头部无效") from exc
+    description = data.get("description") if isinstance(data, dict) else None
+    if not isinstance(description, str) or not description.strip():
+        raise ValueError(f"{path} 的 description 需要非空文本")
+    description = description.strip()
+    if len(description) > DESCRIPTION_MAX_CHARS:
+        description = description[:DESCRIPTION_MAX_CHARS].rstrip()
+        data["description"] = description
+        meta = yaml.safe_dump(data, allow_unicode=True, sort_keys=False)
+        text = f"---\n{meta}---\n" + text[match.end():]
+    return text, description
+
+
+def document_index(docs: dict[str, str]) -> list[dict[str, str]]:
+    index = []
+    for path in sorted(docs):
+        if path != "summary.md":
+            _, description = parse_document(path, docs[path])
+            index.append({"name": path.removeprefix("documents/"), "description": description})
+    return index
 
 
 class ContextFiles:
@@ -50,12 +94,14 @@ class ContextFiles:
             digest = hashlib.sha256(data).hexdigest()
             path = self.objects / digest[:2] / digest[2:]
             path.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                with path.open("xb") as stream:
-                    stream.write(data)
-            except FileExistsError:
+            if path.exists():
                 if path.read_bytes() != data:
                     raise ValueError("交接内容对象损坏")
+            else:
+                with tempfile.TemporaryDirectory(dir=path.parent) as staging:
+                    staged = Path(staging) / "object"
+                    staged.write_bytes(data)
+                    staged.replace(path)
             return digest
 
     def get(self, digest: str) -> bytes:
@@ -72,54 +118,86 @@ class ContextFiles:
     def summary(self, digest: str) -> str:
         return self.get(self.manifest(digest)["summary.md"]).decode("utf-8")
 
-    def snapshot(self, directory: Path, *, validate: bool = True) -> tuple[str, list[str]]:
-        warnings: list[str] = []
-        files: dict[str, str] = {}
-        summary = directory / "summary.md"
-        if not summary.is_file() or not summary.read_text(encoding="utf-8").strip():
-            raise ValueError("请先使用文件工具写好 summary.md，摘要不能为空")
-        for path in sorted(directory.rglob("*")):
-            if path.is_symlink() or not path.resolve().is_relative_to(directory.resolve()):
-                raise ValueError(f"交接目录不允许符号链接：{path}")
-            if not path.is_file():
-                continue
-            if path.suffix.lower() != ".md":
-                raise ValueError(f"交接目录只能保存 Markdown 文件：{path.name}")
-            data = path.read_bytes()
-            text = data.decode("utf-8")
-            note = length_note(path.name, text, summary=path == summary, validate=validate)
+    def documents(self, version: str | None) -> dict[str, str]:
+        if not version:
+            return {}
+        return {path: self.get(digest).decode("utf-8")
+                for path, digest in self.manifest(version).items()}
+
+    def snapshot(self, documents: dict[str, str]) -> tuple[str, list[str]]:
+        """Validate the whole draft before publishing any of its references."""
+        if not documents.get("summary.md", "").strip():
+            raise ValueError("主摘要不能为空")
+        if len({name.casefold() for name in documents}) != len(documents):
+            raise ValueError("文档名不能仅大小写不同")
+        documents = documents.copy()
+        warnings = []
+        for path, text in documents.items():
+            if path != "summary.md":
+                if document_path(path) != path:
+                    raise ValueError(f"非法附录路径 {path}")
+                text, _ = parse_document(path, text)
+                if text != documents[path]:
+                    documents[path] = text
+                    warnings.append(f"{path} 的简介已截取至 {DESCRIPTION_MAX_CHARS} 字符以内。")
+            note = length_note(path, text, summary=path == "summary.md")
             if note:
                 warnings.append(note)
-            if validate:
-                for link in re.findall(r"\]\((?:<([^>]+)>|([^\s)]+))(?:\s+[^)]*)?\)", text):
-                    target = unquote(link[0] or link[1]).split("#", 1)[0]
-                    if not target or re.match(r"^[a-z]+://", target, re.I):
-                        continue
-                    if target.lower().endswith(".md"):
-                        local = Path(target)
-                        local = local if local.is_absolute() else path.parent / local
-                        if not local.is_file():
-                            raise ValueError(f"{path.name} 引用了不存在的文档：{target}")
-            files[path.relative_to(directory).as_posix()] = self.put(data)
-        payload = json.dumps(files, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        return self.put(payload), warnings
+            for link in re.finditer(r"\]\((?:<([^>]+)>|([^\s)]+))(?:\s+[^)]*)?\)", text):
+                target = unquote(link[1] or link[2]).split("#", 1)[0]
+                if target.lower().endswith(".md") and "://" not in target:
+                    local = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
+                    if local not in documents:
+                        raise ValueError(f"{path} 引用了不存在的文档：{target}")
+        return self.save_manifest(documents), warnings
 
-    def restore(self, digest: str, directory: Path) -> None:
-        manifest = self.manifest(digest)
+    def save_manifest(self, documents: dict[str, str]) -> str:
+        files = {path: self.put(text.encode("utf-8")) for path, text in documents.items()}
+        payload = json.dumps(files, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+        return self.put(payload)
+
+    def restore(self, digest: str | None, directory: Path) -> None:
+        """Stage changed Markdown only. A failed publish restores the previous mirror."""
+        root = directory.resolve()
+        if directory.is_symlink() or not root.is_relative_to(self.root.resolve()):
+            raise ValueError("非法会话交接目录")
+        docs = self.documents(digest)
+        existing = {p.relative_to(directory).as_posix() for p in directory.rglob("*.md")}
+        if not docs and not existing:
+            return
         directory.mkdir(parents=True, exist_ok=True)
-        for path in directory.rglob("*.md"):
-            if path.is_symlink() or not path.resolve().is_relative_to(directory.resolve()):
-                raise ValueError("交接目录存在非法链接")
-            if path.relative_to(directory).as_posix() not in manifest:
-                path.unlink()
-        for relative, content_hash in manifest.items():
-            path = directory / relative
-            if not path.resolve().is_relative_to(directory.resolve()):
-                raise ValueError("非法交接文档路径")
-            path.parent.mkdir(parents=True, exist_ok=True)
-            data = self.get(content_hash)
-            if not path.exists() or path.read_bytes() != data:
-                path.write_bytes(data)
+        with tempfile.TemporaryDirectory(dir=directory) as staging:
+            changes = []
+            for i, name in enumerate(sorted(existing | docs.keys())):
+                target = directory / name
+                if target.is_symlink() or not target.resolve().is_relative_to(root):
+                    raise ValueError("非法交接文档路径")
+                staged = Path(staging) / str(i)
+                if name in docs:
+                    data = docs[name].encode("utf-8")
+                    if target.is_file() and target.read_bytes() == data:
+                        continue
+                    staged.write_bytes(data)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                if target.exists() and not target.is_file():
+                    raise ValueError(f"交接文档路径已被占用：{name}")
+                changes.append((target, staged))
+            applied = []
+            try:
+                for target, staged in changes:
+                    backup = staged.with_suffix(".bak")
+                    if target.exists():
+                        target.replace(backup)
+                    applied.append((target, backup))
+                    if staged.exists():
+                        staged.replace(target)
+            except OSError:
+                for target, backup in reversed(applied):
+                    if backup.exists():
+                        backup.replace(target)
+                    else:
+                        target.unlink(missing_ok=True)
+                raise
 
     def remove_session(self, session_id: str) -> None:
         directory = self.directory(session_id).parent

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 
 from ..ids import new_id
@@ -52,6 +53,12 @@ CREATE TABLE IF NOT EXISTS context_compaction_messages (
 """
 
 
+def remap_message_refs(text: str, id_map: dict[int, int]) -> str:
+    """Only rewrite explicit local citations, never arbitrary numbers in user data."""
+    return re.sub(r"\[id=(\d{1,19})\]",
+                  lambda m: f"[id={id_map.get(int(m[1]), m[1])}]", text)
+
+
 class CompactionStore:
     def __init__(self, db):
         self.db = db
@@ -65,32 +72,6 @@ class CompactionStore:
             db._conn.execute("UPDATE context_compactions SET status='stopped',finished_at=? WHERE status='running'", (time.time(),))
             db._conn.execute("UPDATE context_compaction_messages SET loading=0 WHERE loading=1")
             db._conn.commit()
-        self._move_existing_summaries()
-
-    def _move_existing_summaries(self):
-        """Preserve existing handoffs before retiring the old table, never resummarize history."""
-        if not self.db.fetchone("SELECT name FROM sqlite_master WHERE type='table' AND name='session_summaries'"):
-            return
-        with self.db.transaction() as conn:
-            for row in conn.execute("SELECT * FROM session_summaries ORDER BY source_until_message_id,id").fetchall():
-                content = row["summary_text"] or ""
-                if not content.strip() or not row["source_until_message_id"]:
-                    continue
-                content_hash = self.files.put(content.encode("utf-8"))
-                version = self.files.put(json.dumps({"summary.md": content_hash}, sort_keys=True, separators=(",", ":")).encode())
-                boundary = row["source_until_message_id"]
-                first = conn.execute("SELECT MIN(id) FROM messages WHERE session_id=? AND id<=?", (row["session_id"],boundary)).fetchone()[0]
-                if first is None:
-                    continue
-                cid = new_id()
-                conn.execute("""INSERT INTO context_compactions(id,session_id,anchor_message_id,source_from_message_id,
-                    source_until_message_id,status,context_version_hash,started_at,finished_at)
-                    VALUES (?,?,?,?,?,'completed',?,?,?)""",
-                    (cid, row["session_id"], boundary, first, boundary, version, row["created_at"], row["created_at"]))
-                conn.execute("UPDATE sessions SET active_compaction_id=? WHERE id=?", (cid, row["session_id"]))
-                if self.files.summary(version) != content:
-                    raise RuntimeError("旧摘要内容迁移校验失败，保留原摘要表")
-            conn.execute("DROP TABLE session_summaries")
 
     def active(self, session_id, sub_session_id=None):
         table, owner = ("sub_sessions", sub_session_id) if sub_session_id else ("sessions", session_id)
@@ -101,47 +82,34 @@ class CompactionStore:
     def summary_record(self, row):
         if not row:
             return None
-        return {**dict(row), "summary_text": self.files.summary(row["context_version_hash"]), "created_at": row["started_at"]}
+        manifest = self.files.manifest(row["context_version_hash"])
+        return {**dict(row), "summary_text": self.files.get(manifest["summary.md"]).decode("utf-8"),
+                "document_count": len(manifest) - 1, "created_at": row["started_at"]}
 
     def current_summary(self, session_id, sub_session_id=None):
-        row = self.active(session_id, sub_session_id)
-        result = self.summary_record(row)
-        if not row:
-            return None
-        directory = self.files.directory(session_id, sub_session_id)
-        path = directory / "summary.md"
-        if not path.is_file():
-            self.files.restore(row["context_version_hash"], directory)
-        # A failed handoff may have left partial direct edits: its old checkpoint
-        # remains effective until a subsequent successful handoff. Ordinary edits
-        # outside that interval are read from the working file, not another DB copy.
-        pending = self.db.fetchone("""SELECT 1 FROM context_compactions WHERE session_id=? AND sub_session_id IS ?
-            AND started_at>? AND status!='completed' LIMIT 1""", (session_id,sub_session_id,row["started_at"]))
-        if not pending:
-            from .context_files import character_count, SUMMARY_HARD_CHARS
-            text = path.read_text(encoding="utf-8")
-            if text.strip() and character_count(text) <= SUMMARY_HARD_CHARS:
-                result["summary_text"] = text
-        return result
+        return self.summary_record(self.active(session_id, sub_session_id))
 
     def get_latest_summary(self, session_id):
         return self.current_summary(session_id)
 
     def get_summary_for_boundary(self, session_id, until_message_id):
-        return self.summary_record(self.db.fetchone("""SELECT * FROM context_compactions WHERE session_id=?
-            AND sub_session_id IS NULL AND status='completed' AND source_until_message_id<=?
-            ORDER BY source_until_message_id DESC, started_at DESC LIMIT 1""", (session_id, until_message_id)))
+        return self.summary_record(self.db.fetchone("""SELECT c.* FROM context_compactions c
+            JOIN messages m ON m.session_id=c.session_id AND m.id=?
+            WHERE c.session_id=? AND c.sub_session_id IS NULL AND c.status='completed'
+            AND c.source_until_message_id<=m.id AND c.anchor_message_id<=m.id AND c.finished_at<=m.created_at
+            ORDER BY c.finished_at DESC,c.rowid DESC LIMIT 1""", (until_message_id, session_id)))
 
-    def begin(self, session_id, sub_session_id, first, last, anchor, model, run_id=None, parent_tool_call_id=None):
+    def begin(self, session_id, sub_session_id, first, last, anchor, model, run_id=None, parent_tool_call_id=None, *, base_id):
         cid = new_id()
-        base = self.active(session_id, sub_session_id)
         with self.db.transaction() as conn:
+            if (self.active(session_id, sub_session_id) or {}).get("id") != base_id:
+                raise ValueError("交接的基础版本已变化，请重新读取")
             if sub_session_id and not conn.execute("SELECT 1 FROM sub_sessions WHERE id=? AND parent_session_id=?", (sub_session_id, session_id)).fetchone():
                 raise ValueError("子会话不属于该主会话")
             conn.execute("""INSERT INTO context_compactions(id,session_id,sub_session_id,run_id,parent_tool_call_id,
                 anchor_message_id,base_compaction_id,source_from_message_id,source_until_message_id,status,model_id,started_at)
                 VALUES (?,?,?,?,?,?,?,?,?,'running',?,?)""", (cid,session_id,sub_session_id,run_id,parent_tool_call_id,
-                anchor,base["id"] if base else None,first,last,model,time.time()))
+                anchor,base_id,first,last,model,time.time()))
             self.publish(conn, cid)
         self.db.sync.notify()
         return cid
@@ -184,6 +152,7 @@ class CompactionStore:
                 active = self.active(row["session_id"], row["sub_session_id"])
                 if (active or {}).get("id") != row["base_compaction_id"]:
                     raise ValueError("交接的基础版本已变化，未提交")
+                self.files.restore(version, self.files.directory(row["session_id"], row["sub_session_id"]))
                 table, owner = ("sub_sessions", row["sub_session_id"]) if row["sub_session_id"] else ("sessions", row["session_id"])
                 conn.execute(f"UPDATE {table} SET active_compaction_id=? WHERE id=?", (cid,owner))
                 if not row["sub_session_id"]:
@@ -201,30 +170,35 @@ class CompactionStore:
         rows = self.db.fetchall("SELECT * FROM context_compaction_messages WHERE compaction_id=? ORDER BY seq", (cid,))
         return [{**dict(r), "tool_args": json.loads(r["tool_args_json"] or "null"), "attachments": json.loads(r["attachments_json"])} for r in rows]
 
-    def clone_for_fork(self, conn, old_root, new_root, id_map, run_map, old_sub=None, new_sub=None, published_before=None):
+    def clone_for_fork(self, conn, old_root, new_root, id_map, run_map, old_sub=None, new_sub=None, *, published_before, sub_map):
         """Copy only checkpoints already visible at the fork, remap local document paths."""
         if not id_map:
             return
         limit = max(id_map)
-        old_dir = self.files.directory(old_root, old_sub)
         new_dir = self.files.directory(new_root, new_sub)
         rows = conn.execute("""SELECT * FROM context_compactions WHERE session_id=? AND sub_session_id IS ?
             AND status='completed' AND anchor_message_id<=? AND source_until_message_id<=?
-            AND (? IS NULL OR finished_at<=?) ORDER BY started_at,id""", (old_root,old_sub,limit,limit,published_before,published_before)).fetchall()
+            AND finished_at<=? ORDER BY finished_at,rowid""",
+            (old_root, old_sub, limit, limit, published_before)).fetchall()
         latest = None
         for row in rows:
-            manifest = self.files.manifest(row["context_version_hash"])
-            rewritten = {}
-            for path, digest in manifest.items():
-                text = self.files.get(digest).decode("utf-8").replace(str(old_dir), str(new_dir)).replace(old_dir.as_posix(), new_dir.as_posix())
-                rewritten[path] = self.files.put(text.encode("utf-8"))
-            version = self.files.put(json.dumps(rewritten,ensure_ascii=False,sort_keys=True,separators=(",", ":")).encode())
+            docs = self.files.documents(row["context_version_hash"])
+            for path, text in docs.items():
+                # Generated IDs also occur in local context and tool result paths.
+                text = text.replace(old_root, new_root)
+                for old, new in sub_map.items():
+                    text = text.replace(old, new)
+                docs[path] = remap_message_refs(text, id_map)
+            version = self.files.save_manifest(docs)
             cid = new_id()
             conn.execute("""INSERT INTO context_compactions(id,session_id,sub_session_id,run_id,parent_tool_call_id,
-                anchor_message_id,source_from_message_id,source_until_message_id,status,context_version_hash,model_id,started_at,finished_at)
-                VALUES (?,?,?,?,?,?,?,?,'completed',?,?,?,?)""",
-                (cid,new_root,new_sub,run_map.get(row["run_id"]),row["parent_tool_call_id"],id_map[row["anchor_message_id"]],
-                 min(new for old,new in id_map.items() if row["source_from_message_id"] <= old <= row["source_until_message_id"]),id_map[row["source_until_message_id"]],version,row["model_id"],row["started_at"],row["finished_at"]))
+                base_compaction_id,anchor_message_id,source_from_message_id,source_until_message_id,status,
+                context_version_hash,model_id,started_at,finished_at)
+                VALUES (?,?,?,?,?,?,?,?,?,'completed',?,?,?,?)""",
+                (cid, new_root, new_sub, run_map.get(row["run_id"]), row["parent_tool_call_id"],
+                 latest[0] if latest else None, id_map[row["anchor_message_id"]],
+                 id_map[row["source_from_message_id"]], id_map[row["source_until_message_id"]],
+                 version, row["model_id"], row["started_at"], row["finished_at"]))
             conn.execute("""INSERT INTO context_compaction_messages(compaction_id,seq,role,kind,content,tool_name,
                 tool_args_json,tool_call_id,code,attachments_json,loading,created_at)
                 SELECT ?,seq,role,kind,content,tool_name,tool_args_json,tool_call_id,code,attachments_json,0,created_at
@@ -240,14 +214,8 @@ class CompactionStore:
             AND (anchor_message_id>=? OR source_until_message_id>=?)""",
             (session_id,sub_session_id,before_message_id,before_message_id))
         row = conn.execute("""SELECT * FROM context_compactions WHERE session_id=? AND sub_session_id IS ?
-            AND status='completed' ORDER BY source_until_message_id DESC,started_at DESC LIMIT 1""", (session_id,sub_session_id)).fetchone()
+            AND status='completed' ORDER BY finished_at DESC,rowid DESC LIMIT 1""", (session_id,sub_session_id)).fetchone()
         table, owner = ("sub_sessions",sub_session_id) if sub_session_id else ("sessions",session_id)
         conn.execute(f"UPDATE {table} SET active_compaction_id=? WHERE id=?", (row["id"] if row else None,owner))
-        directory = self.files.directory(session_id,sub_session_id)
-        if row:
-            self.files.restore(row["context_version_hash"],directory)
-        elif directory.exists():
-            # The directory is exclusively owned by this context; leave non-documents alone.
-            for path in directory.rglob("*.md"):
-                if not path.is_symlink() and path.resolve().is_relative_to(directory.resolve()):
-                    path.unlink()
+        self.files.restore(row["context_version_hash"] if row else None,
+                           self.files.directory(session_id, sub_session_id))

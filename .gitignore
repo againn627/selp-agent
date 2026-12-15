@@ -46,3 +46,4 @@ Thumbs.db
 
 # 本地设计文档，不进版本库
 docs/
+!selp_agent/resources/docs/

@@ -20,6 +20,8 @@ RETRYABLE_TOOLS = {
     "web_fetch",
     "read_memory",
     "read_skill",
+    "read_builtin_doc",
+    "read_context_docs",
     "call_agent",
 }
 
@@ -48,6 +50,7 @@ def _enrich_sub_agent(messages: list[dict], sub_memory: SubMemory) -> None:
         info = sub_memory.call_info(sub_id, item.get("tool_call_id", ""))
         item["sub_agent_status"] = info["status"]
         item["sub_agent_type"] = info["agent_type"]
+        item["sub_agent_name"] = info["name"]
         # Snapshots and live mutations carry the same canonical child messages.
         # Tool-call/result presentation is handled by each platform's view adapter.
         item["sub_agent_after_id"] = info["start_message_id"]
@@ -72,7 +75,17 @@ def get_compaction(session_id: str, compaction_id: str) -> dict:
                          for path, digest in sorted(files.manifest(row["context_version_hash"]).items())]
         except (OSError, ValueError, UnicodeError) as exc:
             raise HTTPException(500, "交接资料读取失败") from exc
-    return {"compaction": b.store.compactions.describe(row), "messages": b.store.compactions.messages(compaction_id), "documents": documents}
+    usage = b.store.fetchone(
+        """SELECT request_count, prompt_tokens, cached_tokens, completion_tokens
+           FROM usage_records WHERE scene='compact' AND owner_key=? AND session_id=?""",
+        (compaction_id, session_id),
+    )
+    return {
+        "compaction": b.store.compactions.describe(row),
+        "messages": b.store.compactions.messages(compaction_id),
+        "documents": documents,
+        "usage": dict(usage) if usage else None,
+    }
 
 
 @router.get("/api/sessions/{session_id}/turns")

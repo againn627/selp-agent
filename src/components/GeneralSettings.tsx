@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { ImageIcon, X } from 'lucide-react'
 import { useBackgroundStore } from '@/stores/backgroundStore'
 import type { BackgroundConfig } from '@/types'
+import { COMPACTION_PRESETS } from '../../shared/compaction'
 
 const COMPACT_THRESHOLD_MIN = 50_000
 const COMPACT_THRESHOLD_MAX = 200_000
@@ -9,13 +10,6 @@ const KEEP_TOKENS_MIN = 20_000
 const KEEP_TOKENS_MAX = 120_000
 const COMPACTION_HEADROOM = 10_000
 const TOKEN_STEP = 10_000
-
-/** 压缩方案。value 是触发压缩的会话 token 总数，keep 是压缩后保留的对话 token 数。 */
-const COMPACTION_PRESETS = [
-  { key: 'lean', label: '精简', threshold: 100_000, keep: 20_000, note: '更早压缩，省 token' },
-  { key: 'standard', label: '标准', threshold: 150_000, keep: 40_000, note: '日常使用' },
-  { key: 'roomy', label: '宽松', threshold: 200_000, keep: 70_000, note: '保留最多上下文' },
-] as const
 
 const SCRIM_OPTIONS = [
   { label: '淡', value: 30 },

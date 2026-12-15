@@ -17,6 +17,7 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 hiddenimports = collect_submodules("uvicorn") + collect_submodules("tiktoken_ext") + collect_submodules("PIL")
 datas = collect_data_files("tiktoken") + collect_data_files("jsonschema_specifications")
 datas.append(("selp_agent/agent/prompts/compaction.md", "selp_agent/agent/prompts"))
+datas.append(("selp_agent/resources/docs/*.md", "selp_agent/resources/docs"))
 # 手机端 PWA 构建产物：由后端同源托管，避免 CORS。
 # 未构建时跳过，后端会优雅降级（见 selp_agent/remote/pwa.py）。
 _pwa_dist = Path("selp-app/dist").resolve()

@@ -29,7 +29,7 @@ class SubMemory(MemoryManager):
         from ..config import COMPACT_THRESHOLD, KEEP_TOKENS
         self.compact_threshold, self.keep_tokens = COMPACT_THRESHOLD, KEEP_TOKENS
         self._compact_lock = threading.Lock()
-        self._compact_skipped_turn_id = 0
+        self._last_compaction_check = 0
         self.last_prompt_tokens = 0
         self.on_prompt_tokens = None
         self.tool_registry = None
@@ -37,10 +37,9 @@ class SubMemory(MemoryManager):
         self.project_id = getattr(project_context, "project_id", "default")
         self.parent_tool_call_id = None
 
-    def create_session(self, parent_session_id: str, agent_type: str, title: str = "") -> str:
+    def create_session(self, parent_session_id: str, agent_type: str, title: str) -> str:
         session_id = new_id()
         now = time.time()
-        title = title or f"subagent-{agent_type}-{session_id[:8]}"
         self.store.execute(
             """
             INSERT INTO sub_sessions
@@ -58,7 +57,8 @@ class SubMemory(MemoryManager):
         )
 
     def begin_call(self, parent_session_id: str, agent_type: str, task: str,
-                   tool_call_id: str, agent_id: str | None = None, resume: bool = False) -> str:
+                   tool_call_id: str, agent_id: str | None = None, resume: bool = False,
+                   name: str | None = None) -> str:
         """Claim one agent atomically; a new call appends only its incremental task."""
         with self.store.transaction() as conn:
             if agent_id:
@@ -73,7 +73,10 @@ class SubMemory(MemoryManager):
                 if call and not resume:
                     raise ValueError("该调用已存在，不能重复执行")
             else:
-                agent_id = self.create_session(parent_session_id, agent_type)
+                title = " ".join((name or "").split())
+                if not title or len(title) > 40:
+                    raise ValueError("新建子 Agent 必须提供 1–40 字的 name，概括调查对象和用途")
+                agent_id = self.create_session(parent_session_id, agent_type, title)
                 call = None
             self.update_status(agent_id, "running")
             if call:
@@ -95,10 +98,57 @@ class SubMemory(MemoryManager):
             self.update_status(agent_id, status)
 
     def call_info(self, agent_id: str, tool_call_id: str) -> dict:
-        row = self.store.fetchone("""SELECT s.agent_type,c.status,c.start_message_id,c.end_message_id
+        row = self.store.fetchone("""SELECT s.agent_type,s.title AS name,c.status,c.start_message_id,c.end_message_id
             FROM sub_agent_calls c JOIN sub_sessions s ON s.id=c.sub_session_id
             WHERE c.sub_session_id=? AND c.tool_call_id=?""", (agent_id, tool_call_id))
         return dict(row) if row else {**self.get_session_info(agent_id), "start_message_id": 0, "end_message_id": None}
+
+    def list_agents(self, parent_session_id: str, agent_type: str, *, agent_id: str | None = None,
+                    offset: int = 0, limit: int = 10) -> dict:
+        """按类型列出当前主会话的 Agent；指定 ID 时分页查看调用任务。"""
+        if offset < 0 or not 1 <= limit <= 20:
+            raise ValueError("offset 必须 >= 0，limit 必须在 1–20 之间")
+        scope = "parent_session_id=? AND agent_type=?"
+        params = [parent_session_id, agent_type]
+        if agent_id:
+            scope += " AND id=?"
+            params.append(agent_id)
+        # 每次调用的第一条 user 消息才是派发任务，排除恢复执行时追加的继续指令。
+        task_join = """LEFT JOIN sub_messages u ON u.id=(
+            SELECT MIN(m.id) FROM sub_messages m
+            WHERE m.sub_session_id=c.sub_session_id AND m.kind='user'
+              AND m.id>c.start_message_id AND (c.end_message_id IS NULL OR m.id<=c.end_message_id))"""
+        summaries = self.store.fetchall(f"""SELECT s.id AS agent_id,s.title AS name,s.agent_type,s.status,
+            (SELECT COUNT(*) FROM sub_agent_calls c WHERE c.sub_session_id=s.id) AS call_count,
+            (SELECT SUBSTR(u.content,1,160) FROM sub_agent_calls c {task_join}
+             WHERE c.sub_session_id=s.id ORDER BY c.start_message_id DESC LIMIT 1) AS latest_task
+            FROM sub_sessions s WHERE {scope}
+            ORDER BY s.updated_at DESC,s.id LIMIT ? OFFSET ?""", (*params, 1 if agent_id else limit, 0 if agent_id else offset))
+        if agent_id:
+            if not summaries:
+                raise ValueError("agent_id 不存在，或不属于当前会话及指定类型")
+            agent = dict(summaries[0])
+            rows = self.store.fetchall(f"""SELECT c.tool_call_id,c.status,SUBSTR(u.content,1,500) AS task,
+                LENGTH(u.content) AS task_chars,p.id AS message_id
+                FROM sub_agent_calls c {task_join}
+                LEFT JOIN messages p ON p.session_id=? AND p.sub_session_id=c.sub_session_id
+                  AND p.tool_call_id=c.tool_call_id AND p.kind='tool_call' AND p.tool_name='call_agent'
+                WHERE c.sub_session_id=? ORDER BY c.start_message_id DESC LIMIT ? OFFSET ?""",
+                (parent_session_id, agent_id, limit, offset))
+            tasks = []
+            for row in rows:
+                task = dict(row)
+                if task["message_id"] is not None:
+                    task["read_with"] = {"tool": "read_call_records", "session": "this",
+                                         "ids": [task["message_id"]], "part": "args"}
+                tasks.append(task)
+            total = agent["call_count"]
+            result = {"agent": agent, "tasks": tasks}
+        else:
+            total = self.store.fetchone(f"SELECT COUNT(*) FROM sub_sessions WHERE {scope}", params)[0]
+            result = {"agents": [dict(row) for row in summaries]}
+        returned = len(tasks) if agent_id else len(summaries)
+        return {**result, "total": total, "next_offset": offset + returned if offset + returned < total else None}
 
     @staticmethod
     def copy_calls(conn, old_id: str, new_id: str, tool_call_ids: set[str], until_time: float | None = None) -> dict[int, int]:
@@ -164,44 +214,23 @@ class SubMemory(MemoryManager):
         )
 
     def format_large_tool_result(self, session_id: str, tool_call_id: str | None, result: str) -> str:
-        # 阈值对齐搜索工具单页预算（search.py 的 _MAX_PAGE_CHARS = 20000）：
-        # 搜索工具正常返回的一页不应在这里被二次截断。
-        max_chars = 20_000
-        if len(result) <= max_chars:
-            return result
-        self.logger.info(
-            "子 Agent 工具结果已截断: session_id=%s tool_call_id=%s chars=%s",
-            session_id, tool_call_id, len(result),
-        )
-        return (
-            f"工具结果过长（共 {len(result)} 字符），仅显示前 {max_chars} 字符。"
-            "请缩小路径或搜索模式后重试，不要根据截断结果推断完整文件列表。\n\n"
-            + result[:max_chars]
-        )
+        # 只读工具自行限制正文并提供分页；保留完整返回，避免破坏结构和续读信息。
+        return result
 
     def get_session_info(self, session_id: str) -> dict[str, str]:
-        row = self.store.fetchone("SELECT status, agent_type FROM sub_sessions WHERE id = ?", (session_id,))
-        return {"status": str(row["status"]), "agent_type": str(row["agent_type"])} if row else {"status": "error", "agent_type": ""}
+        row = self.store.fetchone("SELECT status, agent_type, title AS name FROM sub_sessions WHERE id = ?", (session_id,))
+        return dict(row) if row else {"status": "error", "agent_type": "", "name": ""}
 
     def _active_context(self, session_id):
         return self.store.compactions.current_summary(self.parent_session_id, session_id)
 
-    def _context_directory(self, session_id):
-        return self.store.compactions.files.directory(self.parent_session_id, session_id)
-
-    def _recent_context_rows(self, session_id):
-        active = self._active_context(session_id)
-        return self._clear_old_tool_results(self.get_messages_since(session_id,
-            after_message_id=active["source_until_message_id"] if active else 0))
-
-    def _compose_context(self, session_id, system_prompt, recent=None, user_input="", until_message_id=None):
+    def _compose_context(self, session_id, system_prompt, recent=None, user_input=""):
         active = self._active_context(session_id)
         return build_context(system_prompt=system_prompt, user_input=user_input,
             session_summary=active["summary_text"] if active else "",
-            summary_path=str(self._context_directory(session_id) / "summary.md"),
+            document_count=active["document_count"] if active else 0,
             user_instructions=self.user_instructions,
-            recent_messages=self._recent_context_rows(session_id) if recent is None else recent,
-            until_message_id=until_message_id)
+            recent_messages=self._recent_context_rows(session_id) if recent is None else recent)
 
     def get_messages_since(self, session_id: str, after_message_id: int = 0,
                            result_preview: int | None = None, until_message_id: int | None = None) -> list[dict[str, Any]]:

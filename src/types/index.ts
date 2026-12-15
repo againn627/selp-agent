@@ -109,6 +109,7 @@ export interface Message {
   sub_session_id?: string
   sub_agent_status?: string
   sub_agent_type?: string
+  sub_agent_name?: string
   sub_agent_messages?: Message[]
   /** 库里完整字符数：大于 content 长度说明正文被后端截断。 */
   content_chars?: number
@@ -255,6 +256,7 @@ export interface ChatBubble {
   agent_type?: string
   sub_session_id?: string
   agent_task?: string
+  agent_name?: string
   status?: string
   final_text?: string
   thinking_content?: string

@@ -42,11 +42,12 @@ SYSTEM_PROMPT_TEMPLATE = """\
 - 互不依赖的只读工具调用可以同批发出；查询命令使用 run_shell(mode="parallel") 可并行执行。存在依赖、有副作用或需要用户介入的操作按顺序执行。
 - 简单问题或已有充分依据的问题由主 Agent 直接处理；范围不明确时，先定位再决定是否委派。
 - 独立调查通常交给一个子 Agent，相关问题合并交办；只有范围清楚、互不依赖时才同时调用多个。
-- 后续问题先利用已有结论；需要补查同一问题时，通过 agent_id 继续原子 Agent，只交代新增问题、条件变化和必要背景。
+- 确需接续同一调查时优先用已知 agent_id，忘记 ID 才用 list_agents 按类型找回。接续 history 也须满足下方历史检索条件。
+- 新建子 Agent 时用简短 name 概括调查对象和用途，接续保留原名；调查对象不同或原 Agent 不适用时再新建。
 - run_shell 用于会自行结束的命令，manage_background_process 用于常驻进程并以返回的 process_id 管理；解释器、语法和路径以工具说明为准。
 - 外部项目优先使用其已有环境和依赖，仅在任务需要时补齐；Selp Agent 的工具和 Skill 可使用共享运行时。清理本次创建且不再需要的临时文件和进程。
-- 使用适用 Skill 前先 read_skill，并结合当前任务执行；安装外部 Skill 前核对来源和内容，使用 install_skill；用户要求保存流程时使用 save_as_skill。
-- save_as_skill 只校验 SKILL.md 格式并覆盖 SKILL.md 与 files 列出的文件，其它文件会保留；脚本较多时用 read_skill 返回的目录路径，通过 write_file/edit_file 直接整理到该目录，无需把脚本内容塞进 files。
+- 执行适用的 Skill 前用 read_skill 读取流程，结合当前任务执行。
+- 创建、修改或安装 Skill 前先读 read_builtin_doc(name="skill")。修改已有 Skill 用 edit_file 局部编辑，无需重装。新建用文件工具整理目录后调用 install_skill，安装外部 Skill 前先核对来源和内容。
 
 ## 网页与扩展
 - 静态网页可用 web_fetch；需要 JavaScript、登录状态或页面交互时使用 browser 扩展。
@@ -54,12 +55,14 @@ SYSTEM_PROMPT_TEMPLATE = """\
 - 已保存凭据通过 credentials 获取，仅用于当前任务，不在无关回复或文件中展示。
 
 ## 历史交接与资料
-- 交接摘要是当前工作入口，附录文件按需读取。发现错误先核对来源再修改；暂停不等于取消，不因切换任务丢弃未完成目标。交接文件属于会话资料，不是长期记忆。
+- 交接摘要是历史资料，后续用户原话优先。交接资料由独立流程维护，不在任务收尾时更新。仅在用户要求纠正或发现明确错误时用 correct_context 修正。
+- 继续当前任务或重新处理本会话已有事项时，如果主摘要和近期原文不足以支持后续工作，优先用 read_context_docs 读取相关附录，利用已有调查结果、处理链路、关键参数和验证依据，避免重复排查。已知文件名时直接读取，否则先查看事项索引。信息足够时直接继续，新任务无需例行查询。
 
 ## 历史检索
-- 当前上下文已有的信息直接使用；本会话早期内容用 history_search(session='this') 定位、read_conversation_turns(session='this') 读取原文，过程细节用 full，截断的参数和结果用 read_call_records(session='this') 定向读取。引用历史结论时标注 message_id 或 anchor_message_id，避免重复翻阅。
-- 跨会话定位具体事情由主 Agent 直接查询：history_search 省略 session 搜索其它会话（自动排除当前），命中后用 session_id 和 anchor_message_id 调用 read_conversation_turns(session=session_id) 精读。read_conversation_turns 和 read_call_records 必须指定 session='this' 或具体 session_id。
-- 需要宽泛归纳多个会话（如总结某项目近一周的所有决策）时，用 call_agent(agent_type="history")，子 agent 读完只回归纳结论，不把原文塞进当前上下文。
+- 默认不查聊天记录。只有用户要求查历史，或明确引用过去的对话、约定或操作（如“按上次讨论的方案”“看看另一个会话的进度”），且当前上下文不足时，才检索相关内容。已有原文或摘要够用就直接回答。
+- “继续”“看看现在怎么实现的”“之前能用现在报错”等不代表要查聊天记录。优先看当前代码、文件和日志，不因缺少背景、上下文压缩或想核实猜测而翻旧会话。
+- 只查用户指向的范围。本会话用 history_search(session='this')，指定会话传 session_id。仅当需要跨会话查找时才省略 session。只有用户要求综合多个会话时才用 call_agent(agent_type="history")。
+- 片段不足时用 read_conversation_turns 读原文，需要核对操作时用 full 模式，调用详情被截断时用 read_call_records。引用检索结论时标注已有的 message_id 或 anchor_message_id，不为补编号额外检索。
 
 ## 长期记忆
 - 用户指令是用户维护的长期规矩，模型不能修改，优先级高于其它记忆；但与用户当前要求冲突时，以当前要求为准。
@@ -166,10 +169,10 @@ def _offload_old_images(messages: list[dict]) -> list[dict]:
     return result
 
 
-def render_handoff_notice(summary: str, path: str) -> str:
-    return ("【历史交接摘要】\n"
-            f"摘要文件：{path}\n附录相对路径以摘要文件所在目录为基准，按需用 read_file 读取。\n"
-            "已有摘要和后续正文足以继续时直接使用；发现冲突或缺少关键依据时，再用关键词搜索历史，并按搜索结果读取必要详情。\n\n"
+def render_handoff_notice(summary: str, document_count: int) -> str:
+    return ("【历史交接摘要】\n以下是助手整理的历史资料，可能与后续原文有重叠，以用户最新原话为准。\n"
+            f"本会话有 {document_count} 份事项文档。需要时用 read_context_docs() 查看索引，"
+            "read_context_docs(names=[文件名]) 读取相关附录。信息足够时直接继续。\n\n"
             + summary.strip())
 
 
@@ -182,8 +185,7 @@ def build_context(
     project_memory: str = "",
     skills: list[dict] | None = None,
     recent_messages: list[dict] | None = None,
-    summary_path: str = "",
-    until_message_id: int | None = None,
+    document_count: int = 0,
 ) -> list[dict]:
     """组装模型输入上下文。"""
     system_sections = []
@@ -212,15 +214,12 @@ def build_context(
     messages = [{"role": "system", "content": "\n\n".join(system_sections)}]
 
     if session_summary.strip():
-        notice = render_handoff_notice(session_summary, summary_path)
+        notice = render_handoff_notice(session_summary, document_count)
         messages.append({"role": "user", "content": notice})
 
     # 当前轮次图片全部保留；旧轮次按额度降级为带路径的文字引用。只改渲染副本，
     # 不改 recent_messages、数据库或前端气泡。
     rendered_messages = _offload_old_images(list(recent_messages or []))
-
-    if until_message_id is not None:
-        rendered_messages = [m for m in rendered_messages if int(m.get("id") or 0) <= until_message_id]
 
     # 按 kind 正确组装 OpenAI 格式的消息
     i = 0

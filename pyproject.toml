@@ -25,4 +25,4 @@ include = ["selp_agent*"]
 exclude = ["selp_data*"]
 
 [tool.setuptools.package-data]
-selp_agent = ["agent/prompts/*.md"]
+selp_agent = ["agent/prompts/*.md", "resources/docs/*.md"]

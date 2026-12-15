@@ -6,6 +6,7 @@ from typing import Callable
 
 from ..logging_utils import get_logger
 from ..memory.sub_manager import SubMemory
+from ..tools.context_docs import register_session_docs
 from ..tools.base import ToolResult
 from ..tools.status import CODE_CANCELLED, CODE_OK
 from .loop import run_agent_sync
@@ -24,6 +25,7 @@ def run_sub_agent(
     parent_run_id: str | None = None,
     resume_session_id: str | None = None,
     agent_id: str | None = None,
+    name: str | None = None,
     parent_tool_call_id: str | None = None,
     *, agent_type: str, system_prompt: str,
 ) -> ToolResult:
@@ -48,9 +50,12 @@ def run_sub_agent(
         sub_session_id = sub_memory.begin_call(
             session_id, agent_type, task, parent_tool_call_id,
             agent_id=resume_session_id or agent_id, resume=bool(resume_session_id),
+            name=name,
         )
     except ValueError as exc:
         return ToolResult.error(str(exc), "INVALID_ARGUMENT")
+    register_session_docs(tools, sub_memory, sub_session_id)
+    agent_name = sub_memory.get_session_info(sub_session_id)["name"]
     result_buffer: list[str] = []
     failed = False
 
@@ -65,7 +70,8 @@ def run_sub_agent(
                 logger.exception("转发子 Agent 事件失败")
 
     # 通知前端子 Agent 开始
-    emit({"type": "sub_agent_start", "agent_type": agent_type, "sub_session_id": sub_session_id, "task": task})
+    emit({"type": "sub_agent_start", "agent_type": agent_type, "sub_session_id": sub_session_id,
+          "name": agent_name, "task": task})
 
     def make_callbacks() -> dict[str, Callable]:
         def on_error(error: str) -> None:
@@ -137,5 +143,5 @@ def run_sub_agent(
         "final_text": final_text,
     })
 
-    return ToolResult(f"agent_id: {sub_session_id}\n\n" + (final_text or "未返回结果"),
+    return ToolResult(f"agent_id: {sub_session_id}\nname: {agent_name}\n\n" + (final_text or "未返回结果"),
                       code=CODE_CANCELLED if stopped else "AGENT_FAILED" if status == "error" else CODE_OK)

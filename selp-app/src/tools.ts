@@ -37,9 +37,15 @@ const DISPLAY: Record<string, ToolDisplay> = {
   grep_files: { label: '搜索内容', icon: 'search' },
   web_fetch: { label: '获取网页', icon: 'globe' },
   call_agent: { label: '调用子 Agent', icon: 'agent' },
+  list_agents: { label: '查询子 Agent', icon: 'agent' },
   install_skill: { label: '安装技能', icon: 'wrench' },
   save_as_skill: { label: '保存技能', icon: 'wrench' },
   read_skill: { label: '读取技能', icon: 'book' },
+  read_context_docs: { label: '读取交接资料', icon: 'book' },
+  correct_context: { label: '纠正交接资料', icon: 'book' },
+  update_context_doc: { label: '暂存交接资料', icon: 'book' },
+  finish_compaction: { label: '提交交接摘要', icon: 'book' },
+  read_builtin_doc: { label: '读取内置文档', icon: 'book' },
   read_memory: { label: '读取记忆', icon: 'book' },
   save_memory: { label: '保存记忆', icon: 'wrench' },
   history_search: { label: '检索历史', icon: 'search' },
@@ -55,7 +61,7 @@ const DISPLAY: Record<string, ToolDisplay> = {
  */
 export const RETRYABLE_TOOLS = new Set([
   'read_file', 'read_image', 'list_files', 'glob_files', 'grep_files',
-  'web_fetch', 'read_memory', 'read_skill', 'call_agent',
+  'web_fetch', 'read_memory', 'read_skill', 'read_builtin_doc', 'read_context_docs', 'call_agent', 'list_agents',
   'history_search', 'read_conversation_turns', 'read_call_records',
 ])
 
@@ -97,9 +103,12 @@ export function toolSummary(toolName?: string): string {
     grep_files: '检索文件',
     web_fetch: '浏览网页',
     call_agent: '调用子 Agent',
+    list_agents: '查询子 Agent',
     install_skill: '管理技能',
     save_as_skill: '管理技能',
     read_skill: '读取技能',
+    read_builtin_doc: '读取内置文档',
+    read_context_docs: '读取交接资料',
     read_memory: '读取记忆',
     save_memory: '保存记忆',
     history_search: '检索历史',
@@ -170,6 +179,17 @@ export function argsPreview(toolName: string, rawArgs?: string): string {
       preview = joinPreview(path, lines > 0 ? `第 ${offset}-${offset + lines - 1} 行` : '')
       break
     }
+    case 'read_context_docs':
+      preview = Array.isArray(args.names) && args.names.length ? args.names.join('、') : '事项索引'
+      break
+    case 'finish_compaction':
+      preview = previewValue(args.summary) || '使用已暂存的主摘要'
+      break
+    case 'update_context_doc':
+    case 'correct_context':
+    case 'read_builtin_doc':
+      preview = previewValue(args.name)
+      break
     case 'write_file':
     case 'list_files':
     case 'read_image':
@@ -187,6 +207,9 @@ export function argsPreview(toolName: string, rawArgs?: string): string {
       break
     case 'call_agent':
       preview = previewValue(args.task)
+      break
+    case 'list_agents':
+      preview = `${args.agent_type === 'history' ? '记忆检索' : '项目探索'}${args.agent_id ? ' · 任务历史' : ''}`
       break
     case 'read_memory':
       preview = formatMemoryScope(args.scope)

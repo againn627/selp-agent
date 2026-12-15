@@ -86,6 +86,8 @@ def register_history_tools(registry: ToolRegistry, memory, *, exclude_session_id
             raise ValueError("只能查询其他会话，请使用搜索命中的 session_id")
         return current, target
 
+    history_scope = ("仅在交办的历史调查范围内按需读取。" if other_sessions_only else
+                     "仅当用户要求查历史或明确引用过往对话、约定或操作，且当前上下文不足时使用。")
     read_session_description = ("必填，搜索命中的其他会话 session_id" if other_sessions_only else
                                 "'this'=当前会话；具体 session_id=其它会话；留空会报错")
     read_session_error = ("请传入搜索命中的 session_id" if other_sessions_only else
@@ -130,7 +132,7 @@ def register_history_tools(registry: ToolRegistry, memory, *, exclude_session_id
             more = len(rows) > limit
             return _dumps({"mode": "sessions", "sessions": items, "has_more": more,
                            "next_offset": offset + len(items) if more else None,
-                           "hint": "拿到 session_id 后用 read_conversation_turns(session=...) 精读。"})
+                           "hint": "需要核对原文时才用 read_conversation_turns 读取目标会话。"})
 
         params: dict[str, Any] = {
             "query": str(query or ""),
@@ -142,8 +144,6 @@ def register_history_tools(registry: ToolRegistry, memory, *, exclude_session_id
             params["exclude_session_id"] = current
         else:
             params["session_id"] = target
-            if target == current and (context or {}).get("history_until_message_id"):
-                params["end_message_id"] = context["history_until_message_id"]
         try:
             result = chat.search_flat(**params)
         except ValueError as exc:
@@ -167,16 +167,15 @@ def register_history_tools(registry: ToolRegistry, memory, *, exclude_session_id
         return _dumps({
             "mode": "hits", "scope": scope, "total": result["total"], "sessions": list(sessions.values()),
             "next_offset": result.get("next_offset"),
-            "hint": "拿 session_id + anchor_message_id 用 read_conversation_turns(session=...) 精读；"
-                    "没命中就换词或把 session 留空搜其它会话。" if sessions else
-                    "未命中：换更具体的关键词，或把 session 留空搜其它会话。",
+            "hint": "片段足够时停止。需要原文时用 session_id 和 anchor_message_id 调用 read_conversation_turns。" if sessions else
+                    "未命中。必要时在原范围内换关键词，不自行扩大到其他会话。",
         })
 
     def read_conversation_turns(session: str = "", anchor_message_id: int = 0, count: int = 3,
                                 mode: str = "io", direction: str = "forward",
                                 context: dict | None = None) -> str | ToolResult:
         try:
-            current, target = resolve_target(session, context)
+            _, target = resolve_target(session, context)
         except ValueError as exc:
             return ToolResult.error(str(exc), "INVALID_ARGUMENT")
         if target is None:
@@ -198,7 +197,7 @@ def register_history_tools(registry: ToolRegistry, memory, *, exclude_session_id
             count = min(count, IO_TURN_LIMIT)
         try:
             result = history.read_turns(
-                target, int(anchor_message_id), count, mode, direction, (context or {}).get("history_until_message_id") if target == current else None, None,
+                target, int(anchor_message_id), count, mode, direction,
                 max_chars=MAX_RESULT_CHARS,
             )
         except ValueError as exc:
@@ -209,7 +208,7 @@ def register_history_tools(registry: ToolRegistry, memory, *, exclude_session_id
                           offset: int = 0, max_chars: int = 4000,
                           context: dict | None = None) -> str | ToolResult:
         try:
-            current, target = resolve_target(session, context)
+            _, target = resolve_target(session, context)
         except ValueError as exc:
             return ToolResult.error(str(exc), "INVALID_ARGUMENT")
         if target is None:
@@ -224,9 +223,6 @@ def register_history_tools(registry: ToolRegistry, memory, *, exclude_session_id
         if not ids:
             return ToolResult.error("ids 不能为空", "INVALID_ARGUMENT")
         try:
-            bound = (context or {}).get("history_until_message_id")
-            if bound and target == current and any(int(i) > bound for i in ids):
-                raise ValueError("消息超出本次交接边界")
             result = history.read_call_records(
                 target, [int(i) for i in ids], part, int(offset), int(max_chars),
             )
@@ -237,10 +233,9 @@ def register_history_tools(registry: ToolRegistry, memory, *, exclude_session_id
     registry.register(ToolDef(
         name="history_search",
         description=(
-            "搜历史会话正文，命中按会话分组返回 sessions：每组带 session_id、title，hits 带片段、message_id 和 anchor_message_id；rank 是本次搜索的命中顺序。"
+            history_scope + "搜索聊天记录，按会话返回 session_id、标题、命中片段、message_id 和 anchor_message_id。"
             + ("session 留空搜索其他会话，也可指定搜索命中的 session_id；只能查询其他会话。" if other_sessions_only else
-            "session 省略/留空 = 搜其它全部会话（自动排除当前），这是最常用方式——开始时通常不知道 session_id；"
-            "session='this' = 只搜当前会话（含压缩前的历史）；session=具体 session_id = 只搜该会话。"
+            "本会话传 session='this'，指定会话传 session_id。仅当需要跨会话查找时才省略 session，会搜索当前以外的所有会话。"
             ) +
             "多个关键词空格分隔按 OR 匹配。query 留空且 session 留空时，按时间列最近其它会话。"
             "include_tools=true 可搜索工具名称、参数与结果；默认只搜对话。只给片段不给全文，看原文拿坐标去 read_conversation_turns。"
@@ -262,7 +257,7 @@ def register_history_tools(registry: ToolRegistry, memory, *, exclude_session_id
     registry.register(ToolDef(
         name="read_conversation_turns",
         description=(
-            ("按轮读取其他会话的历史原文，session 必须传搜索命中的 session_id。" if other_sessions_only else
+            history_scope + ("按轮读取其他会话的历史原文，session 必须传搜索命中的 session_id。" if other_sessions_only else
             "按轮读取指定会话的历史原文。session='this' 读当前会话，session=具体 session_id 读其它会话；"
             "session 留空会报错（读工具必须落到具体会话，与 search 的‘空=其它全部’不同）。"
             ) +
@@ -288,7 +283,7 @@ def register_history_tools(registry: ToolRegistry, memory, *, exclude_session_id
     registry.register(ToolDef(
         name="read_call_records",
         description=(
-            ("读取其他会话中工具调用的参数与结果，session 必须传搜索命中的 session_id。" if other_sessions_only else
+            history_scope + ("读取其他会话中工具调用的参数与结果，session 必须传搜索命中的 session_id。" if other_sessions_only else
             "读取指定会话中工具调用的入参与结果原文。session='this' 或具体 session_id（留空会报错）。"
             ) +
             "ids 一次 1–10 个消息 ID，传调用或结果记录 ID 均可，后端按调用配对返回；"

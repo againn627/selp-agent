@@ -7,6 +7,7 @@ import { isSessionWatched, useSessionStore } from '@/stores/sessionStore'
 import { useUIStore } from '@/stores/uiStore'
 import { deriveStatus } from '@/utils/toolStatus'
 import { SessionReplica, type ReplicaView, type SyncCompaction } from '../../shared/sessionSync'
+import { DEFAULT_COMPACT_THRESHOLD } from '../../shared/compaction'
 
 export type SupplementDropReason = 'completed' | 'cancelled' | 'error' | 'network'
 export interface PendingSupplement {
@@ -51,7 +52,7 @@ const submitting = new Set<string>()
 const pausedTargets = new Map<string, { run_id: string; attempt_no: number }>()
 function emptyChat(): SessionChat {
   return {
-    bubbles: [], runs: [], changesVersion: 0, turnSummaries: [], contextTokens: null, contextLimit: 150000, contextEstimated: true, cacheHitRate: null, usageSummary: null, usageByRun: {}, loading: false, loadingOlderMessages: false,
+    bubbles: [], runs: [], changesVersion: 0, turnSummaries: [], contextTokens: null, contextLimit: DEFAULT_COMPACT_THRESHOLD, contextEstimated: true, cacheHitRate: null, usageSummary: null, usageByRun: {}, loading: false, loadingOlderMessages: false,
     olderMessagesError: null, hasMoreMessages: false, oldestMessageId: null, statusText: '就绪',
     pendingSupplements: [], rejectedSupplement: null, paused: false,
   }
@@ -167,6 +168,7 @@ export function messagesToBubbles(messages: Message[], compactions: SyncCompacti
         sub_session_id: message.sub_session_id, tool_call_id: message.tool_call_id, run_id: message.run_id,
         loading: message.sub_agent_status === 'running',
         agent_task: typeof agentTask === 'string' ? agentTask : undefined,
+        agent_name: message.sub_agent_name,
         children: messagesToBubbles(message.sub_agent_messages || [], compactions.filter(c => c.sub_session_id === message.sub_session_id && c.parent_tool_call_id === message.tool_call_id).map(c => ({ ...c, sub_session_id: null }))),
       })
     }
@@ -398,7 +400,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         const { tokens, context_limit, estimated, cache_hit_rate } = await api.getContextTokens(sessionId)
         const chat = chatFor(sessionId)
         chat.contextTokens = Number.isFinite(tokens) ? tokens : null
-        chat.contextLimit = Number.isFinite(context_limit) && context_limit > 0 ? context_limit : 150000
+        chat.contextLimit = Number.isFinite(context_limit) && context_limit > 0 ? context_limit : DEFAULT_COMPACT_THRESHOLD
         chat.contextEstimated = estimated !== false
         chat.cacheHitRate = typeof cache_hit_rate === 'number' && Number.isFinite(cache_hit_rate) ? cache_hit_rate : null
         sync(sessionId)

@@ -65,11 +65,12 @@ class ConversationHistory:
                     before_message_id: int | None = None, summary: dict | None = None) -> dict | None:
         """Use only a summary that cannot conceal this task's unextracted messages."""
         if summary is None:
-            summary = self.store.compactions.get_latest_summary(session_id)
+            summary = (self.store.compactions.get_summary_for_boundary(session_id, until_message_id)
+                       if until_message_id is not None else self.store.compactions.get_latest_summary(session_id))
         boundary = int((summary or {}).get("source_until_message_id", 0))
         if not summary or not summary.get("summary_text") or boundary <= 0:
             return None
-        if until_message_id is not None and boundary > until_message_id:
+        if until_message_id is not None and max(boundary, summary["anchor_message_id"]) > until_message_id:
             return None
         if before_message_id is not None and boundary >= before_message_id:
             return None
@@ -251,7 +252,7 @@ class ConversationHistory:
         if mode not in {"io", "full"}:
             raise ValueError("mode 必须是 io 或 full")
         summary_end = int((summary or {}).get("source_until_message_id", 0))
-        if until_message_id is not None and summary_end > until_message_id:
+        if until_message_id is not None and max(summary_end, int((summary or {}).get("anchor_message_id", 0))) > until_message_id:
             raise ValueError("摘要晚于本次任务边界")
         turns = self.turns(session_id, until_message_id, after_message_id=summary_end)
         summary_only = False

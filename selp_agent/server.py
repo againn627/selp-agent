@@ -22,6 +22,8 @@ from .memory import MemoryManager
 from .memory.store import MemoryStore
 from .tools.agent import register_agent_tools
 from .tools.base import ToolRegistry
+from .tools.builtin_doc import register_builtin_doc_tools
+from .tools.context_docs import register_session_docs
 from .tools.file import register_file_tools
 from .tools.history import register_history_tools
 from .tools.memory import register_memory_tools
@@ -133,7 +135,7 @@ class BackendApp:
             keep_tokens=keep_tokens,
         )
 
-    def build_tools(self, memory: MemoryManager) -> ToolRegistry:
+    def build_tools(self, memory: MemoryManager, session_id: str) -> ToolRegistry:
         tools = ToolRegistry()
         tools.wait_for_user = self.browser.wait_until_resumed
         register_file_tools(tools)
@@ -144,9 +146,11 @@ class BackendApp:
         self.extensions.register_tools(tools)
         register_plan_tools(tools)
         register_agent_tools(tools)
+        register_builtin_doc_tools(tools)
         register_skill_tools(tools, memory)
         register_history_tools(tools, memory)
         register_memory_tools(tools, memory)
+        register_session_docs(tools, memory, session_id)
         memory.set_tool_registry(tools)
         return tools
 
@@ -156,7 +160,7 @@ class BackendApp:
             raise ValueError("会话不存在")
         project = self.get_project_context(session["project_id"])
         memory = self.memory_for_project(project)
-        tools = self.build_tools(memory)
+        tools = self.build_tools(memory, session_id)
         # 每次开始执行（包括重试）冻结当前选择，切换提供商后不再沿用上次失败的账号。
         selection = self.store.sessions.get_model(session_id)
         if selection is None:

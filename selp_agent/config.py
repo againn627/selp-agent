@@ -23,6 +23,9 @@ COMMON_PROJECT_DIR = PROJECTS_DIR / "common"
 DATABASE_PATH = USER_DATA_DIR / "data" / "selp-agent.db"
 
 # 压缩配置的可调范围。保留目标始终留出一小段空间用于摘要和固定提示词。
+COMPACT_THRESHOLD = 160_000
+KEEP_TOKENS = 30_000
+INTRA_TURN_THRESHOLD = 300_000
 COMPACT_THRESHOLD_MIN = 50_000
 COMPACT_THRESHOLD_MAX = 200_000
 KEEP_TOKENS_MIN = 20_000
@@ -46,8 +49,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "memory": {
         "db_path": str(DATABASE_PATH),
-        "compact_threshold": 150_000,
-        "keep_tokens": 70_000,
+        "compact_threshold": COMPACT_THRESHOLD,
+        "keep_tokens": KEEP_TOKENS,
     },
 }
 
@@ -61,14 +64,6 @@ def get_project_dir(hash_id: str) -> Path:
     if not hash_id:
         return COMMON_PROJECT_DIR
     return PROJECTS_DIR / hash_id
-
-
-# 压缩与上下文配置
-COMPACT_THRESHOLD = 150000
-"""超过此 token 数触发历史压缩。"""
-
-KEEP_TOKENS = 70000
-"""压缩时保留的最近 token 数。"""
 
 
 # 背景图遮罩与面板模糊的取值区间（百分比）。遮罩为 0 时文字会直接压在图上，

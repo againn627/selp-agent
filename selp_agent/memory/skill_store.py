@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -52,7 +53,7 @@ class SkillFileStore:
                     path=skill_dir,
                     enabled=not (skill_dir / _DISABLED_MARKER).exists(),
                 )
-            except (OSError, ValueError, yaml.YAMLError) as exc:
+            except (OSError, ValueError) as exc:
                 self.logger.warning("加载 Skill 失败: %s error=%s", skill_dir, exc)
 
     @staticmethod
@@ -61,22 +62,29 @@ class SkillFileStore:
 
     @staticmethod
     def _parse_metadata(content: str) -> dict[str, str]:
+        content = content.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
         if not content.startswith("---"):
             raise ValueError("SKILL.md 必须以 YAML frontmatter 开始")
-        parts = content.split("---", 2)
-        if len(parts) != 3:
-            raise ValueError("SKILL.md 缺少完整 YAML frontmatter")
-        frontmatter = yaml.safe_load(parts[1]) or {}
+        parts = re.split(r"(?m)^---[ \t]*$", content, maxsplit=2)
+        if len(parts) != 3 or parts[0]:
+            raise ValueError("SKILL.md 的 YAML 头部必须用两行独立的 --- 包围")
+        try:
+            frontmatter = yaml.safe_load(parts[1]) or {}
+        except yaml.YAMLError as exc:
+            raise ValueError(f"SKILL.md YAML 格式错误: {exc}") from exc
         if not isinstance(frontmatter, dict):
             raise ValueError("SKILL.md frontmatter 必须是对象")
-        name = str(frontmatter.get("name") or "").strip()
-        description = str(frontmatter.get("description") or "").strip()
+        name = frontmatter.get("name", "")
+        description = frontmatter.get("description", "")
+        if not isinstance(name, str) or not isinstance(description, str):
+            raise ValueError("Skill name 和 description 必须是文本，必要时用引号包围")
+        name, description = name.strip(), description.strip()
         if not name:
             raise ValueError("Skill 缺少 name")
-        if not _NAME_RE.fullmatch(name) or "--" in name:
-            raise ValueError("Skill name 只能使用小写字母、数字和单个连字符")
         if len(name) > 64:
             raise ValueError("Skill name 不能超过 64 个字符")
+        if not _NAME_RE.fullmatch(name) or "--" in name:
+            raise ValueError("Skill name 只能使用小写字母、数字和单个连字符，首尾不能是连字符")
         if not description:
             raise ValueError("Skill 缺少 description")
         if len(description) > 1024:
@@ -84,74 +92,73 @@ class SkillFileStore:
         return {"name": name, "description": description}
 
     @staticmethod
-    def _safe_relative_path(name: str) -> Path:
-        path = Path(name)
-        if not name or path.is_absolute() or ".." in path.parts:
-            raise ValueError(f"Skill 文件路径不合法: {name}")
-        return path
+    def validate_write(path: Path, content: str) -> None:
+        """只约束已管理目录的入口文件，临时目录由安装时校验。"""
+        if path.name.lower() != "skill.md" or path.parent.parent != SKILLS_DIR:
+            return
+        data = SkillFileStore._parse_metadata(content)
+        if data["name"] != path.parent.name:
+            raise ValueError(f"Skill name 必须与目录名 {path.parent.name} 一致")
 
-    def _install_directory(self, source: Path) -> SkillMeta:
+    def install(self, source_dir: str, *, overwrite: bool = False) -> dict[str, Any]:
+        """就地校验或安装完整目录。只有显式覆盖才替换已有目录。"""
+        source = Path(source_dir).expanduser().resolve()
         if not source.is_dir():
             raise ValueError(f"Skill 源目录不存在: {source}")
         skill_md = source / "SKILL.md"
         if not skill_md.is_file():
             raise ValueError("Skill 源目录缺少 SKILL.md")
         data = self._read_metadata(skill_md)
-        destination = self.root / data["name"]
-        if source == destination:
-            (destination / _DISABLED_MARKER).unlink(missing_ok=True)
-            meta = SkillMeta(
-                name=data["name"], description=data["description"], path=destination, enabled=True
-            )
-            self._meta[meta.name] = meta
-            return meta
-        if destination.exists():
-            shutil.rmtree(destination)
-        shutil.copytree(source, destination)
-        (destination / _DISABLED_MARKER).unlink(missing_ok=True)
-        meta = SkillMeta(
-            name=data["name"], description=data["description"], path=destination, enabled=True
-        )
-        self._meta[meta.name] = meta
-        self.logger.info("Skill 已安装: name=%s source=%s", meta.name, source)
-        return meta
+        name = data["name"]
+        destination = self.root / name
+        if destination.resolve() != destination:
+            raise ValueError("Skill 安装目标不能是目录链接")
+        existing = self._meta.get(name)
+        if existing and existing.path != destination and existing.path.exists():
+            raise ValueError(f"同名 Skill 已存在于 {existing.path}，请先核对目录名")
+        if source != destination:
+            if source.is_relative_to(destination) or destination.is_relative_to(source):
+                raise ValueError("Skill 源目录和安装目录不能互相包含")
+            if destination.exists() and not overwrite:
+                raise ValueError(f"Skill {name} 已存在，局部修改请用 edit_file。整包替换需显式设置 overwrite=true")
+            if destination.exists() and not destination.is_dir():
+                raise ValueError(f"Skill 安装目标不是目录: {destination}")
+            self._copy_directory(source, destination, data, overwrite)
+        enabled = not (destination / _DISABLED_MARKER).exists()
+        self._meta[name] = SkillMeta(name, data["description"], destination, enabled)
+        self.logger.info("Skill 已安装: name=%s source=%s", name, source)
+        return {**data, "path": str(destination), "enabled": enabled}
 
-    def install(self, source_dir: str) -> dict[str, str]:
-        """安装一个已下载到本地的 Skill 目录。"""
-        return self._meta_result(self._install_directory(Path(source_dir).expanduser().resolve()))
-
-    def save(self, skill_md: str, files: dict[str, str] | None = None) -> dict[str, str]:
-        """保存对话生成的 Skill，并返回其元数据。
-
-        只覆盖 SKILL.md 与 files 中列出的文件，其它已有文件（如 scripts/）原样保留；
-        批量整理脚本应改用文件工具直接写入 get_by_name 返回的目录。整体重建会清空
-        既有脚本，已废弃。enabled 状态也保持不变，不因保存而重新启用已禁用的 skill。
-        """
-        data = self._parse_metadata(skill_md)
-        destination = self.root / data["name"]
-        # 先校验所有文件路径，避免写到一半才失败。
-        prepared: list[tuple[Path, str]] = []
-        for relative_name, content in (files or {}).items():
-            relative = self._safe_relative_path(relative_name)
-            if relative == Path("SKILL.md"):
-                raise ValueError("files 不能覆盖根目录的 SKILL.md")
-            prepared.append((destination / relative, content))
-        destination.mkdir(parents=True, exist_ok=True)
-        (destination / "SKILL.md").write_text(skill_md, encoding="utf-8")
-        for target, content in prepared:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
-        meta = SkillMeta(
-            name=data["name"], description=data["description"], path=destination,
-            enabled=not (destination / _DISABLED_MARKER).exists(),
-        )
-        self._meta[meta.name] = meta
-        self.logger.info("Skill 已保存: name=%s", meta.name)
-        return self._meta_result(meta)
-
-    @staticmethod
-    def _meta_result(meta: SkillMeta) -> dict[str, str]:
-        return {"name": meta.name, "description": meta.description}
+    def _copy_directory(self, source: Path, destination: Path, data: dict[str, str], overwrite: bool) -> None:
+        # 暂存层不直接含 SKILL.md，其他会话扫描时不会误加载半成品。
+        work = Path(tempfile.mkdtemp(prefix=".install-", dir=self.root))
+        staged, backup = work / "new", work / "old"
+        try:
+            shutil.copytree(source, staged)
+            if self._read_metadata(staged / "SKILL.md") != data:
+                raise ValueError("复制过程中 Skill 信息发生变化，请核对后重试")
+            marker = staged / _DISABLED_MARKER
+            marker.unlink(missing_ok=True)
+            if destination.exists():
+                if not overwrite:
+                    raise ValueError(f"Skill {destination.name} 已存在")
+                if (destination / _DISABLED_MARKER).exists():
+                    marker.touch()
+                destination.rename(backup)
+            try:
+                staged.rename(destination)
+            except OSError:
+                if backup.exists():
+                    backup.rename(destination)
+                raise
+        except Exception:
+            # 回滚失败时保留旧目录，绝不在清理临时文件时删除它。
+            if backup.exists():
+                self.logger.error("Skill 回滚失败，旧目录保留在 %s", backup)
+            else:
+                shutil.rmtree(work, ignore_errors=True)
+            raise
+        shutil.rmtree(work, ignore_errors=True)
 
     def get_by_name(self, name: str) -> dict[str, Any] | None:
         meta = self._meta.get(name)
@@ -163,13 +170,14 @@ class SkillFileStore:
             return None
         try:
             skill_md = (meta.path / "SKILL.md").read_text(encoding="utf-8")
-        except OSError as exc:
+            # 文件工具可能在本轮已更新描述。返回与当前正文一致的元数据。
+            data = self._parse_metadata(skill_md)
+        except (OSError, ValueError) as exc:
             self.logger.warning("读取 SKILL.md 失败: %s error=%s", meta.path, exc)
             return None
         return {
-            "name": meta.name,
-            "description": meta.description,
-            "enabled": meta.enabled,
+            **data,
+            "enabled": not (meta.path / _DISABLED_MARKER).exists(),
             "path": str(meta.path),
             "skill_md": skill_md,
         }

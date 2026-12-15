@@ -50,5 +50,7 @@ def _is_skill_path(p: Path) -> bool:
 
 def write_blocked(p: Path) -> bool:
     """检查路径是否禁止写入（自身程序目录只读，skill 目录例外）。"""
-    context_document = p.suffix.lower() == ".md" and p.resolve().is_relative_to((USER_DATA_DIR / "contexts").resolve())
-    return is_self_path(p) and not _is_skill_path(p) and not context_document
+    target = p.resolve()
+    if target.is_relative_to(USER_DATA_DIR / "contexts") or target.is_relative_to(USER_DATA_DIR / "context-objects"):
+        return True
+    return is_self_path(target) and not _is_skill_path(target)

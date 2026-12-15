@@ -14,6 +14,7 @@ from .status import CODE_CANCELLED
 from ..attachments import AttachmentError, fetch_image_url, store_image
 from ..config import resolve_project_path
 from ..memory.file_memory import INSTRUCTIONS_PATH, memory_documents_dir
+from ..memory.skill_store import SkillFileStore
 from ..path_guard import write_blocked
 from ..text_edit import compare_text, replace_text
 
@@ -201,32 +202,19 @@ def _change_line(change: dict) -> str:
     return text
 
 
-def _context_size_note(path: Path, content: bytes, context) -> str:
-    root = (context or {}).get("context_root")
-    if not root or not path.resolve().is_relative_to(Path(root).resolve()):
-        return ""
-    from ..memory.context_files import length_note
-    try:
-        note = length_note(path.name, content.decode("utf-8"),
-                           summary=path.resolve() == (Path(root) / "summary.md").resolve())
-    except ValueError as exc:
-        raise ValueError(f"{exc} 本次内容尚未写入。") from exc
-    return f"\n提示：{note}" if note else ""
-
-
 def _write_file(path: str, content: str, context=None) -> str | ToolResult:
     try:
         p = resolve_project_path(path, (context or {}).get("project"))
     except ValueError as exc:
         return ToolResult.error(str(exc))
     if write_blocked(p) and not _is_memory_document(p, (context or {}).get("project")):
-        return ToolResult.error(f"不允许修改 selp-agent 自身程序目录: {p}")
+        return ToolResult.error(f"不允许直接修改程序或交接资料: {p}")
     if _is_user_instructions_path(p):
         return ToolResult.error(f"不允许修改用户指令文件: {p}")
     try:
-        size_note = _context_size_note(p, content.encode("utf-8"), context)
+        SkillFileStore.validate_write(p, content)
     except ValueError as exc:
-        return ToolResult.error(str(exc), "CONTENT_TOO_LARGE")
+        return ToolResult.error(f"Skill 校验失败：{exc}，未写入文件。", "SKILL_VALIDATION_FAILED")
     recorder = (context or {}).get("change_recorder")
     p.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -235,7 +223,7 @@ def _write_file(path: str, content: str, context=None) -> str | ToolResult:
         _write_text(p, content, recorder)
         change = {"path": str(p), "status": "modified" if existed else "added",
                   **_change_statistics(original, content.encode("utf-8"))}
-        return ToolResult("已更新以下文件：\n" + _change_line(change) + size_note)
+        return ToolResult("已更新以下文件：\n" + _change_line(change))
     except Exception as e:
         return ToolResult.error(f"写入失败: {e}")
 
@@ -264,7 +252,7 @@ def _prepare_file_edits(edits: list[dict], project) -> tuple[dict[Path, bytes | 
                 raise ValueError("path 不能为空")
             path = resolve_project_path(label, project)
             if write_blocked(path) and not _is_memory_document(path, project):
-                raise ValueError(f"不允许修改 selp-agent 自身程序目录: {path}")
+                raise ValueError(f"不允许直接修改程序或交接资料: {path}")
             if _is_user_instructions_path(path):
                 raise ValueError(f"不允许修改用户指令文件: {path}")
             if path.is_dir():
@@ -283,6 +271,9 @@ def _prepare_file_edits(edits: list[dict], project) -> tuple[dict[Path, bytes | 
                 contents[path] = _replace_file_text(contents[path], old, new, edit.get("replace_all", False))
         except (ValueError, OSError) as exc:
             raise ValueError(f"第 {number} 处编辑（{label}）：{exc}") from exc
+    # 只校验整批替换完成后的内容，且在写入任意文件前完成校验。
+    for path, content in contents.items():
+        SkillFileStore.validate_write(path, content)
     after = {path: content.encode("utf-8") for path, content in contents.items()}
     for path in after:
         for parent in path.parents:
@@ -319,7 +310,6 @@ def _edit_file(edits: list[dict], context=None) -> ToolResult:
         if not edits:
             raise ValueError("edits 不能为空")
         before, after = _prepare_file_edits(edits, context.get("project"))
-        size_notes = "".join(_context_size_note(path, content, context) for path, content in after.items())
     except (ValueError, OSError) as exc:
         return ToolResult.error(f"编辑校验失败：{exc}\n未修改任何文件。", "EDIT_VALIDATION_FAILED")
     changes = [
@@ -355,7 +345,7 @@ def _edit_file(edits: list[dict], context=None) -> ToolResult:
             text = f"写入失败：{path}：{exc}"
             text += "\n已完成以下文件：\n" + summary() if applied else "\n未修改任何文件。"
             return ToolResult.error(text, "EDIT_APPLY_FAILED")
-    return ToolResult("已更新以下文件：\n" + summary() + size_notes)
+    return ToolResult("已更新以下文件：\n" + summary())
 
 
 def _list_files(path: str = ".", context=None) -> str | ToolResult:
@@ -374,22 +364,7 @@ def _list_files(path: str = ".", context=None) -> str | ToolResult:
     return f"{p}/:\n" + "\n".join(lines)
 
 
-def _delete_file(path: str, context=None):
-    root = (context or {}).get("context_root")
-    if not root:
-        return ToolResult.error("delete_file 只用于维护本会话交接文档")
-    target = Path(path).expanduser()
-    target = (target if target.is_absolute() else Path(root) / target).resolve()
-    if not target.is_relative_to(Path(root).resolve()) or target.suffix.lower() != ".md" or target.name == "summary.md":
-        return ToolResult.error("只能删除本会话交接目录中的附录 Markdown，不能删除 summary.md")
-    if target.is_file():
-        target.unlink()
-    return ToolResult(f"已删除交接文档：{target}；请同时更新引用")
-
-
 def register_file_tools(registry: ToolRegistry) -> None:
-    registry.register(ToolDef(name="delete_file", description="删除本会话交接目录中的附录 Markdown 文件；需同时更新引用，不用于业务文件。",
-        parameters={"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"], "additionalProperties": False}, handler=_delete_file))
     registry.register(ToolDef(
         name="read_file",
         description="按行读取 UTF-8 文本，默认 200 行、最多 500 行和约 20000 字符。返回绝对路径、真实行号、总行数及续读位置。"

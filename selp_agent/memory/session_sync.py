@@ -80,7 +80,7 @@ class SessionSync:
             from .sub_manager import SubMemory
             sub = SubMemory(self.store).call_info(item["sub_session_id"], item.get("tool_call_id", ""))
             if sub:
-                item.update(sub_agent_status=sub["status"], sub_agent_type=sub["agent_type"])
+                item.update(sub_agent_status=sub["status"], sub_agent_type=sub["agent_type"], sub_agent_name=sub["name"])
                 item.update(sub_agent_after_id=sub["start_message_id"], sub_agent_until_id=sub["end_message_id"])
         if item.get("kind") == "tool_result" and len(item.get("content") or "") > 4000:
             item["content_chars"] = len(item["content"])

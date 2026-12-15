@@ -5,6 +5,7 @@ import * as api from './api'
 import type { HistoryMessage, Session, TimelineItem, RunInfo } from './types'
 import { normalizeToolName, argsPreview, toolDisplay, toolSummary, isToolFailed } from './tools'
 import { SessionReplica, type ReplicaView, type SyncCompaction } from '../../shared/sessionSync'
+import { DEFAULT_COMPACT_THRESHOLD } from '../../shared/compaction'
 
 type Phase = 'idle' | 'loading' | 'streaming' | 'reconnecting' | 'done'
 const DEFAULT_TITLES = ['默认会话', '新会话', '']
@@ -72,7 +73,7 @@ export function historyToItems(messages: HistoryMessage[], compactions: SyncComp
         items.push({
           key: `agent-${m.sub_session_id}-${m.tool_call_id}`,
           kind: 'agent',
-          label: agentDisplayName(m.sub_agent_type),
+          label: m.sub_agent_name || agentDisplayName(m.sub_agent_type),
           text: agentTask,
           agentType: m.sub_agent_type || 'explore',
           agentTask,
@@ -157,7 +158,7 @@ export function useTask(options: Options) {
   const [runs, setRuns] = useState<RunInfo[]>([])
   const [error, setError] = useState('')
   const [compacting, setCompacting] = useState(false)
-  const [context, setContext] = useState({ tokens: null as number | null, limit: 150000, estimated: true, cacheHitRate: null as number | null, turns: 0 })
+  const [context, setContext] = useState({ tokens: null as number | null, limit: DEFAULT_COMPACT_THRESHOLD, estimated: true, cacheHitRate: null as number | null, turns: 0 })
   const sessionRef = useRef<string | null>(options.sessionId)
   const optionsRef = useRef(options)
   optionsRef.current = options
@@ -170,7 +171,7 @@ export function useTask(options: Options) {
     try {
       const [turns, ctx] = await Promise.all([api.loadTurns(sid), api.getContextTokens(sid)])
       if (!mounted.current || sessionRef.current !== sid) return
-      setContext({ tokens: Number.isFinite(ctx.tokens) ? ctx.tokens : null, limit: ctx.context_limit || 150000,
+      setContext({ tokens: Number.isFinite(ctx.tokens) ? ctx.tokens : null, limit: ctx.context_limit || DEFAULT_COMPACT_THRESHOLD,
         estimated: ctx.estimated !== false, cacheHitRate: ctx.cache_hit_rate ?? null, turns: turns.turns.length })
     } catch { /* supplementary statistics */ }
   }, [])

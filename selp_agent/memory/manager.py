@@ -11,7 +11,7 @@ import tiktoken
 
 from ..agent.context import build_context
 from ..llm.vision_image import estimate_image_tokens
-from ..config import USER_DATA_DIR, COMPACT_THRESHOLD, KEEP_TOKENS
+from ..config import USER_DATA_DIR, COMPACT_THRESHOLD, KEEP_TOKENS, INTRA_TURN_THRESHOLD
 from ..logging_utils import get_logger
 from .file_memory import MemoryFileStore
 from .skill_store import SkillFileStore
@@ -37,6 +37,8 @@ SKILL_MAX_TOKENS = 2000
 DEDUP_TOOLS = {
     "read_file",
     "read_skill",
+    "read_builtin_doc",
+    "read_context_docs",
     "list_files",
     # 同参数重搜结果完全相同；一次会话里同一关键词常被反复搜多轮
     "grep_files",
@@ -75,9 +77,8 @@ class MemoryManager:
         self.on_compact_start: Callable[[], None] | None = None
         self.on_compact_end: Callable[[], None] | None = None
         self.on_prompt_tokens: Callable[[int], None] | None = None
-        # 本轮已判定压缩不了时的轮次起点消息 id；同一个 MemoryManager 实例对应一轮用户输入，
-        # 用户发下一条消息会新建实例，标记自然失效。
-        self._compact_skipped_turn_id = 0
+        self._last_compaction_check = 0
+        self.context_corrected = False
 
     def _insert_message(self, **kwargs):
         kwargs.setdefault("run_id", self.run_id)
@@ -245,45 +246,72 @@ class MemoryManager:
         )
         return message_id
 
+    def _split_for_compaction(self, rows, prompt_tokens=None):
+        """常规压缩只移出已结束的轮次。当前轮独自达到阈值才允许切分。"""
+        start = next((i for i in range(len(rows) - 1, -1, -1) if _is_turn_start(rows[i])), 0)
+        can_split_turn = prompt_tokens is None or prompt_tokens >= INTRA_TURN_THRESHOLD
+        if not start and not can_split_turn:
+            return 0
+
+        kept = 0
+        for i in range(len(rows) - 1, -1, -1):
+            kept += self._estimate_message_tokens(rows[i])
+            if kept > self.keep_tokens:
+                break
+        else:
+            return 0
+        if i < start:
+            return next(j for j in range(i + 1, start + 1) if _is_turn_start(rows[j]))
+
+        # Earlier turns can push the full prompt over the threshold on their own.
+        if not can_split_turn:
+            return start
+        current = kept + sum(self._estimate_message_tokens(row) for row in rows[start:i])
+        if current < INTRA_TURN_THRESHOLD:
+            return start
+
+        # Never split a tool batch or discard the last one.
+        cuts = [j for j in range(start + 1, len(rows))
+                if rows[j - 1]["kind"] == "tool_result" and rows[j]["kind"] != "tool_result"]
+        # A supplement at the end of a batch does not constitute another batch.
+        last_call = next((j for j in range(len(rows) - 1, start, -1)
+                          if rows[j]["kind"] == "tool_call"), start)
+        safe = [j for j in cuts if j <= last_call]
+        return next((j for j in safe if j > i), safe[-1] if safe else start)
+
     def _compact_sync(self, session_id, all_messages, llm, system_prompt="", trigger=None) -> bool:
         from ..agent.compaction import run_handoff
-        # Keep the existing configured token cut and align it to whole user turns.
-        kept, split = 0, 0
-        for i in range(len(all_messages) - 1, -1, -1):
-            size = self._estimate_message_tokens(all_messages[i])
-            if kept + size > self.keep_tokens:
-                split = i + 1
-                break
-            kept += size
-        while split < len(all_messages) and not _is_turn_start(all_messages[split]):
-            split += 1
-        while split > 0 and _is_turn_start(all_messages[split - 1]):
-            split -= 1
-        if split <= 0 or split >= len(all_messages):
+        split = self._split_for_compaction(all_messages, max(trigger.values()) if trigger else None)
+        if not split:
             return False
-        candidates = all_messages[:split]
         with self._compact_lock:
             if self.on_compact_start:
                 self.on_compact_start()
             try:
-                prefix = self._compose_context(session_id, system_prompt, all_messages,
-                                               until_message_id=candidates[-1]["id"])
-                return run_handoff(self, session_id, candidates, llm, prefix,
-                                   getattr(self, "cancelled", {"value": False}), trigger=trigger)
+                cid = run_handoff(self, session_id, all_messages, split, llm,
+                                  getattr(self, "cancelled", {}), trigger)
+                if cid:
+                    try:
+                        after = self.estimate_context_tokens(session_id, system_prompt)
+                        self.store.compactions.add_message(cid, "system", "notice", f"压缩后上下文估算 {after} tokens。")
+                    except Exception:
+                        self.logger.exception("交接已完成，记录压缩后用量失败")
+                return bool(cid)
             finally:
                 if self.on_compact_end:
                     self.on_compact_end()
 
     def check_and_compact_sync(self, session_id, llm, recent_dialogue=None,
-                               system_prompt="", user_input="") -> bool:
+                               system_prompt="", messages=None) -> bool:
         if not llm:
             return False
         if recent_dialogue is None:
             recent_dialogue = self._recent_context_rows(session_id)
-        start = self._current_turn_start_id(recent_dialogue)
-        if start and start == self._compact_skipped_turn_id:
+        if not recent_dialogue or recent_dialogue[-1]["id"] == self._last_compaction_check:
             return False
-        total = self.estimate_context_tokens(session_id, system_prompt, llm, user_input)
+        if messages is None:
+            messages = self._compose_context(session_id, system_prompt, recent_dialogue)
+        total = self._estimate_prompt_tokens(messages) + self._tool_schema_tokens()
         actual = getattr(self, "last_prompt_tokens", 0)
         if not getattr(self, "parent_session_id", ""):
             actual = max(actual, self.store.sessions.get_prompt_tokens(session_id))
@@ -291,18 +319,10 @@ class MemoryManager:
             return False
         done = self._compact_sync(session_id, recent_dialogue, llm, system_prompt,
                                   trigger={"estimated": total, "actual": actual})
-        self._compact_skipped_turn_id = 0 if done else start
+        self._last_compaction_check = recent_dialogue[-1]["id"]
         if done:
             self.last_prompt_tokens = 0
         return done
-
-    @staticmethod
-    def _current_turn_start_id(messages: list[dict[str, Any]]) -> int:
-        """最后一个轮次起点（原始用户输入）的消息 id；补充消息属于轮内内容，不算轮次起点。"""
-        for message in reversed(messages):
-            if _is_turn_start(message):
-                return int(message.get("id") or 0)
-        return 0
 
     @classmethod
     def _estimate_prompt_tokens(cls, messages: list[dict[str, Any]]) -> int:
@@ -345,15 +365,23 @@ class MemoryManager:
     def _active_context(self, session_id):
         return self.store.compactions.get_latest_summary(session_id)
 
-    def _context_directory(self, session_id):
-        return self.store.compactions.files.directory(session_id)
-
     def _recent_context_rows(self, session_id):
         active = self._active_context(session_id)
-        return self._clear_old_tool_results(self.store.sessions.get_messages_since(
-            session_id, after_message_id=active["source_until_message_id"] if active else 0))
+        boundary = active["source_until_message_id"] if active else 0
+        sub = bool(getattr(self, "parent_session_id", ""))
+        source = self if sub else self.store.sessions
+        rows = source.get_messages_since(session_id, after_message_id=boundary)
+        if boundary and rows and not _is_turn_start(rows[0]):
+            # An intra-turn cut must replay the user's actual input and all supplements.
+            table, owner = ("sub_messages", "sub_session_id") if sub else ("messages", "session_id")
+            pinned = self.store.fetchall(f"""SELECT * FROM {table}
+                WHERE {owner}=? AND kind IN ('user','supplement') AND id BETWEEN
+                (SELECT MAX(id) FROM {table} WHERE {owner}=? AND kind='user' AND id<=?) AND ?
+                ORDER BY id""", (session_id, session_id, boundary, boundary))
+            rows = [source._row_to_message(row) for row in pinned] + rows
+        return self._clear_old_tool_results(rows)
 
-    def _compose_context(self, session_id, system_prompt, recent=None, user_input="", until_message_id=None):
+    def _compose_context(self, session_id, system_prompt, recent=None, user_input=""):
         active = self._active_context(session_id)
         skills = self.skill_store.list_enabled()
         text = "\n".join(f"- {item['name']}：{item['description']}" for item in skills)
@@ -362,22 +390,10 @@ class MemoryManager:
         return build_context(
             system_prompt=system_prompt, user_input=user_input,
             session_summary=active["summary_text"] if active else "",
-            summary_path=str(self._context_directory(session_id) / "summary.md"),
+            document_count=active["document_count"] if active else 0,
             user_instructions=self.file_store.read_instructions(),
             global_memory=self.file_store.read("global"), project_memory=self.file_store.read("project"),
-            skills=skills, recent_messages=self._recent_context_rows(session_id) if recent is None else recent,
-            until_message_id=until_message_id)
-
-    def refresh_summary(self, session_id, messages):
-        from ..agent.context import render_handoff_notice
-        active = self._active_context(session_id)
-        if active:
-            content = render_handoff_notice(active["summary_text"],
-                                            str(self._context_directory(session_id) / "summary.md"))
-            for message in messages:
-                if message.get("role") == "user" and isinstance(message.get("content"), str) and message["content"].startswith("【历史交接摘要】"):
-                    message["content"] = content
-                    break
+            skills=skills, recent_messages=self._recent_context_rows(session_id) if recent is None else recent)
 
     def estimate_context_tokens(self, session_id, system_prompt, llm=None, user_input=""):
         messages = self._compose_context(session_id, system_prompt, user_input=user_input)
@@ -394,9 +410,11 @@ class MemoryManager:
 
     def build_prompt_messages(self, session_id, system_prompt, user_input, llm):
         recent = self._recent_context_rows(session_id)
-        if self.check_and_compact_sync(session_id, llm, recent_dialogue=recent, system_prompt=system_prompt):
-            recent = self._recent_context_rows(session_id)
-        return self._compose_context(session_id, system_prompt, recent, user_input=user_input if getattr(self, "parent_session_id", "") else "")
+        extra = user_input if getattr(self, "parent_session_id", "") else ""
+        messages = self._compose_context(session_id, system_prompt, recent, user_input=extra)
+        if self.check_and_compact_sync(session_id, llm, recent, system_prompt, messages):
+            return self._compose_context(session_id, system_prompt, user_input=extra)
+        return messages
 
     @staticmethod
     def _estimate_message_tokens(msg: dict[str, Any]) -> int:

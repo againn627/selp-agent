@@ -103,7 +103,7 @@ def get_context_tokens(session_id: str) -> dict[str, Any]:
     try:
         project = backend.get_project_context(session["project_id"])
         memory = backend.memory_for_project(project)
-        backend.build_tools(memory)
+        backend.build_tools(memory, session_id)
         llm, _ = backend.create_llm(session_id=session_id)
         stored_tokens = session.get("context_tokens")
         if stored_tokens is not None:

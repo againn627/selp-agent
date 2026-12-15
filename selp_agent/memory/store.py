@@ -39,17 +39,6 @@ class MemoryStore:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.execute("PRAGMA busy_timeout=5000")
-        if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_summaries'").fetchone():
-            backup = path.with_name(f"{path.stem}.before-context-files-{time.time_ns()}.db")
-            try:
-                with sqlite3.connect(str(backup)) as target:
-                    self._conn.backup(target)
-                    if target.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-                        raise RuntimeError("旧摘要迁移前备份校验失败，未进行迁移")
-                self.logger.info("旧摘要迁移前数据库备份: %s", backup)
-            except BaseException:
-                self._conn.close()
-                raise
         columns = {row[1] for row in self._conn.execute("PRAGMA table_info(messages)")}
         if columns and "attempt_no" not in columns:
             try:

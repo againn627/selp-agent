@@ -81,6 +81,7 @@ export interface HistoryMessage {
   sub_session_id?: string
   sub_agent_messages?: HistoryMessage[]
   sub_agent_type?: string
+  sub_agent_name?: string
   sub_agent_status?: string
 }
 

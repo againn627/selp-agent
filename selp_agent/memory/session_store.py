@@ -6,6 +6,7 @@ import json
 import shutil
 import time
 from ..ids import new_id
+from .compaction_store import remap_message_refs
 from typing import Any
 
 FORK_TITLE_SUFFIX = " · 分支"
@@ -427,17 +428,8 @@ class SessionStore:
             if not row or not latest or latest["id"] != message_id:
                 raise ValueError("只能重新编辑最后一条用户消息")
 
-            summary = conn.execute(
-                """
-                SELECT MAX(source_until_message_id) AS boundary FROM context_compactions
-                WHERE session_id = ? AND sub_session_id IS NULL AND status='completed'
-                """,
-                (session_id,),
-            ).fetchone()
-            # 任一版本摘要边界覆盖到该消息（含被新版本取代的旧版）都不能重新编辑
-            if summary and (summary["boundary"] or 0) >= message_id:
-                raise ValueError("该消息已进入历史摘要，不能重新编辑")
-
+            # A read-only turn may span multiple checkpoints. Rewind removes them
+            # together with that turn and restores the previous immutable version.
             tools = {
                 item["tool_name"]
                 for item in conn.execute(
@@ -493,6 +485,8 @@ class SessionStore:
             ).fetchall()]
             conn.execute("DELETE FROM runs WHERE session_id=? AND id NOT IN (SELECT run_id FROM messages WHERE session_id=? AND run_id IS NOT NULL)", (session_id, session_id))
             self.db.compactions.rewind(conn, session_id, message_id)
+            conn.execute("DELETE FROM session_usage WHERE session_id=?", (session_id,))
+            conn.execute("UPDATE sessions SET context_tokens=NULL, context_tokens_estimated=1 WHERE id=?", (session_id,))
             self.db.sync.append(conn, session_id, {
                 "type": "history.rewound", "from_message_id": message_id,
                 "removed_run_ids": removed_run_ids,
@@ -573,7 +567,10 @@ class SessionStore:
                     from .sub_manager import SubMemory
                     sub_id_map = SubMemory.copy_calls(conn, old_sub, new_sub,
                                          {r["tool_call_id"] for r in rows if r["sub_session_id"] == old_sub}, until_time=rows[-1]["created_at"])
-                    self.db.compactions.clone_for_fork(conn, session_id, new_session_id, sub_id_map, {}, old_sub, new_sub, published_before=rows[-1]["created_at"])
+                    self.db.compactions.clone_for_fork(
+                        conn, session_id, new_session_id, sub_id_map, {}, old_sub, new_sub,
+                        published_before=rows[-1]["created_at"], sub_map=sub_map,
+                    )
 
                 run_map = {}
                 for row in rows:
@@ -589,6 +586,9 @@ class SessionStore:
                 for row in rows:
                     content = rewrite_result_paths(row["content"] or "", old_path, new_path)
                     arguments = row["tool_args_json"] or "{}"
+                    if row["tool_name"] in {"read_context_docs", "correct_context"}:
+                        content = remap_message_refs(content.replace(session_id, new_session_id), id_map)
+                        arguments = remap_message_refs(arguments.replace(session_id, new_session_id), id_map)
                     for old_sub, new_sub in sub_map.items():
                         content = content.replace(old_sub, new_sub)
                         arguments = arguments.replace(old_sub, new_sub)
@@ -614,7 +614,10 @@ class SessionStore:
                     if copied[-1]["id"] < full_end:
                         conn.execute("UPDATE runs SET status='cancelled', finished_at=? WHERE id=?", (copied[-1]["created_at"], new_run))
 
-                self.db.compactions.clone_for_fork(conn, session_id, new_session_id, id_map, run_map, published_before=rows[-1]["created_at"])
+                self.db.compactions.clone_for_fork(
+                    conn, session_id, new_session_id, id_map, run_map,
+                    published_before=rows[-1]["created_at"], sub_map=sub_map,
+                )
 
         except Exception:
             if created_dir:
@@ -715,29 +718,6 @@ class SessionStore:
             sql += " LIMIT ?"
             params = (session_id, after_message_id, limit)
         rows = self.db.fetchall(sql, params)
-        return [self._row_to_message(row) for row in rows]
-
-    def get_user_messages(
-        self,
-        session_id: str,
-        until_message_id: int = 0,
-    ) -> list[dict[str, Any]]:
-        """取会话内全部用户原话（含补充），用于压缩后原文回放。
-
-        until_message_id 为 0 表示不限；否则只取该消息及之前的。
-        只要用户亲手输入的内容，不含 thinking、工具调用和工具输出。
-        """
-        sql = """
-            SELECT id, role, kind, content, code, attachments, tool_name, tool_args_json, tool_call_id, sub_session_id, created_at, run_id, attempt_no, loading, client_request_id
-            FROM messages
-            WHERE session_id = ? AND role = 'user' AND kind IN ('user', 'supplement')
-        """
-        params: list[Any] = [session_id]
-        if until_message_id > 0:
-            sql += " AND id <= ?"
-            params.append(until_message_id)
-        sql += " ORDER BY id ASC"
-        rows = self.db.fetchall(sql, tuple(params))
         return [self._row_to_message(row) for row in rows]
 
     def list_sessions(self, limit: int = 100, project_id: str | None = None, archived: bool | None = False,

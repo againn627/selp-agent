@@ -111,9 +111,11 @@ class LiveMessages:
             with self.store.transaction() as conn:
                 conn.execute(f"UPDATE {self.table} SET content = ?, loading = 0 WHERE id = ?", (content, mid))
                 self._publish(conn, mid)
+            self.slots.pop(kind, None)
             self.store.sync.notify()
             return mid
 
     def close(self):
         for kind in list(self.slots):
             self.end(kind)
+        self.slots.clear()

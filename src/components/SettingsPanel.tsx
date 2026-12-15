@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { DEFAULT_COMPACT_THRESHOLD, DEFAULT_KEEP_TOKENS } from '../../shared/compaction'
 import { useUIStore, type SettingsTab } from '@/stores/uiStore'
 import { useAppStore } from '@/stores/appStore'
 import { useChatStore } from '@/stores/chatStore'
@@ -88,10 +89,10 @@ export default function SettingsPanel() {
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatus | null>(null)
   const [runtimeError, setRuntimeError] = useState('')
   const [runtimeAction, setRuntimeAction] = useState<RuntimeComponentId | null>(null)
-  const [compactThreshold, setCompactThreshold] = useState(150_000)
+  const [compactThreshold, setCompactThreshold] = useState<number>(DEFAULT_COMPACT_THRESHOLD)
   const [fontScale, setFontScale] = useState(1.08)
   const [closeAction, setCloseAction] = useState<CloseAction>('ask')
-  const [keepTokens, setKeepTokens] = useState(70_000)
+  const [keepTokens, setKeepTokens] = useState<number>(DEFAULT_KEEP_TOKENS)
   const [generalLoading, setGeneralLoading] = useState(false)
   const [generalSaving, setGeneralSaving] = useState(false)
   const [generalError, setGeneralError] = useState('')

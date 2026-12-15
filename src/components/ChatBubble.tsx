@@ -266,9 +266,15 @@ const TOOL_DISPLAY: Record<string, ToolDisplayConfig> = {
   grep_files: { label: '搜索内容', icon: Search },
   web_fetch: { label: '获取网页', icon: Globe },
   call_agent: { label: '调用子 Agent', icon: Bot },
+  list_agents: { label: '查询子 Agent', icon: Bot },
   install_skill: { label: '安装技能', icon: PackagePlus },
   save_as_skill: { label: '保存技能', icon: Save },
   read_skill: { label: '读取技能', icon: BookOpen },
+  read_context_docs: { label: '读取交接资料', icon: BookOpen },
+  correct_context: { label: '纠正交接资料', icon: BookOpen },
+  update_context_doc: { label: '暂存交接资料', icon: BookOpen },
+  finish_compaction: { label: '提交交接摘要', icon: BookOpen },
+  read_builtin_doc: { label: '读取内置文档', icon: BookOpen },
   read_memory: { label: '读取记忆', icon: BookOpen },
   save_memory: { label: '保存记忆', icon: Save },
   history_search: { label: '检索历史', icon: Search },
@@ -352,6 +358,9 @@ function formatToolArgsPreview(toolName: string, rawArgs?: string): string {
     case 'call_agent':
       preview = previewValue(args.task)
       break
+    case 'list_agents':
+      preview = `${args.agent_type === 'history' ? '记忆检索' : '项目探索'}${args.agent_id ? ' · 任务历史' : ''}`
+      break
     case 'install_skill':
       preview = previewValue(args.source_dir)
       break
@@ -360,6 +369,17 @@ function formatToolArgsPreview(toolName: string, rawArgs?: string): string {
       preview = skillMd.match(/^name:\s*(.+)$/m)?.[1]?.trim() || ''
       break
     }
+    case 'read_context_docs':
+      preview = Array.isArray(args.names) && args.names.length ? args.names.join('、') : '事项索引'
+      break
+    case 'finish_compaction':
+      preview = previewValue(args.summary) || '使用已暂存的主摘要'
+      break
+    case 'update_context_doc':
+    case 'correct_context':
+    case 'read_builtin_doc':
+      preview = previewValue(args.name)
+      break
     case 'read_skill':
       preview = previewValue(args.skill_name)
       break
@@ -772,7 +792,7 @@ export function countToolFailures(items: ChatBubbleType[]): number {
 
 function SubAgentCard({ bubble }: { bubble: ChatBubbleType }) {
   const [expanded, setExpanded] = useState(false)
-  const agentName = agentDisplayName(bubble.content)
+  const agentName = bubble.agent_name || agentDisplayName(bubble.content)
   const state = bubble.loading ? 'active' : bubble.status === 'success' ? 'completed' : bubble.status === 'stopped' ? 'stopped' : 'error'
   const stateLabel = { active: '运行中', completed: '已完成', stopped: '已停止', error: '执行失败' }[state]
   const hasDetails = Boolean(bubble.children?.length || bubble.final_text)

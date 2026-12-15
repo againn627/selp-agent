@@ -46,7 +46,10 @@ PARALLEL_READ_TOOLS = frozenset({
     "read_file",
     "read_image",
     "read_skill",
+    "read_builtin_doc",
+    "read_context_docs",
     "list_files",
+    "list_agents",
     "glob_files",
     "grep_files",
     "history_search",
@@ -215,15 +218,14 @@ def run_agent_sync(
                 compacted = False
                 # 工具调用批次全部完成后、下一次模型请求前再检查压缩。
                 # 这样不会打断流式思考，也能确保所有 tool_result 都已进入上下文。
-                # 注意：这是“每个 ReAct turn 一次”，不是“每个用户轮次一次”；同一轮内因切点
-                # 无法越过本轮起点而多次放弃是正常的，压缩会在用户发下一条消息时自然发生。
+                # 超长轮次可在完整工具批次之间切分，保留用户输入和最近操作。
                 if turn > 1:
                     check_and_compact = getattr(memory, "check_and_compact_sync", None)
-                    if callable(check_and_compact) and check_and_compact(
-                        session_id,
-                        llm,
-                        system_prompt=system_prompt,
-                    ):
+                    compacted = callable(check_and_compact) and check_and_compact(
+                        session_id, llm, system_prompt=system_prompt,
+                    )
+                    if compacted or getattr(memory, "context_corrected", False):
+                        memory.context_corrected = False
                         compacted = True
                         # 压缩后从数据库重建上下文时，历史 thinking 会被省略；
                         # 但本轮刚完成的 tool_call 仍需要临时回传 reasoning_content。
@@ -253,9 +255,6 @@ def run_agent_sync(
                 if recovery_hint:
                     messages.append({"role": "user", "content": recovery_hint})
                     recovery_hint = None
-                refresh = getattr(memory, "refresh_summary", None)
-                if callable(refresh):
-                    refresh(session_id, messages)
                 turn_final = _execute_turn(
                     llm, tools, memory, session_id, messages, cb, cancelled, logger,
                     is_sub_agent, llm_factory, register_sub_agent_llm, unregister_sub_agent_llm,
@@ -568,7 +567,6 @@ def _execute_turn(
                             "plan_store": memory.store.plans,
                             "is_sub_agent": is_sub_agent,
                             "change_recorder": getattr(memory, "change_recorder", None),
-                            "context_root": str(memory._context_directory(session_id)) if hasattr(memory, "_context_directory") else None,
                             # 子 Agent 用量：单独记账到 sub_agent 场景，归属父 run。
                             "_record_usage": cb.get("_record_usage"),
                             "_parent_run_id": cb.get("_parent_run_id"),
@@ -576,6 +574,8 @@ def _execute_turn(
                         project = getattr(memory, "project_context", None)
                         if project is not None:
                             tool_context["project"] = project
+                        if name == "list_agents":
+                            tool_context["memory"] = memory
                         if name == "call_agent":
                             raw_cb = cb.get("_raw")
 
