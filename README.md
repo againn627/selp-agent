@@ -1,6 +1,6 @@
 # Selp Agent
 
-> 一个本地优先的**通用 AI Agent 助手**——桌面与手机双端协同，支持本地语音输入输出，开箱即用。
+> 一个装在你自己电脑上的**通用 AI Agent 助手**——桌面与手机双端协同，支持本地语音输入输出，开箱即用。
 
 [![version](https://img.shields.io/badge/version-0.1.3-blue)](https://github.com/againn627/selp-agent/releases/latest)
 [![platform](https://img.shields.io/badge/platform-Windows%20x64-0078d4)](https://github.com/againn627/selp-agent/releases/latest)
@@ -8,7 +8,7 @@
 
 Selp Agent 是一个跑在你自己电脑上的**通用 Agent 助手**：它既能像普通智能体一样与你多轮对话、调用工具、操作文件与执行命令、管理记忆与 Skill，也有两个拿手好戏——**桌面端与手机端的可靠双端协同**，以及**完全本地的语音输入与播报**。
 
-模型只负责"思考"，对话编排、工具执行、数据持久化都发生在本地；会话与配置默认留在你的用户目录，不上传云端。
+模型只负责"思考"，真正干活的对话编排、工具执行、文件读写都发生在你自己的电脑上；聊天记录和 API 密钥默认只存在本机，不上传云端。换句话讲：AI 是你的员工，但资料和工位都在你家里。
 
 ## ✨ 项目亮点
 
