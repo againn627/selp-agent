@@ -77,5 +77,5 @@ Windows x64 用户请到 [GitHub Releases](https://github.com/againn627/selp-age
 
 ## 💬 社区与文档
 
-- QQ群：**1067126465**
+- 邮箱：**792977633@qq.com**
 - 开发与架构说明：[docs/项目开发说明.md](docs/项目开发说明.md)
