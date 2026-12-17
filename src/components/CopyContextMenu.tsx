@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Copy } from 'lucide-react'
+import { MessageSquarePlus } from 'lucide-react'
 import type { CopyContextMenuData } from '@/types'
 import { useUIStore } from '@/stores/uiStore'
+import { useAnnotationStore } from '@/stores/annotationStore'
+import { captureActiveSelection } from '@/utils/annotationDom'
 import '@/styles/copyContextMenu.css'
 
 export default function CopyContextMenu() {
@@ -10,7 +12,8 @@ export default function CopyContextMenu() {
   const element = useRef<HTMLDivElement>(null)
 
   useEffect(() => window.electronAPI?.onCopyContextMenu(data => {
-    setMenu(data.text || data.image ? data : null)
+    // 只处理文字选区；图片不弹这个菜单。
+    setMenu(data.text ? data : null)
   }), [])
 
   useLayoutEffect(() => {
@@ -43,12 +46,19 @@ export default function CopyContextMenu() {
   }, [menu])
 
   if (!menu) return null
-  const copy = (kind: 'text' | 'image') => {
-    void window.electronAPI?.copyContext(menu.id, kind)
-      .catch(() => useUIStore.getState().showNotice('复制失败，请重新右键选择', 'error'))
+
+  const addNote = () => {
+    // 优先用当前 DOM 选区算锚点（含来源容器信息）；右键时选区仍在。
+    const capture = captureActiveSelection()
     setMenu(null)
+    if (!capture) {
+      useUIStore.getState().showNotice('请在文字内容上选中后再添加备注', 'info')
+      return
+    }
+    void useAnnotationStore.getState().quoteSelection(capture)
   }
-  return createPortal(<div ref={element} className="copy-context-menu" role="menu" aria-label="复制菜单"
+
+  return createPortal(<div ref={element} className="copy-context-menu" role="menu" aria-label="备注菜单"
     style={{ left: menu.x, top: menu.y }}
     onContextMenu={event => { event.preventDefault(); event.stopPropagation() }}
     onMouseDown={event => event.preventDefault()}
@@ -61,7 +71,6 @@ export default function CopyContextMenu() {
         buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus()
       }
     }}>
-    {menu.text && <button type="button" role="menuitem" onClick={() => copy('text')}><Copy size={13} /><span>复制</span></button>}
-    {menu.image && <button type="button" role="menuitem" onClick={() => copy('image')}><Copy size={13} /><span>复制图片</span></button>}
+    <button type="button" role="menuitem" onClick={addNote}><MessageSquarePlus size={13} /><span>引用到输入框</span></button>
   </div>, document.body)
 }

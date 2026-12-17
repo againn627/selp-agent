@@ -37,11 +37,14 @@ import {
 import type { ChatBubble as ChatBubbleType } from '@/types'
 import { useUIStore } from '@/stores/uiStore'
 import { useAppStore } from '@/stores/appStore'
+import { useSessionStore } from '@/stores/sessionStore'
 import { speakText, stopSpeaking, onSpeakingChange, type SpeakState } from '@/services/speech'
 import { useWorkspaceStore, workspaceTarget } from '@/stores/workspaceStore'
 import { displayAttachmentName, isPastedImagePath, parseMessageAttachments } from '@/utils/messageAttachments'
 import ImagePreview from './ImagePreview'
 import { normalizeFileLinks } from '../../shared/fileTargets'
+import { useAnnotationStore } from '@/stores/annotationStore'
+import { applyMarkers } from '@/utils/annotationDom'
 
 marked.setOptions({ breaks: false, gfm: true, async: false })
 
@@ -84,8 +87,11 @@ function decodeHtml(value: string): string {
     ({ '&amp;': '&', '&quot;': '"', '&lt;': '<', '&gt;': '>', '&#39;': "'" })[entity] ?? entity)
 }
 
-export function MarkdownContent({ content, className = '', basePath }: { content: string; className?: string; basePath?: string }) {
+export function MarkdownContent({ content, className = '', basePath, annotation }: { content: string; className?: string; basePath?: string; annotation?: { sessionId?: string; messageId?: string } }) {
   const [previews, setPreviews] = useState<Record<string, string | null>>({})
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const annotations = useAnnotationStore((state) => state.annotations)
+  const annotationVersion = useAnnotationStore((state) => state.version)
   const [selectedImage, setSelectedImage] = useState<{ path: string; name: string; preview: string; remote: boolean } | null>(null)
   const pending = useRef(new Set<string>())
   // Parsing metadata must share the HTML memo lifetime. A new Set/array outside
@@ -161,12 +167,30 @@ export function MarkdownContent({ content, className = '', basePath }: { content
     }
   }, [localPaths, previews])
 
+  useEffect(() => {
+    if (!annotation?.messageId) return
+    applyMarkers(bodyRef.current, annotations, (ann) => ann.message_id === annotation.messageId)
+  }, [html, annotation?.messageId, annotations, annotationVersion])
+
   return <>
     <div
+      ref={bodyRef}
       className={`markdown-body ${className}`.trim()}
+      data-annotation-source={annotation?.messageId ? 'chat' : undefined}
+      data-session-id={annotation?.sessionId}
+      data-message-id={annotation?.messageId}
       dangerouslySetInnerHTML={{ __html: html }}
       onClick={(event) => {
         const target = event.target
+        if (target instanceof Element) {
+          const mark = target.closest<HTMLElement>('.annotation-marker[data-annotation-id]')
+          if (mark?.dataset.annotationId) {
+            event.preventDefault()
+            const found = annotations.find((a) => a.id === mark.dataset.annotationId)
+            if (found) useAnnotationStore.getState().highlight(found.id)
+            return
+          }
+        }
         if (!(target instanceof Element)) return
         const copyButton = target.closest<HTMLButtonElement>('button[data-code-index]')
         if (copyButton && event.currentTarget.contains(copyButton)) {
@@ -418,6 +442,10 @@ const COLLAPSED_USER_MESSAGE_HEIGHT = 200
 
 function UserBubble({ bubble, showMeta, canEdit, onEdit }: Props) {
   const textRef = useRef<HTMLDivElement>(null)
+  const annotations = useAnnotationStore((state) => state.annotations)
+  const annotationVersion = useAnnotationStore((state) => state.version)
+  const userMessageId = bubble.message_id ? String(bubble.message_id) : undefined
+  const currentSessionId = useSessionStore((state) => state.currentSessionId)
   const [expanded, setExpanded] = useState(false)
   const [collapsible, setCollapsible] = useState(false)
   const parsed = parseMessageAttachments(bubble.content, bubble.attachments)
@@ -442,6 +470,11 @@ function UserBubble({ bubble, showMeta, canEdit, onEdit }: Props) {
   }, [bubble.content, bubble.attachments])
 
   useEffect(() => {
+    if (!userMessageId) return
+    applyMarkers(textRef.current, annotations, (ann) => ann.message_id === userMessageId)
+  }, [userMessageId, annotations, annotationVersion, parsed.text])
+
+  useEffect(() => {
     setExpanded(false)
     const element = textRef.current
     if (!element) return
@@ -459,6 +492,16 @@ function UserBubble({ bubble, showMeta, canEdit, onEdit }: Props) {
         <div
           ref={textRef}
           className={`user-message__content ${expanded ? '' : 'bubble__text--collapsed'}`}
+          data-annotation-source={userMessageId ? 'chat' : undefined}
+          data-session-id={bubble.session_id || currentSessionId || undefined}
+          data-message-id={userMessageId}
+          onClick={(event) => {
+            const mark = (event.target as Element)?.closest?.('.annotation-marker[data-annotation-id]') as HTMLElement | null
+            if (!mark?.dataset.annotationId) return
+            event.preventDefault()
+            const found = annotations.find((a) => a.id === mark.dataset.annotationId)
+            if (found) useAnnotationStore.getState().highlight(found.id)
+          }}
         >
           {parsed.attachments.length > 0 && (
             <div className="user-message__attachments">
@@ -587,7 +630,7 @@ function ChatBubbleInner({ bubble, showMeta = true, canEdit, onEdit, canFork, on
     const content = bubble.content || (bubble.loading ? '正在生成...' : '')
     return (
       <div className="bubble bubble--assistant">
-        <MarkdownContent content={content} className="bubble__text" />
+        <MarkdownContent content={content} className="bubble__text" annotation={{ sessionId: bubble.session_id || useSessionStore.getState().currentSessionId || undefined, messageId: bubble.message_id ? String(bubble.message_id) : undefined }} />
         {showMeta && !bubble.loading && <MessageMeta content={bubble.content} timestamp={bubble.created_at} canFork={canFork} onFork={onFork} usage={usage} assistant />}
       </div>
     )

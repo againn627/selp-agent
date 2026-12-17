@@ -1,4 +1,20 @@
-export interface CopyContextMenuData { id: string; x: number; y: number; text: boolean; image: boolean }
+export interface CopyContextMenuData { id: string; x: number; y: number; text: boolean; image: boolean; textValue?: string }
+
+/** 选中文字备注：锚点按来源原文的偏移保存。 */
+export interface Annotation {
+  id: string
+  session_id: string | null
+  message_id: string | null
+  target_path: string | null
+  anchor_start: number
+  anchor_end: number
+  selected_text: string
+  note_text: string
+  note_path: string | null
+  content_hash: string
+  created_at: number
+  updated_at: number
+}
 export interface ContentPart { type: 'image' | 'file' | 'directory'; path: string; name?: string }
 export interface WorkspaceFilePreview { kind: 'image' | 'pdf' | 'text' | 'unsupported' | 'missing' | 'error'; content: string; url?: string }
 export interface BrowserTab { id: string; projectId: string; sessionId: string; url: string; title: string; back: boolean; forward: boolean }

@@ -292,7 +292,7 @@ def status() -> dict[str, Any]:
     }
 
 
-from .api import interaction, chat, codebuddy, files, memories, messages, providers, projects, runtime, search, sessions, settings, skills, speech, uploads, usage  # noqa: E402
+from .api import annotations, interaction, chat, codebuddy, files, memories, messages, providers, projects, runtime, search, sessions, settings, skills, speech, uploads, usage  # noqa: E402
 from .api import services as services_api  # noqa: E402
 from .remote.router import admin_router, events_router, remote_router  # noqa: E402
 from .remote.pwa import mount_pwa  # noqa: E402
@@ -302,6 +302,7 @@ app.include_router(remote_router)
 app.include_router(events_router)
 app.include_router(admin_router)
 app.include_router(interaction.router)
+app.include_router(annotations.router)
 app.include_router(sessions.router)
 app.include_router(search.router)
 app.include_router(messages.router)

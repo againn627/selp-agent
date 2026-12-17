@@ -1,0 +1,29 @@
+/* 选中文字后就近浮出的引用工具条。 */
+.selection-toolbar {
+  position: fixed;
+  z-index: 3300;
+  transform: translate(-50%, -100%);
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-float);
+  box-shadow: var(--shadow);
+  white-space: nowrap;
+}
+.selection-toolbar button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--font-xs, 12px);
+  cursor: pointer;
+}
+.selection-toolbar button:hover {
+  background: var(--blue, #3b82f6);
+  color: #fff;
+}

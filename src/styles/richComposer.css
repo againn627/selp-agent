@@ -1,0 +1,139 @@
+/* 富文本输入框：普通文字与内联引用块混排。 */
+.rich-composer {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 48px;
+  max-height: 200px;
+  overflow-y: auto;
+  padding: 12px 14px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--font-sm, 13px);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  caret-color: var(--text);
+}
+.rich-composer:empty::before {
+  content: attr(data-placeholder);
+  color: var(--text-muted, #888);
+  pointer-events: none;
+}
+.rich-composer--disabled { opacity: 0.6; cursor: not-allowed; }
+
+/* 内联引用块：inline-flex 保证①/文字/×严格居中，高度压到正文行高、不撑行。 */
+.rich-quote {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 1.6em;
+  padding: 0 5px;
+  margin: 0 2px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--blue, #3b82f6) 14%, transparent);
+  color: var(--text);
+  vertical-align: bottom;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+.rich-quote--flash { animation: rich-quote-flash 1.6s ease-out; }
+@keyframes rich-quote-flash {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0); }
+  20%, 60% { box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.45); }
+}
+
+/* 序号：flex 子项，由容器 align-items 居中。 */
+.rich-quote__no {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--blue, #3b82f6);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  user-select: none;
+}
+.rich-quote__text {
+  display: inline-block;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--blue, #3b82f6);
+}
+
+/* 删除按钮：flex 子项，同样由容器居中。 */
+.rich-quote__del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--blue, #3b82f6) 22%, var(--bg-panel, #fff));
+  color: var(--text-muted, #888);
+  cursor: pointer;
+  user-select: none;
+}
+.rich-quote__del svg { display: block; }
+.rich-quote__del:hover { background: var(--blue, #3b82f6); color: #fff; }
+
+/* 自绘悬浮提示卡（替代原生 title）。 */
+.rich-quote-tip {
+  position: fixed;
+  z-index: 4000;
+  max-width: 340px;
+  transform: translateY(calc(-100% - 10px));
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-float, var(--bg-panel));
+  box-shadow: var(--shadow, 0 8px 24px rgba(0, 0, 0, 0.18));
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.6;
+  pointer-events: none;
+  animation: rich-quote-tip-in 0.12s ease-out;
+}
+@keyframes rich-quote-tip-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.rich-quote-tip__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  color: var(--text-muted, #888);
+  font-size: 11px;
+}
+.rich-quote-tip__no {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--blue, #3b82f6);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+}
+.rich-quote-tip__body {
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 160px;
+  overflow: hidden;
+  color: var(--text);
+}

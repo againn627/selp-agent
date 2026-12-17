@@ -362,10 +362,13 @@ function createWindow(): void {
       id: randomUUID(), x: params.x, y: params.y, text: params.selectionText,
       image: params.mediaType === 'image' && params.hasImageContents,
     }
-    window.webContents.send('clipboard:context-menu', {
-      id: copyContext.id, x: params.x, y: params.y,
-      text: !!params.selectionText, image: copyContext.image,
-    })
+    // 只有选中文字才弹自定义菜单（添加备注）；图片保持原生右键，Ctrl+C 可复制图片。
+    if (params.selectionText && params.selectionText.trim()) {
+      window.webContents.send('clipboard:context-menu', {
+        id: copyContext.id, x: params.x, y: params.y,
+        text: true, image: false, textValue: params.selectionText,
+      })
+    }
   })
   mainWindow.webContents.on('will-navigate', (event, url) => {
     event.preventDefault()
