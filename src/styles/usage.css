@@ -63,7 +63,7 @@
 .usage-chart__dot--title, .usage-chart__bar--title { background: #f59e0b; }
 .usage-chart__dot--compact, .usage-chart__bar--compact { background: #8b5cf6; }
 .usage-chart__body { display: flex; gap: 10px; }
-.usage-chart__axis { display: flex; flex: none; flex-direction: column; justify-content: space-between; width: 36px; height: 146px; text-align: right; color: var(--text-dim, #aaa); font-size: 10px; font-variant-numeric: tabular-nums; }
+.usage-chart__axis { display: flex; flex: none; flex-direction: column; justify-content: space-between; width: 44px; height: 146px; text-align: right; color: var(--text-dim, #aaa); font-size: 10px; font-variant-numeric: tabular-nums; }
 .usage-chart__plot {
   display: flex; align-items: flex-end; gap: 4px;
   flex: 1; min-width: 0; height: 168px;
@@ -75,10 +75,9 @@
   background: transparent; cursor: default;
 }
 /* 一个月内按实际可用宽度均分，避免最小柱宽和间距刚好多出几像素。 */
-.usage-chart__plot--fit { display: grid; overflow-x: hidden; }
+/* 首尾标签与柱子统一居中；左右留白给首尾标签溢出空间，避免被 overflow 裁切（30 天等窄列场景）。 */
+.usage-chart__plot--fit { display: grid; overflow-x: hidden; padding-inline: 16px; }
 .usage-chart__plot--fit .usage-chart__col { min-width: 0; }
-.usage-chart__plot--fit .usage-chart__col:first-child .usage-chart__label { align-self: flex-start; }
-.usage-chart__plot--fit .usage-chart__col:last-child .usage-chart__label { align-self: flex-end; }
 .usage-chart__col--active, .usage-chart__col:hover { background: color-mix(in srgb, var(--blue) 7%, transparent); }
 .usage-chart__col:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
 .usage-chart__bars {
