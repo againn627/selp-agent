@@ -18,9 +18,28 @@ export function formatCompactTime(seconds?: number): string {
   return date.getFullYear() === now.getFullYear() ? `${month}-${day}` : `${String(date.getFullYear()).slice(2)}-${month}-${day}`
 }
 
-/** 悬停预览里的完整时间，保持原有格式。 */
+/** 悬停预览里的完整时间：2026年12月7日 16:22:22。 */
 export function formatFullTime(seconds?: number): string {
-  return seconds ? new Date(seconds * 1000).toLocaleString('zh-CN', { hour12: false }) : '时间未知'
+  if (!seconds) return '时间未知'
+  const date = new Date(seconds * 1000)
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 `
+    + `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
+/** 轮次刻度时间：今天只显示时:分，非今天显示“12月7号 16:22”（跨年带年份）。 */
+export function formatTurnTime(seconds?: number): string {
+  if (!seconds) return '时间未知'
+  const date = new Date(seconds * 1000)
+  const now = new Date()
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  const pad = (value: number) => String(value).padStart(2, '0')
+  const hhmm = `${pad(date.getHours())}:${pad(date.getMinutes())}`
+  if (date.getTime() >= startOfToday) return hhmm
+  const monthDay = `${date.getMonth() + 1}月${date.getDate()}号`
+  return date.getFullYear() === now.getFullYear()
+    ? `${monthDay} ${hhmm}`
+    : `${date.getFullYear()}年${monthDay} ${hhmm}`
 }
 
 const WEEKDAYS = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六']

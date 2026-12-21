@@ -15,6 +15,8 @@ import * as api from '@/services/api'
 import { runStatusForMessage, type RunInfo } from '@/stores/chatStore'
 import { runPresentation } from '../../shared/runPresentation'
 import { agentActionLabel } from '../../shared/agentDisplay'
+import type { SyncCompaction } from '../../shared/sessionSync'
+import { formatTurnTime, formatFullTime } from '@/utils/timeLabel'
 
 // 已有会话内的上下文整理过程，暂时隐藏旧的底部提示。
 const SHOW_LEGACY_COMPACTION_STATUS = false
@@ -525,10 +527,48 @@ export default function ChatPanel() {
   const [flashTurnId, setFlashTurnId] = useState<number | null>(null)
   const flashTimer = useRef(0)
   const [changes, setChanges] = useState<Record<number, api.ChangeSummary>>({})
-  const [hoveredTurn, setHoveredTurn] = useState<{ text: string; top: number; left: number } | null>(null)
+  const [hoveredTurn, setHoveredTurn] = useState<{
+    text: string; top: number; left: number; timestamp?: number; content?: string
+    compaction?: SyncCompaction; sessionId?: string
+  } | null>(null)
+  // 鼠标移到 tooltip 上时暂缓关闭，好让用户点“查看摘要”。
+  const tooltipCloseTimer = useRef(0)
+  const openTurnTooltip = (data: NonNullable<typeof hoveredTurn>) => {
+    window.clearTimeout(tooltipCloseTimer.current)
+    setHoveredTurn(data)
+  }
+  const closeTurnTooltip = () => {
+    window.clearTimeout(tooltipCloseTimer.current)
+    tooltipCloseTimer.current = window.setTimeout(() => setHoveredTurn(null), 260)
+  }
   const previousTurns = useRef<ChatTurn[]>([])
   const turns = useMemo(() => groupIntoTurns(bubbles, previousTurns.current), [bubbles])
   useEffect(() => { previousTurns.current = turns }, [turns])
+  // 每条压缩记录标记到 anchor_message_id 所在的那一轮。anchor 是压缩完成时的最新消息
+  // （通常就是触发压缩那轮的用户消息），压缩气泡也正是插在 anchor+0.5 处，两者一致。
+  // 注意不能用 source_until_message_id：那是被压缩覆盖的历史边界，落在更早的轮次上。
+  // summary.id 与 anchor 都是后端 message_id，可直接比较；有取整容差以兼容边界落在
+  // assistant 消息（其 id 略大于 user message_id）的情况。
+  const compactionByTurn = useMemo(() => {
+    const map = new Map<number, SyncCompaction>()
+    const records = bubbles
+      .filter((b) => b.role === 'compaction' && b.compaction)
+      .map((b) => b.compaction!)
+    if (records.length === 0 || turnSummaries.length === 0) return map
+    const ordered = [...turnSummaries].sort((a, b) => a.id - b.id)
+    for (const c of records) {
+      // 优先精确匹配 anchor 所在轮；否则取 message_id <= anchor 的最近一轮。
+      let target = ordered.find(s => s.id === c.anchor_message_id)?.id ?? null
+      if (target == null) {
+        for (const summary of ordered) {
+          if (summary.id <= c.anchor_message_id) target = summary.id
+          else break
+        }
+      }
+      if (target != null && !map.has(target)) map.set(target, c)
+    }
+    return map
+  }, [bubbles, turnSummaries])
   // 轮次集合的签名：流式输出时 bubbles 每帧都变，但轮次并没有增减，
   // 用它当依赖，重建观察器才不会跟着每个文字增量跑一遍。
   const turnKey = useMemo(() => turns.map((turn) => turn.id).join(','), [turns])
@@ -790,15 +830,25 @@ export default function ChatPanel() {
 
   const currentSession = sessions.find((session) => session.id === currentSessionId)
 
-  const showTurnTooltip = (event: { currentTarget: HTMLButtonElement }, label: string) => {
+  const showTurnTooltip = (
+    event: { currentTarget: HTMLButtonElement },
+    label: string,
+    timestamp?: number,
+    compaction?: SyncCompaction,
+    content?: string,
+  ) => {
     const shell = event.currentTarget.closest('.chat-scroll-shell')
     if (!shell) return
     const buttonRect = event.currentTarget.getBoundingClientRect()
     const shellRect = shell.getBoundingClientRect()
-    setHoveredTurn({
+    openTurnTooltip({
       text: label,
       top: buttonRect.top - shellRect.top + buttonRect.height / 2,
       left: buttonRect.right - shellRect.left + 10,
+      timestamp,
+      content,
+      compaction,
+      sessionId: currentSessionId || undefined,
     })
   }
 
@@ -870,21 +920,25 @@ export default function ChatPanel() {
       <div className="chat-scroll-shell">
         {turnSummaries.length > 1 && (
           <nav className="chat-turn-nav" aria-label="会话轮次导航" ref={turnNavRef}>
-            {turnSummaries.map((summary, index) => (
-              <button
-                key={summary.id}
-                data-turn-id={summary.id}
-                className={`chat-turn-nav__item ${activeTurnId === summary.id ? 'chat-turn-nav__item--active' : ''}`}
-                onClick={() => void jumpToTurn(summary.id)}
-                onMouseEnter={(event) => showTurnTooltip(event, `第 ${index + 1} 轮${summary.content ? `：${summary.content.slice(0, 60)}` : ''}`)}
-                onFocus={(event) => showTurnTooltip(event, `第 ${index + 1} 轮${summary.content ? `：${summary.content.slice(0, 60)}` : ''}`)}
-                onMouseLeave={() => setHoveredTurn(null)}
-                onBlur={() => setHoveredTurn(null)}
-                aria-label={`第 ${index + 1} 轮${summary.content ? `：${summary.content.slice(0, 60)}` : ''}`}
-              >
-                <span aria-hidden="true" />
-              </button>
-            ))}
+            {turnSummaries.map((summary, index) => {
+              const compaction = compactionByTurn.get(summary.id)
+              const label = `第 ${index + 1} 轮`
+              return (
+                <button
+                  key={summary.id}
+                  data-turn-id={summary.id}
+                  className={`chat-turn-nav__item ${activeTurnId === summary.id ? 'chat-turn-nav__item--active' : ''} ${compaction ? 'chat-turn-nav__item--compacted' : ''}`}
+                  onClick={() => void jumpToTurn(summary.id)}
+                  onMouseEnter={(event) => showTurnTooltip(event, label, summary.created_at, compaction, summary.content)}
+                  onFocus={(event) => showTurnTooltip(event, label, summary.created_at, compaction, summary.content)}
+                  onMouseLeave={closeTurnTooltip}
+                  onBlur={closeTurnTooltip}
+                  aria-label={`${label}${summary.content ? `：${summary.content}` : ''}${compaction ? '（本轮有上下文整理）' : ''}`}
+                >
+                  <span aria-hidden="true" />
+                </button>
+              )
+            })}
           </nav>
         )}
 
@@ -893,8 +947,29 @@ export default function ChatPanel() {
             className="chat-turn-tooltip"
             style={{ top: hoveredTurn.top, left: hoveredTurn.left }}
             role="status"
+            onMouseEnter={() => window.clearTimeout(tooltipCloseTimer.current)}
+            onMouseLeave={closeTurnTooltip}
           >
-            {hoveredTurn.text}
+            <div className="chat-turn-tooltip__head">
+              <span className="chat-turn-tooltip__text">{hoveredTurn.text}</span>
+              {hoveredTurn.timestamp != null && (
+                <span
+                  className="chat-turn-tooltip__time"
+                  title={formatFullTime(hoveredTurn.timestamp)}
+                >{formatTurnTime(hoveredTurn.timestamp)}</span>
+              )}
+            </div>
+            {hoveredTurn.content && (
+              <div className="chat-turn-tooltip__content" title={hoveredTurn.content}>{hoveredTurn.content}</div>
+            )}
+            {hoveredTurn.compaction && hoveredTurn.sessionId && (
+              <CompactionEvent
+                compaction={hoveredTurn.compaction}
+                history={[hoveredTurn.compaction]}
+                variant="trigger"
+                load={api.getCompaction}
+              />
+            )}
           </div>
         )}
 

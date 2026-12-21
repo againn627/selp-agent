@@ -108,12 +108,29 @@
   background: var(--blue);
 }
 
+/* 发生过上下文整理的轮次：用蓝色实心短线 + 辉光标记，和普通灰线区分开。
+   当前轮是更长的纯蓝线、无辉光，两者靠长度与辉光区分。 */
+.chat-turn-nav__item--compacted span {
+  height: 3px;
+  opacity: 1;
+  background: var(--blue);
+  transform: scaleX(0.6);
+  box-shadow: 0 0 5px var(--blue);
+}
+.chat-turn-nav__item--compacted:hover span {
+  transform: scaleX(0.875);
+}
+.chat-turn-nav__item--compacted.chat-turn-nav__item--active span {
+  transform: scaleX(1);
+  box-shadow: none;
+}
+
 .chat-turn-tooltip {
   position: absolute;
   z-index: 6;
-  max-width: min(360px, 42vw);
-  padding: 7px 10px;
-  overflow: hidden;
+  width: max-content;
+  max-width: min(400px, 46vw);
+  padding: 8px 10px;
   border: 1px solid var(--border-light);
   border-radius: var(--radius-sm);
   color: var(--text);
@@ -121,11 +138,42 @@
   box-shadow: var(--shadow);
   font-size: var(--font-xs);
   line-height: 1.45;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  pointer-events: none;
+  /* 需要在 tooltip 内点“查看摘要”，因此允许交互。 */
+  pointer-events: auto;
   transform: translateY(-50%);
   animation: turn-tooltip-in 80ms ease-out;
+}
+
+.chat-turn-tooltip__head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.chat-turn-tooltip__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-turn-tooltip__time {
+  flex: none;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  cursor: help;
+}
+
+.chat-turn-tooltip__content {
+  margin-top: 4px;
+  max-height: 160px;
+  overflow-y: auto;
+  color: var(--text-sub);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat-turn-tooltip .compact-review-trigger {
+  margin-top: 6px;
 }
 
 @keyframes turn-tooltip-in {

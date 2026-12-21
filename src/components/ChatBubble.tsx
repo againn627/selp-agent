@@ -7,6 +7,7 @@ import { ToolDetails } from '../../shared/ToolDetails'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { marked } from 'marked'
 import { deriveStatus } from '@/utils/toolStatus'
+import { formatTurnTime, formatFullTime } from '@/utils/timeLabel'
 import UsageCard, { usageFromRecord } from './UsageCard'
 import type { UsageRecord } from '@/types'
 import {
@@ -548,8 +549,9 @@ function UserBubble({ bubble, showMeta, canEdit, onEdit }: Props) {
 }
 
 function formatMessageTime(timestamp?: number): string {
-  const date = timestamp ? new Date(timestamp * 1000) : new Date()
-  return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+  // 今天只显示时:分，非今天带上日期，避免历史消息看起来像今天的。
+  // 流式中的新消息还没有 created_at，回退到当前时间。
+  return formatTurnTime(timestamp ?? Date.now() / 1000)
 }
 
 function MessageMeta({ content, timestamp, canEdit, onEdit, canFork, onFork, assistant = false, usage }: {
@@ -579,7 +581,7 @@ function MessageMeta({ content, timestamp, canEdit, onEdit, canFork, onFork, ass
 
   return (
     <div className="message-meta">
-      <time>{formatMessageTime(timestamp)}</time>
+      <time title={timestamp ? formatFullTime(timestamp) : undefined}>{formatMessageTime(timestamp)}</time>
       <button className="message-meta__copy" onClick={handleCopy} title="复制内容" aria-label="复制内容">
         <span className="message-meta__copy-icon" aria-hidden="true" />
         <span>{copied ? '已复制' : '复制'}</span>
