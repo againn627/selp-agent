@@ -9,12 +9,12 @@ import type { Annotation, ContentPart } from '@/types'
 const SINGLE_LIMIT = 500
 const TOTAL_LIMIT = 1000
 
-/** 与正文角标、输入框引用卡的编号保持一致的稳定排序。 */
+/** 与正文角标、输入框引用卡的编号保持一致的稳定排序：按添加时间（created_at）升序，先加的为①。 */
 export function sortAnnotations(items: Annotation[]): Annotation[] {
   return [...items].sort((a, b) =>
-    (a.message_id || a.target_path || '').localeCompare(b.message_id || b.target_path || '')
-    || (a.created_at - b.created_at)
+    (a.created_at - b.created_at)
     || (a.anchor_start - b.anchor_start)
+    || (a.message_id || a.target_path || '').localeCompare(b.message_id || b.target_path || '')
   )
 }
 

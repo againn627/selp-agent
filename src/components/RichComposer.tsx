@@ -131,7 +131,7 @@ const RichComposer = forwardRef<RichComposerHandle, Props>(function RichComposer
     return span
   }, [])
 
-  /** 与正文角标一致的编号：按 message_id/target_path、创建时间、锚点排序后的位次。 */
+  /** 与正文角标一致的编号：按添加时间、锚点排序后的位次。 */
   const numberMap = useCallback((): Map<string, number> => {
     const el = editorRef.current
     const map = new Map<string, number>()
@@ -144,9 +144,9 @@ const RichComposer = forwardRef<RichComposerHandle, Props>(function RichComposer
       catch { return null }
     }).filter((q): q is DraftQuote => Boolean(q?.id))
     items.sort((a, b) =>
-      ((a.message_id || a.target_path || '').localeCompare(b.message_id || b.target_path || ''))
-      || ((a.created_at ?? 0) - (b.created_at ?? 0))
+      ((a.created_at ?? 0) - (b.created_at ?? 0))
       || (a.anchor_start - b.anchor_start)
+      || ((a.message_id || a.target_path || '').localeCompare(b.message_id || b.target_path || ''))
     )
     items.forEach((item, index) => map.set(item.id, index + 1))
     return map
