@@ -1,4 +1,4 @@
-import { useRef, useCallback, useEffect, useState, useMemo } from 'react'
+import { useRef, useCallback, useEffect, useState } from 'react'
 import { FileText, FolderOpen, Image as ImageIcon, LoaderCircle, MessageSquarePlus, Mic, Plus, X } from 'lucide-react'
 import { useChatStore, type PendingSupplement } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
@@ -14,7 +14,7 @@ import {
   type AttachmentKind,
   type PathAttachment,
 } from '@/utils/messageAttachments'
-import { useComposerDraftStore } from '@/stores/composerDraftStore'
+import { useComposerDraftStore, useQuoteStore } from '@/stores/composerDraftStore'
 import ImagePreview from './ImagePreview'
 import ProjectSelector from './ProjectSelector'
 import ReasoningControl from './ReasoningControl'
@@ -23,9 +23,8 @@ import ModelSelectorItem from './ModelSelectorItem'
 import { startRecording, transcribeAudio, type Recorder } from '@/services/recorder'
 import { getServiceConfig, getServiceStatus, releaseService, startService, warmupService } from '@/services/api'
 import type { ServiceConfig, ContentPart } from '@/types'
-import { useAnnotationStore } from '@/stores/annotationStore'
 import { focusAnnotation } from '@/utils/annotationDom'
-import { annotationNumberMap } from '@/utils/annotationPayload'
+import { composeMessage, messageParts } from '@/utils/messageQuotes'
 import RichComposer, { type RichComposerHandle } from './RichComposer'
 
 /** 截图或图片文件能直接读预览的扩展名。 */
@@ -74,31 +73,12 @@ export default function InputBar() {
   const { modelSelectorOpen, toggleModelSelector, closeModelSelector, openSettings, openProjectDialog, showNotice, clearNotice } = useUIStore()
   const composerKey = draftActive ? `draft:${draftProjectId}` : currentSessionId
   const cachedDraft = useComposerDraftStore(s => s.drafts[composerKey])
-  const pendingInsert = useAnnotationStore((s) => s.pendingInsert)
-  const annotationFocusId = useAnnotationStore((s) => s.focusId)
-  // 正文角标与输入框引用卡共用的全局编号，保证同一引用两处序号一致。
-  const allAnnotations = useAnnotationStore((s) => s.annotations)
-  const annotationsLoaded = useAnnotationStore((s) => s.loadedSession)
-  const annotationNumbers = useMemo(() => annotationNumberMap(allAnnotations), [allAnnotations])
-
-  // 会话备注加载完成后，清掉草稿里后端已不存在的孤儿引用块（历史残留，页面点×清不干净的根因）。
-  useEffect(() => {
-    if (!annotationsLoaded) return
-    const valid = new Set(allAnnotations.map((a) => a.id))
-    composerRef.current?.pruneOrphans(valid)
-  }, [annotationsLoaded, allAnnotations])
+  const pendingInsert = useQuoteStore((s) => s.pendingInsert)
   const composerRef = useRef<RichComposerHandle>(null)
-  // 兼容原 textarea 读取：返回序列化后的发送文本。
-  const readComposerText = () => composerRef.current?.getText() || ''
-
-  // 点输入框引用块：定位到原文并选中。
-  const handleQuoteClick = (id: string) => {
-    const ann = useAnnotationStore.getState().annotations.find((item) => item.id === id)
-    if (ann) void focusAnnotation(ann)
-  }
-  // 删输入框引用块：同步删除后端备注，正文角标随之消失。
-  const handleQuoteRemove = (id: string) => {
-    void useAnnotationStore.getState().remove(id)
+  const readComposer = (trim = false) => composerRef.current?.getMessage(trim) ?? { text: '', quotes: [] }
+  const handleComposerChange = () => {
+    setHasText(!composerRef.current?.isEmpty())
+    if (!editingMessage) useComposerDraftStore.getState().save(composerKey, { ...readComposer(), attachments })
   }
   const menuRef = useRef<HTMLDivElement>(null)
   const [attachments, setAttachments] = useState<PathAttachment[]>([])
@@ -174,30 +154,8 @@ export default function InputBar() {
 
   useEffect(() => { autoResize() }, [autoResize])
 
-  // 选中文字点"引用"后，把引用块插入富文本输入框光标处。
-  useEffect(() => {
-    if (!pendingInsert) return
-    composerRef.current?.insertQuote(pendingInsert)
-    useAnnotationStore.getState().consumeInsert()
-    setHasText(true)
-    useComposerDraftStore.getState().save(composerKey, {
-      text: readComposerText(), attachments,
-      html: composerRef.current?.getHtml(), quotes: composerRef.current?.getQuotes(),
-    })
-  }, [pendingInsert, composerKey, attachments])
-
-  // 点正文角标：跳到输入框里对应引用块并高亮。
-  useEffect(() => {
-    if (annotationFocusId) composerRef.current?.highlightQuote(annotationFocusId)
-  }, [annotationFocusId])
-
   useEffect(() => {
     const saved = useComposerDraftStore.getState().drafts[composerKey]
-    if (composerRef.current) {
-      if (saved?.html) composerRef.current.restore(saved.html)
-      else composerRef.current.setPlainText(saved?.text || '')
-    }
-    setHasText(Boolean(saved?.text?.trim()))
     setAttachments(saved?.attachments || [])
     let disposed = false
     if (saved && window.electronAPI) void Promise.all(saved.attachments.map(async item => ({ ...item,
@@ -223,7 +181,7 @@ export default function InputBar() {
   const updateAttachments = (updater: (current: PathAttachment[]) => PathAttachment[]) => {
     const next = updater(attachments)
     setAttachments(next)
-    if (!editingMessage) useComposerDraftStore.getState().save(composerKey, { text: readComposerText(), attachments: next, html: composerRef.current?.getHtml(), quotes: composerRef.current?.getQuotes() })
+    if (!editingMessage) useComposerDraftStore.getState().save(composerKey, { ...readComposer(), attachments: next })
   }
 
   const composerIsCurrent = () => {
@@ -238,7 +196,7 @@ export default function InputBar() {
     const parsed = parseMessageAttachments(editingMessage.content, editingMessage.attachments)
     setAttachments(parsed.attachments)
     if (composerRef.current) {
-      composerRef.current.setPlainText(parsed.text)
+      composerRef.current.restore(messageParts(parsed.text, editingMessage.quotes))
       setHasText(Boolean(parsed.text.trim()))
       autoResize()
       composerRef.current.focus()
@@ -260,15 +218,11 @@ export default function InputBar() {
   }, [modelSelectorOpen, attachmentMenuOpen, reasoningOpen, closeModelSelector])
 
   const handleSend = async () => {
-    const text = readComposerText()
+    const { text, quotes } = readComposer(true)
     if ((!text && attachments.length === 0) || loading || savingModel || savingReasoning || rewinding || pendingAttachments > 0 || creatingRef.current || !activeModel) return
     if (draftActive && !draftProjectId) return
     if (!draftActive && !currentSessionId) return
-    let message = text
     const parts: ContentPart[] = attachments.map(({kind, path, name}) => ({type: kind, path, name}))
-    // 引用块已在 composer 里按序序列化进 message；标记为已发送避免重复。
-    const quoteIds = (composerRef.current?.getQuotes() || []).map((q) => q.id)
-    if (quoteIds.length) useAnnotationStore.getState().markSent(quoteIds)
     if (editingMessage) {
       setRewinding(true)
       try {
@@ -304,13 +258,12 @@ export default function InputBar() {
     setAttachments([])
     useComposerDraftStore.getState().clear(composerKey)
     // Keep a durable draft until the idempotent command is acknowledged.
-    useComposerDraftStore.getState().save(sessionId, { text: message, attachments })
+    useComposerDraftStore.getState().save(sessionId, { text, quotes, attachments })
     autoResize()
-    void sendMessage(sessionId, message, parts).catch(() => {
-      useComposerDraftStore.getState().save(sessionId, { text: message, attachments })
+    void sendMessage(sessionId, text, parts, quotes).catch(() => {
+      useComposerDraftStore.getState().save(sessionId, { text, quotes, attachments })
       if (useSessionStore.getState().currentSessionId !== sessionId) return
-      composerRef.current?.setPlainText(message)
-      setHasText(Boolean(message))
+      setHasText(Boolean(text))
       setAttachments(attachments)
       setTextareaRevision(value => value + 1)
       autoResize()
@@ -370,20 +323,25 @@ export default function InputBar() {
     const composer = composerRef.current
     if (!composer) return
     const saved = useComposerDraftStore.getState().drafts[composerKey]
-    let text = saved?.text || ''
-    // 刚才在任务中点了麦克风：把转写结果接在已有文字后面。
+    composer.restore(messageParts(saved?.text || '', saved?.quotes))
     if (pendingSpeechRef.current) {
-      text += pendingSpeechRef.current
+      composer.insertText(pendingSpeechRef.current)
       pendingSpeechRef.current = null
-      const base = useComposerDraftStore.getState().drafts[composerKey]
-      useComposerDraftStore.getState().save(composerKey, { text, attachments: base?.attachments || [] })
     }
-    if (pendingSpeechRef.current === null && text !== saved?.text) composer.setPlainText(text)
-    else if (saved?.html) composer.restore(saved.html)
-    else composer.setPlainText(saved?.text || '')
-    setHasText(Boolean(text.trim()))
+    setHasText(!composer.isEmpty())
     autoResize()
   }, [supplementOpen, loading, composerKey, textareaRevision, autoResize])
+
+  // 任务中先展开补充框，等挂载和恢复草稿后再插入引用。
+  useEffect(() => {
+    if (!pendingInsert) return
+    if (!composerRef.current) {
+      if (loading && !supplementOpen) openSupplement()
+      return
+    }
+    composerRef.current.insertQuote(pendingInsert)
+    useQuoteStore.getState().consumeInsert()
+  }, [pendingInsert, supplementOpen, loading, composerKey])
 
   // 点已提交的补充：撤回并退回补充框重新填写，不用重新打一遍。
   const handleEditPendingSupplement = async (item: PendingSupplement) => {
@@ -396,18 +354,22 @@ export default function InputBar() {
     // 后端返回的是 ContentPart（type 字段），本地附件用 kind，需要转换。
     const restored = (item.attachments || []).map(({ type, path, name }) => ({ path, name, kind: type }))
     // 面板里可能已经写了一半：保留原有内容，不覆盖。
-    const existing = (readComposerText() || useComposerDraftStore.getState().drafts[composerKey]?.text || '').trim()
-    const text = existing && item.text ? `${existing}\n${item.text}` : existing || item.text
+    const existing = composerRef.current?.getMessage() || useComposerDraftStore.getState().drafts[composerKey]
+    const merged = composeMessage([
+      ...messageParts(existing?.text || '', existing?.quotes),
+      existing?.text && item.text ? '\n' : '',
+      ...messageParts(item.text, item.quotes),
+    ])
     const known = new Set(attachments.map((entry) => normalizePath(entry.path)))
     const nextAttachments = [...attachments, ...restored.filter((entry) => !known.has(normalizePath(entry.path)))]
-    useComposerDraftStore.getState().save(composerKey, { text, attachments: nextAttachments })
+    useComposerDraftStore.getState().save(composerKey, { ...merged, attachments: nextAttachments })
     setAttachments(nextAttachments)
     openSupplement()
     setTextareaRevision(value => value + 1)
   }
   // 任务运行中回车发送补充：不新建轮次，只向当前 run 投递约束变更。
   const handleSupplement = async () => {
-    const text = readComposerText()
+    const { text, quotes } = readComposer(true)
     if ((!text && attachments.length === 0) || !currentSessionId || savingModel || savingReasoning || rewinding || pendingAttachments > 0 || !activeModel) return
     if (pausePendingRef.current) {
       const pending = pausePendingRef.current
@@ -415,10 +377,8 @@ export default function InputBar() {
       await pending
     }
     const parts: ContentPart[] = attachments.map(({kind, path, name}) => ({type: kind, path, name}))
-    const quoteIds = (composerRef.current?.getQuotes() || []).map((q) => q.id)
-    const ok = await sendSupplement(currentSessionId, text, parts)
+    const ok = await sendSupplement(currentSessionId, text, parts, quotes)
     if (!ok) return
-    if (quoteIds.length) useAnnotationStore.getState().markSent(quoteIds)
     pausedSessionRef.current = null
     composerRef.current?.clear()
     setHasText(false)
@@ -433,14 +393,14 @@ export default function InputBar() {
     // 正在编辑历史消息时先不落，否则会把编辑中的文本覆盖掉；退出编辑后再退回。
     if (editingMessage) return
     consumeRejectedSupplement(currentSessionId, rejectedSupplement.id)
-    const current = readComposerText()
-    const text = current.trim() ? current : rejectedSupplement.text
+    const current = readComposer()
+    const message = current.text.trim() ? current : { text: rejectedSupplement.text, quotes: rejectedSupplement.quotes }
     // 后端返回的是 ContentPart（type 字段），本地附件用 kind，需要转换。
     const restored = (rejectedSupplement.attachments || []).map(({ type, path, name }) => ({ path, name, kind: type }))
     const nextAttachments = attachments.length ? attachments : restored
     const canStillSupplement = useChatStore.getState().loading
     if (nextAttachments !== attachments) setAttachments(nextAttachments)
-    useComposerDraftStore.getState().save(composerKey, { text, attachments: nextAttachments })
+    useComposerDraftStore.getState().save(composerKey, { ...message, attachments: nextAttachments })
     // 任务还在跑：退回补充面板，可以直接重发；否则退回主输入框当普通消息。
     if (canStillSupplement) openSupplement()
     setTextareaRevision(value => value + 1)
@@ -721,8 +681,8 @@ export default function InputBar() {
     const saved = useComposerDraftStore.getState().drafts[composerKey]
     setAttachments(saved?.attachments || [])
     if (composerRef.current) {
-      if (saved?.html) composerRef.current.restore(saved.html)
-      else composerRef.current.setPlainText(saved?.text || '')
+      composerRef.current.restore(messageParts(saved?.text || '', saved?.quotes))
+      setHasText(!composerRef.current.isEmpty())
     }
     autoResize()
   }
@@ -847,7 +807,11 @@ export default function InputBar() {
                   disabled={!item.confirmed}
                   title="回到补充框重新填写"
                 >
-                  <span className="input-bar__pending-text">{item.text || `附件 ${item.attachments?.length || 0} 个`}</span>
+                  <span className="input-bar__pending-text">
+                    {item.text
+                      ? messageParts(item.text, item.quotes).map(part => typeof part === 'string' ? part : `「${part.selected_text}」`).join('')
+                      : `附件 ${item.attachments?.length || 0} 个`}
+                  </span>
                   <span className="input-bar__pending-hint">{item.confirmed ? '当前步骤结束后生效' : '发送中…'}</span>
                 </button>
                 <button
@@ -873,19 +837,11 @@ export default function InputBar() {
               <RichComposer
                 ref={composerRef}
                 className="input-bar__textarea input-bar__textarea--supplement"
-                annotationNumbers={annotationNumbers}
                 placeholder="比如：方向偏了、只看某个文件、换种做法…"
-                onChange={() => {
-                  setHasText(!composerRef.current?.isEmpty())
-                  useComposerDraftStore.getState().save(composerKey, {
-                    text: readComposerText(), attachments,
-                    html: composerRef.current?.getHtml(), quotes: composerRef.current?.getQuotes(),
-                  })
-                }}
+                onChange={handleComposerChange}
                 onKeyDown={handleKeyDown}
                 onPaste={(event) => void handlePaste(event)}
-                onQuoteClick={handleQuoteClick}
-                onQuoteRemove={handleQuoteRemove}
+                onQuoteClick={focusAnnotation}
               />
               <div className="input-bar__supplement-actions">
                 <button type="button" className="input-bar__supplement-cancel" onClick={handleCancelSupplement}>取消</button>
@@ -909,22 +865,14 @@ export default function InputBar() {
           <RichComposer
             ref={composerRef}
             className="input-bar__textarea"
-            annotationNumbers={annotationNumbers}
             placeholder={!activeModel ? '请先配置模型...'
               : draftActive && !draftProjectId ? '请先选择项目...'
               : '输入你的问题... (Enter 发送, Shift+Enter 换行)'}
             disabled={disabled}
-            onChange={() => {
-              setHasText(!composerRef.current?.isEmpty())
-              if (!editingMessage) useComposerDraftStore.getState().save(composerKey, {
-                text: readComposerText(), attachments,
-                html: composerRef.current?.getHtml(), quotes: composerRef.current?.getQuotes(),
-              })
-            }}
+            onChange={handleComposerChange}
             onKeyDown={handleKeyDown}
             onPaste={(event) => void handlePaste(event)}
-            onQuoteClick={handleQuoteClick}
-            onQuoteRemove={handleQuoteRemove}
+            onQuoteClick={focusAnnotation}
           />
         )}
 

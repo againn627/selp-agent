@@ -14,13 +14,14 @@ export interface WorkspaceTab {
   title: string
   line?: number
   jumpVersion: number
+  sourceMode?: boolean
 }
 
 interface WorkspaceState {
   tabs: WorkspaceTab[]
   activeId: string | null
   visible: boolean
-  open: (target: string) => void
+  open: (target: string, sourceMode?: boolean) => void
   syncBrowser: (state: BrowserState) => void
   close: (id: string) => void
   closeMany: (ids: string[]) => Promise<void>
@@ -34,7 +35,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   tabs: [],
   activeId: null,
   visible: false,
-  open: (raw) => {
+  open: (raw, sourceMode) => {
     const parsed = workspaceTarget(raw)
     if (!parsed) return
     if (parsed.kind === 'web') {
@@ -49,14 +50,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set((state) => {
       const existing = state.tabs.find((tab) => tab.kind === parsed.kind && tab.target === parsed.target)
       if (existing) return {
-        tabs: state.tabs.map((tab) => tab.id === existing.id ? { ...tab, line: parsed.line, jumpVersion: tab.jumpVersion + 1 } : tab),
+        tabs: state.tabs.map((tab) => tab.id === existing.id ? { ...tab, line: parsed.line, sourceMode, jumpVersion: tab.jumpVersion + 1 } : tab),
         activeId: existing.id,
         visible: true,
       }
       const title = parsed.kind === 'file'
         ? parsed.target.split(/[\\/]/).filter(Boolean).pop() || parsed.target
         : new URL(parsed.target).hostname
-      const tab: WorkspaceTab = { id: crypto.randomUUID(), ...parsed, title, jumpVersion: 1 }
+      const tab: WorkspaceTab = { id: crypto.randomUUID(), ...parsed, title, sourceMode, jumpVersion: 1 }
       return { tabs: [...state.tabs, tab], activeId: tab.id, visible: true }
     })
   },

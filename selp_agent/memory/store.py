@@ -11,7 +11,6 @@ from typing import Any, Iterator
 
 from ..config import DATABASE_PATH, USER_DATA_DIR
 from ..logging_utils import get_logger
-from .annotation_store import AnnotationStore
 from .change_store import ChangeStore
 from .plan_store import PlanStore
 from .project_store import ProjectStore
@@ -66,7 +65,6 @@ class MemoryStore:
             for row in conn.execute("SELECT session_id FROM session_sync_heads").fetchall():
                 self.sync.append(conn, row[0], {"type": "reset"})
         self.changes = ChangeStore(self)
-        self.annotations = AnnotationStore(self)
         self.compactions = CompactionStore(self)
         self.plans = PlanStore(self)
         self.usage = UsageStore(self)
@@ -209,6 +207,7 @@ class MemoryStore:
                     attempt_no INTEGER NOT NULL DEFAULT 1,
                     loading INTEGER NOT NULL DEFAULT 0,
                     client_request_id TEXT,
+                    quotes TEXT,
                     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
                 );
                 CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id);
@@ -304,26 +303,6 @@ class MemoryStore:
                     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
                 );
                 CREATE INDEX IF NOT EXISTS idx_run_changes_session_id ON run_changes(session_id);
-
-                /* 选中文字备注：锚点按来源原文的字符偏移保存，content_hash 唯一。 */
-                CREATE TABLE IF NOT EXISTS annotations (
-                    id TEXT PRIMARY KEY,
-                    session_id TEXT,
-                    message_id TEXT,
-                    target_path TEXT,
-                    anchor_start INTEGER NOT NULL,
-                    anchor_end INTEGER NOT NULL,
-                    selected_text TEXT NOT NULL,
-                    note_text TEXT,
-                    note_path TEXT,
-                    content_hash TEXT NOT NULL UNIQUE,
-                    created_at REAL NOT NULL,
-                    updated_at REAL NOT NULL,
-                    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
-                );
-                CREATE INDEX IF NOT EXISTS idx_annotations_session ON annotations(session_id);
-                CREATE INDEX IF NOT EXISTS idx_annotations_target ON annotations(target_path);
-
                 """
             )
             if legacy_usage:
@@ -346,6 +325,8 @@ class MemoryStore:
                         for r in legacy_usage
                     ],
                 )
+            if "quotes" not in {row[1] for row in self._conn.execute("PRAGMA table_info(messages)")}:
+                self._conn.execute("ALTER TABLE messages ADD COLUMN quotes TEXT")
             # 旧库补列：表已存在时 CREATE 不会加列。加不上说明已有该列，忽略。
             for statement in (
                 # 每条消息归属的 run：用于按 run 权威终态渲染轮次状态。

@@ -1,6 +1,6 @@
 import { useComposerDraftStore } from './composerDraftStore'
 import { create } from 'zustand'
-import type { ChatBubble, Message, ContentPart, RunInfo } from '@/types'
+import type { ChatBubble, Message, ContentPart, MessageQuote, RunInfo } from '@/types'
 export type { RunInfo } from '@/types'
 import * as api from '@/services/api'
 import { isSessionWatched, useSessionStore } from '@/stores/sessionStore'
@@ -15,6 +15,7 @@ export interface PendingSupplement {
   remoteId?: string
   text: string
   attachments?: ContentPart[]
+  quotes?: MessageQuote[]
   confirmed: boolean
 }
 interface SessionChat {
@@ -38,7 +39,7 @@ interface SessionChat {
   oldestMessageId: number | null
   statusText: string
   pendingSupplements: PendingSupplement[]
-  rejectedSupplement: { id: number; text: string; attachments?: ContentPart[]; reason: SupplementDropReason } | null
+  rejectedSupplement: { id: number; text: string; attachments?: ContentPart[]; quotes?: MessageQuote[]; reason: SupplementDropReason } | null
   /** 已暂停发起新工具：正在跑的那批工具会执行完，下一轮等用户。 */
   paused: boolean
 }
@@ -104,6 +105,7 @@ export function messagesToBubbles(messages: Message[], compactions: SyncCompacti
         client_request_id: message.client_request_id,
         run_id: message.run_id,
         attachments: message.attachments,
+        quotes: message.quotes,
         message_id: message.id,
         created_at: message.created_at,
       })
@@ -118,6 +120,7 @@ export function messagesToBubbles(messages: Message[], compactions: SyncCompacti
         client_request_id: message.client_request_id,
         run_id: message.run_id,
         attachments: message.attachments,
+        quotes: message.quotes,
         message_id: message.id,
         created_at: message.created_at,
         error: kind === 'error' ? true : undefined,
@@ -237,10 +240,10 @@ interface ChatState {
   messageSessionId: string
   statusText: string
   pendingSupplements: PendingSupplement[]
-  rejectedSupplement: { id: number; text: string; attachments?: ContentPart[]; reason: SupplementDropReason } | null
+  rejectedSupplement: { id: number; text: string; attachments?: ContentPart[]; quotes?: MessageQuote[]; reason: SupplementDropReason } | null
   /** 已暂停发起新工具：正在跑的整批工具会执行完，下一轮等用户。 */
   paused: boolean
-  editingMessage: { sessionId: string; messageId: number; content: string; attachments?: ContentPart[] } | null
+  editingMessage: { sessionId: string; messageId: number; content: string; attachments?: ContentPart[]; quotes?: MessageQuote[] } | null
   loadMessages: (sessionId: string) => Promise<void>
   /** 他端发起任务时订阅会话级内容线 SSE 实时跟进（对齐手机端 reconnect）。 */
   followExternalRun: (sessionId: string) => void
@@ -250,8 +253,8 @@ interface ChatState {
   refreshUsage: (sessionId: string) => Promise<void>
   loadOlderMessages: (sessionId: string) => Promise<boolean>
   loadUntilMessage: (sessionId: string, messageId: number) => Promise<void>
-  sendMessage: (sessionId: string, text: string, attachments?: ContentPart[]) => Promise<void>
-  sendSupplement: (sessionId: string, text: string, attachments?: ContentPart[]) => Promise<boolean>
+  sendMessage: (sessionId: string, text: string, attachments?: ContentPart[], quotes?: MessageQuote[]) => Promise<void>
+  sendSupplement: (sessionId: string, text: string, attachments?: ContentPart[], quotes?: MessageQuote[]) => Promise<boolean>
   pauseSupplements: (sessionId: string) => Promise<boolean>
   resumeSupplements: (sessionId: string) => Promise<void>
   withdrawSupplement: (sessionId: string, pendingId: number) => Promise<boolean>
@@ -310,7 +313,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     const local = chat.pendingSupplements.filter(item => !item.confirmed && !queued.some(signal => signal.id === item.remoteId))
     chat.pendingSupplements = [...local, ...queued.map(signal => ({
       id: chat.pendingSupplements.find(item => item.remoteId === signal.id)?.id ?? nextId(),
-      remoteId: signal.id, text: signal.text, attachments: signal.attachments, confirmed: true,
+      remoteId: signal.id, text: signal.text, attachments: signal.attachments, quotes: signal.quotes, confirmed: true,
     }))]
     sync(sessionId)
   }
@@ -327,7 +330,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         useSessionStore.getState().markSessionTalked(sessionId)
       }
       if (event?.type === 'signal' && event.signal.type === 'supplement_rejected') {
-        chatFor(sessionId).rejectedSupplement = { id: nextId(), text: event.signal.text || '', attachments: event.signal.attachments, reason: event.signal.reason || 'completed' }
+        chatFor(sessionId).rejectedSupplement = { id: nextId(), text: event.signal.text || '', attachments: event.signal.attachments, quotes: event.signal.quotes, reason: event.signal.reason || 'completed' }
         sync(sessionId)
       }
       if (event?.type === 'signal' && event.signal.type === 'interaction_updated') window.dispatchEvent(new Event('selp-interactions'))
@@ -453,8 +456,8 @@ export const useChatStore = create<ChatState>((set, get) => {
         if (!await get().loadOlderMessages(sessionId)) break
       }
     },
-    sendMessage: async (sessionId, text, attachments = []) => {
-      await command(sessionId, 'messages', { text, attachments })
+    sendMessage: async (sessionId, text, attachments = [], quotes = []) => {
+      await command(sessionId, 'messages', { text, attachments, quotes })
       const title = useSessionStore.getState().sessions.find(s => s.id === sessionId)?.title || ''
       if (['默认会话', '新会话', ''].includes(title.trim())) void api.generateSessionTitle(sessionId, text).then(({ title }) => {
         if (title) useSessionStore.getState().updateSessionTitle(sessionId, title)
@@ -468,20 +471,20 @@ export const useChatStore = create<ChatState>((set, get) => {
       await command(sessionId, 'retry', { run_id: run.id, attempt_no: run.attempt_no })
     },
     stopMessage: async (sessionId) => { await replicaFor(sessionId).control('cancel') },
-    sendSupplement: async (sessionId, text, attachments = []) => {
+    sendSupplement: async (sessionId, text, attachments = [], quotes = []) => {
       const chat = chatFor(sessionId)
       if (!chat.loading) return false
       const id = nextId()
       // 先本地占位，收到 supplement_received / rejected 再收口，
       // 网络失败时就地退回，不会出现“点了没反应”。
       const remoteId = crypto.randomUUID()
-      const pending: PendingSupplement = { id, remoteId, text, attachments, confirmed: false }
+      const pending: PendingSupplement = { id, remoteId, text, attachments, quotes, confirmed: false }
       chat.pendingSupplements = [...chat.pendingSupplements, pending]
       // 提交补充就等于“看完了、给方向了”：服务端会自行放开暂停，本地同步清掉。
       chat.paused = false
       sync(sessionId)
       try {
-        const result = await replicaFor(sessionId).control('supplement', { text, attachments, request_id: remoteId })
+        const result = await replicaFor(sessionId).control('supplement', { text, attachments, quotes, request_id: remoteId })
         chat.pendingSupplements = chat.pendingSupplements.map((item) => (
           item.id === id ? { ...item, remoteId: result.id, confirmed: true } : item
         ))
@@ -489,7 +492,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         return true
       } catch (error) {
         chat.pendingSupplements = chat.pendingSupplements.filter((item) => item.id !== id)
-        chat.rejectedSupplement = { id, text, attachments, reason: 'network' }
+        chat.rejectedSupplement = { id, text, attachments, quotes, reason: 'network' }
         sync(sessionId)
         useUIStore.getState().showNotice(
           error instanceof Error ? error.message : '补充发送失败',
@@ -559,7 +562,8 @@ export const useChatStore = create<ChatState>((set, get) => {
 
     startEditing: (sessionId, messageId, content) => {
       if (chatFor(sessionId).loading) return
-      set({ editingMessage: { sessionId, messageId, content, attachments: chatFor(sessionId).bubbles.find(b => b.message_id === messageId)?.attachments } })
+      const bubble = chatFor(sessionId).bubbles.find(b => b.message_id === messageId)
+      set({ editingMessage: { sessionId, messageId, content, attachments: bubble?.attachments, quotes: bubble?.quotes } })
     },
 
     cancelEditing: () => set({ editingMessage: null }),

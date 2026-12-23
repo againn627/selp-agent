@@ -55,6 +55,17 @@ class AttachmentError(ValueError):
     """附件无法落盘。"""
 
 
+def store_quote(text: str) -> Path:
+    """长会话引用按内容复用，原文仍随消息保存，附件丢失后可重建。"""
+    data = text.encode("utf-8")
+    digest = hashlib.sha256(data).hexdigest()[:16]
+    ATTACHMENTS_DIR.mkdir(parents=True, exist_ok=True)
+    path = ATTACHMENTS_DIR / f"quote-{digest}.txt"
+    if not path.exists():
+        path.write_bytes(data)
+    return path
+
+
 def store_image(path: Path) -> Path:
     """把图片复制到 attachments/，返回稳定路径。相同内容只会存一份。"""
     if path.suffix.lower() not in IMAGE_EXTENSIONS:

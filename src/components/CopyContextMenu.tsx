@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { MessageSquarePlus } from 'lucide-react'
 import type { CopyContextMenuData } from '@/types'
 import { useUIStore } from '@/stores/uiStore'
-import { useAnnotationStore } from '@/stores/annotationStore'
+import { useQuoteStore } from '@/stores/composerDraftStore'
 import { captureActiveSelection } from '@/utils/annotationDom'
 import '@/styles/copyContextMenu.css'
 
@@ -47,18 +47,18 @@ export default function CopyContextMenu() {
 
   if (!menu) return null
 
-  const addNote = () => {
+  const insertQuote = () => {
     // 优先用当前 DOM 选区算锚点（含来源容器信息）；右键时选区仍在。
     const capture = captureActiveSelection()
     setMenu(null)
     if (!capture) {
-      useUIStore.getState().showNotice('请在文字内容上选中后再添加备注', 'info')
+      useUIStore.getState().showNotice('请先选中要引用的文字', 'info')
       return
     }
-    void useAnnotationStore.getState().quoteSelection(capture)
+    useQuoteStore.getState().quoteSelection(capture)
   }
 
-  return createPortal(<div ref={element} className="copy-context-menu" role="menu" aria-label="备注菜单"
+  return createPortal(<div ref={element} className="copy-context-menu" role="menu" aria-label="引用菜单"
     style={{ left: menu.x, top: menu.y }}
     onContextMenu={event => { event.preventDefault(); event.stopPropagation() }}
     onMouseDown={event => event.preventDefault()}
@@ -71,6 +71,6 @@ export default function CopyContextMenu() {
         buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus()
       }
     }}>
-    <button type="button" role="menuitem" onClick={addNote}><MessageSquarePlus size={13} /><span>引用到输入框</span></button>
+    <button type="button" role="menuitem" onClick={insertQuote}><MessageSquarePlus size={13} /><span>引用到输入框</span></button>
   </div>, document.body)
 }

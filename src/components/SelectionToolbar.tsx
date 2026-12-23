@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Quote } from 'lucide-react'
-import { useAnnotationStore } from '@/stores/annotationStore'
+import { useQuoteStore } from '@/stores/composerDraftStore'
 import { useUIStore } from '@/stores/uiStore'
 import { captureActiveSelection, type SelectionCapture } from '@/utils/annotationDom'
 import '@/styles/selectionToolbar.css'
@@ -55,7 +55,7 @@ export default function SelectionToolbar() {
     const data = capture.data
     setCapture(null)
     window.getSelection()?.removeAllRanges()
-    useAnnotationStore.getState().quoteSelection(data)
+    useQuoteStore.getState().quoteSelection(data)
   }
 
   return createPortal(

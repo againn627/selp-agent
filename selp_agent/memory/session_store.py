@@ -137,6 +137,7 @@ class SessionStore:
         attempt_no: int = 1,
         loading: bool = False,
         client_request_id: str | None = None,
+        quotes: list[dict[str, Any]] | None = None,
     ) -> int:
         now = time.time() if created_at is None else float(created_at)
         args_json = json.dumps(tool_args or {}, ensure_ascii=False)
@@ -145,11 +146,11 @@ class SessionStore:
                 """INSERT INTO messages (
                     session_id, role, kind, content, code, attachments,
                     tool_name, tool_args_json, tool_call_id, sub_session_id, created_at,
-                    run_id, attempt_no, loading, client_request_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    run_id, attempt_no, loading, client_request_id, quotes
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (session_id, role, kind, content, code, json.dumps(attachments or [], ensure_ascii=False),
                  tool_name, args_json, tool_call_id, sub_session_id, now, run_id, attempt_no,
-                 int(loading), client_request_id),
+                 int(loading), client_request_id, json.dumps(quotes, ensure_ascii=False) if quotes else None),
             )
             self.db.sync.message(conn, int(cursor.lastrowid))
         self.db.sync.notify()
@@ -191,7 +192,7 @@ class SessionStore:
         start_id = int(turn_rows[-1]["id"]) if turn_rows else None
         sql = """
             SELECT id, role, kind, code, attachments, tool_name, tool_args_json,
-                   tool_call_id, sub_session_id, created_at, run_id, attempt_no, loading, client_request_id,
+                   tool_call_id, sub_session_id, created_at, run_id, attempt_no, loading, client_request_id, quotes,
                    LENGTH(content) AS content_chars,
                    CASE WHEN kind = 'tool_result' THEN SUBSTR(content, 1, ?) ELSE content END AS content
             FROM messages
@@ -231,7 +232,7 @@ class SessionStore:
         """
         sql = """
             SELECT id, role, kind, code, attachments, tool_name, tool_args_json,
-                   tool_call_id, sub_session_id, created_at, run_id, attempt_no, loading, client_request_id,
+                   tool_call_id, sub_session_id, created_at, run_id, attempt_no, loading, client_request_id, quotes,
                    LENGTH(content) AS content_chars,
                    CASE WHEN kind = 'tool_result' THEN SUBSTR(content, 1, ?) ELSE content END AS content
             FROM messages
@@ -312,7 +313,7 @@ class SessionStore:
     def get_first_user_message(self, session_id: str) -> dict[str, Any] | None:
         row = self.db.fetchone(
             """
-            SELECT id, role, kind, content, code, attachments, tool_name, tool_args_json, tool_call_id, sub_session_id, created_at, run_id, attempt_no, loading, client_request_id
+            SELECT id, role, kind, content, code, attachments, tool_name, tool_args_json, tool_call_id, sub_session_id, created_at, run_id, attempt_no, loading, client_request_id, quotes
             FROM messages
             WHERE session_id = ? AND role = 'user' AND kind = 'user'
             ORDER BY id ASC
@@ -326,7 +327,7 @@ class SessionStore:
         """取最近一条用户消息：重试要沿用它作为这一轮的起点。"""
         row = self.db.fetchone(
             """
-            SELECT id, role, kind, content, code, attachments, tool_name, tool_args_json, tool_call_id, sub_session_id, created_at, run_id, attempt_no, loading, client_request_id
+            SELECT id, role, kind, content, code, attachments, tool_name, tool_args_json, tool_call_id, sub_session_id, created_at, run_id, attempt_no, loading, client_request_id, quotes
             FROM messages
             WHERE session_id = ? AND role = 'user' AND kind = 'user'
             ORDER BY id DESC
@@ -503,7 +504,7 @@ class SessionStore:
         rows = self.db.fetchall(
             """
             SELECT id, role, kind, content, code, attachments, tool_name,
-                   tool_args_json, tool_call_id, sub_session_id, created_at, run_id, attempt_no, loading, client_request_id
+                   tool_args_json, tool_call_id, sub_session_id, created_at, run_id, attempt_no, loading, client_request_id, quotes
             FROM messages
             WHERE session_id = ? AND id <= ?
             ORDER BY id
@@ -592,12 +593,19 @@ class SessionStore:
                     for old_sub, new_sub in sub_map.items():
                         content = content.replace(old_sub, new_sub)
                         arguments = arguments.replace(old_sub, new_sub)
+                    quotes = json.loads(row["quotes"] or "[]")
+                    for quote in quotes:
+                        if quote.get("session_id") == session_id:
+                            quote["session_id"] = new_session_id
+                        source_id = int(quote.get("message_id") or 0)
+                        if source_id in id_map:
+                            quote["message_id"] = str(id_map[source_id])
                     cursor = conn.execute(
                         """
                         INSERT INTO messages (
                             session_id, role, kind, content, code, attachments,
-                            tool_name, tool_args_json, tool_call_id, sub_session_id, created_at, run_id, attempt_no
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            tool_name, tool_args_json, tool_call_id, sub_session_id, created_at, run_id, attempt_no, quotes
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             new_session_id, row["role"], row["kind"],
@@ -605,6 +613,7 @@ class SessionStore:
                             row["code"], row["attachments"], row["tool_name"],
                             arguments, row["tool_call_id"],
                             sub_map.get(row["sub_session_id"]), row["created_at"], run_map.get(row["run_id"]), row["attempt_no"],
+                            json.dumps(quotes, ensure_ascii=False) if quotes else None,
                         ),
                     )
                     id_map[int(row["id"])] = int(cursor.lastrowid)
@@ -708,7 +717,7 @@ class SessionStore:
         limit: int | None = None,
     ) -> list[dict[str, Any]]:
         sql = """
-            SELECT id, role, kind, content, code, attachments, tool_name, tool_args_json, tool_call_id, sub_session_id, created_at, run_id, attempt_no, loading, client_request_id
+            SELECT id, role, kind, content, code, attachments, tool_name, tool_args_json, tool_call_id, sub_session_id, created_at, run_id, attempt_no, loading, client_request_id, quotes
             FROM messages
             WHERE session_id = ? AND id > ?
             ORDER BY id ASC
@@ -800,6 +809,8 @@ class SessionStore:
             "loading": bool(row["loading"]),
             "client_request_id": row["client_request_id"],
         }
+        if row["quotes"]:
+            item["quotes"] = json.loads(row["quotes"])
         # content_chars 是库里的完整字符数；正文被截断时它大于实际返回长度，
         # 前端凭这一个字段判断“要不要给查看完整内容的入口”，不自己再截一次。
         total = row["content_chars"] if "content_chars" in row.keys() else None

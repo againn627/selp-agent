@@ -23,51 +23,48 @@
 }
 .rich-composer--disabled { opacity: 0.6; cursor: not-allowed; }
 
-/* 内联引用块：inline-flex 保证①/文字/×严格居中，高度压到正文行高、不撑行。 */
+/* 内联引用块：inline-flex 保证文字/×严格居中，高度压到正文行高、不撑行。 */
 .rich-quote {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   height: 1.6em;
   padding: 0 5px;
-  margin: 0 2px;
+  margin: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   border-radius: 4px;
   background: color-mix(in srgb, var(--blue, #3b82f6) 14%, transparent);
-  color: var(--text);
+  color: var(--blue, #3b82f6);
   vertical-align: bottom;
   white-space: nowrap;
   cursor: pointer;
   user-select: none;
+  transition: background-color 120ms ease;
 }
-.rich-quote--flash { animation: rich-quote-flash 1.6s ease-out; }
-@keyframes rich-quote-flash {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0); }
-  20%, 60% { box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.45); }
+/* 引号只作装饰，不写入编辑内容，也不占用原文定位的字符偏移。 */
+.rich-quote::before {
+  content: '';
+  flex: 0 0 12px;
+  height: 12px;
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M7 2C3 3 1 6 1 10a3 3 0 1 0 3-3c.5-1.4 1.8-2.6 3.5-3.3ZM15 2c-4 1-6 4-6 8a3 3 0 1 0 3-3c.5-1.4 1.8-2.6 3.5-3.3Z'/%3E%3C/svg%3E") center / contain no-repeat;
 }
-
-/* 序号：flex 子项，由容器 align-items 居中。 */
-.rich-quote__no {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 14px;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--blue, #3b82f6);
-  color: #fff;
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 1;
-  user-select: none;
+.rich-quote:hover,
+.rich-quote:focus-visible {
+  background: color-mix(in srgb, var(--blue, #3b82f6) 22%, transparent);
+}
+.rich-quote--sent {
+  border: none;
+  font: inherit;
 }
 .rich-quote__text {
   display: inline-block;
+  min-width: 0;
   max-width: 200px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--blue, #3b82f6);
 }
 
 /* 删除按钮：flex 子项，同样由容器居中。 */
@@ -93,8 +90,11 @@
 .rich-quote-tip {
   position: fixed;
   z-index: 4000;
-  max-width: 340px;
-  transform: translateY(calc(-100% - 10px));
+  box-sizing: border-box;
+  max-width: min(340px, 100vw - 20px);
+  max-height: calc(100vh - 20px);
+  overflow: hidden;
+  overflow-wrap: anywhere;
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -117,18 +117,6 @@
   margin-bottom: 6px;
   color: var(--text-muted, #888);
   font-size: 11px;
-}
-.rich-quote-tip__no {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--blue, #3b82f6);
-  color: #fff;
-  font-size: 10px;
-  font-weight: 700;
 }
 .rich-quote-tip__body {
   white-space: pre-wrap;

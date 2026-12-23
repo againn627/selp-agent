@@ -1,25 +1,17 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
-import type { DraftQuote } from '@/stores/composerDraftStore'
-import '@/styles/richComposer.css'
+import { forwardRef, useCallback, useImperativeHandle, useRef } from 'react'
+import { useQuotePreview } from './QuotePreview'
+import type { QuoteSource } from '@/types'
+import { composeMessage, type ComposerMessage, type MessagePart } from '@/utils/messageQuotes'
 
 export interface RichComposerHandle {
   /** 在当前光标处插入一个内联引用块，光标停在其后。 */
-  insertQuote: (quote: DraftQuote) => void
-  /** 序列化成发送用的纯文本：引用块带来源标注，与普通文字保持顺序。 */
-  getText: () => string
-  getHtml: () => string
-  getQuotes: () => DraftQuote[]
-  restore: (html: string) => void
+  insertQuote: (quote: QuoteSource) => void
+  getMessage: (trim?: boolean) => ComposerMessage
+  restore: (parts: MessagePart[]) => void
   clear: () => void
   focus: () => void
-  setPlainText: (text: string) => void
   /** 在当前光标处插入纯文本（语音转写用）。 */
   insertText: (text: string) => void
-  /** 高亮并滚动到指定引用块。 */
-  highlightQuote: (id: string) => void
-  /** 移除后端已不存在的孤儿引用块（草稿残留），返回是否有移除。 */
-  pruneOrphans: (validIds: Set<string>) => boolean
   isEmpty: () => boolean
 }
 
@@ -30,30 +22,55 @@ interface Props {
   onKeyDown?: (event: React.KeyboardEvent<HTMLDivElement>) => void
   onPaste?: (event: React.ClipboardEvent<HTMLDivElement>) => void
   /** 点引用块：跳到原文定位并选中。 */
-  onQuoteClick?: (id: string) => void
-  /** 删除引用块：同步删除后端备注与正文角标。 */
-  onQuoteRemove?: (id: string) => void
-  /** 全局统一编号（与正文角标一致）：annotation id → 序号；缺省时按 DOM 顺序编号。 */
-  annotationNumbers?: Map<string, number>
+  onQuoteClick?: (quote: QuoteSource) => void
   className?: string
 }
 
-function quoteLabel(quote: DraftQuote): string {
-  if (quote.target_path) {
-    const name = quote.target_path.split(/[\\/]/).pop() || quote.target_path
-    return `文件 ${name}`
-  }
-  return '会话消息'
+function readQuote(node: HTMLElement): QuoteSource | null {
+  try {
+    const quote = JSON.parse(node.dataset.quote || '{}')
+    return quote.id && quote.selected_text ? quote : null
+  } catch { return null }
 }
 
-/** 引用块在发送文本里的展开格式（带来源标注）。超长引用截断，避免正文过长。 */
-const QUOTE_SEND_LIMIT = 500
-function quoteToText(quote: DraftQuote, index: number): string {
-  const raw = quote.selected_text || ''
-  const body = raw.length > QUOTE_SEND_LIMIT
-    ? `${raw.slice(0, QUOTE_SEND_LIMIT)}…（引用过长已截断）`
-    : raw
-  return `【引用 ${index}｜${quoteLabel(quote)}】\n> ${body}`
+/** Chromium 在末尾空行插入占位 br，连续引用应当插在占位符之前。 */
+function endRange(el: HTMLElement) {
+  const range = document.createRange()
+  let tail = el
+  while (tail.lastElementChild && tail.lastChild === tail.lastElementChild && /^(DIV|P)$/.test(tail.lastElementChild.tagName)) {
+    tail = tail.lastElementChild as HTMLElement
+  }
+  range.selectNodeContents(tail)
+  range.collapse(false)
+  if (tail.lastChild?.nodeName === 'BR') range.setStartBefore(tail.lastChild)
+  range.collapse(true)
+  return range
+}
+
+function readParts(el: ParentNode): MessagePart[] {
+  const parts: MessagePart[] = []
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const text = node.textContent?.replace(/\u200b/g, '')
+      if (text) parts.push(text)
+      return
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return
+    const element = node as HTMLElement
+    if (element.classList.contains('rich-quote')) {
+      const quote = readQuote(element)
+      if (quote) parts.push(quote)
+    } else if (element.tagName === 'BR') {
+      if (element.nextSibling) parts.push('\n')
+    } else {
+      const block = element.tagName === 'DIV' || element.tagName === 'P'
+      if (block && element.previousSibling) parts.push('\n')
+      element.childNodes.forEach(walk)
+      if (block && element.nextSibling && !/^(DIV|P)$/.test(element.nextSibling.nodeName)) parts.push('\n')
+    }
+  }
+  el.childNodes.forEach(walk)
+  return parts
 }
 
 /** 用 lucide 的 X 图形画删除图标（与附件移除按钮一致）。 */
@@ -76,48 +93,21 @@ function makeXIcon(): SVGSVGElement {
   return svg
 }
 
-type Tip = { quote: DraftQuote; index: number; x: number; y: number }
-
 const RichComposer = forwardRef<RichComposerHandle, Props>(function RichComposer(
-  { placeholder, disabled, onChange, onKeyDown, onPaste, onQuoteClick, onQuoteRemove, annotationNumbers, className },
+  { placeholder, disabled, onChange, onKeyDown, onPaste, onQuoteClick, className },
   ref,
 ) {
   const editorRef = useRef<HTMLDivElement>(null)
-  // 编辑器里当前存在的引用块 id；onInput 时据此检测被用户删掉的引用块。
-  const knownQuoteIds = useRef<Set<string>>(new Set())
-  const [tip, setTip] = useState<Tip | null>(null)
+  const { preview, showPreview, hidePreview } = useQuotePreview()
 
   const notify = useCallback(() => onChange?.(), [onChange])
 
-  const ensureTrailingBreak = useCallback(() => {
-    const el = editorRef.current
-    if (!el) return null
-    let last = el.lastChild
-    if (!last || last.nodeType !== Node.TEXT_NODE) {
-      last = document.createTextNode(' ')
-      el.appendChild(last)
-    }
-    return el
-  }, [])
-
-  /** 删掉 contenteditable 在引用块前自动补的占位 <br>（否则表现为空一行）。仅当存在引用块时清理，避免误删用户有意的首行空行。 */
-  const cleanupLeadingBreak = useCallback(() => {
-    const el = editorRef.current
-    if (!el || !el.querySelector('.rich-quote')) return
-    while (el.firstChild && el.firstChild.nodeName === 'BR') el.firstChild.remove()
-  }, [])
-
-  const makeQuoteNode = useCallback((quote: DraftQuote, index: number): HTMLElement => {
+  const makeQuoteNode = useCallback((quote: QuoteSource): HTMLElement => {
     const span = document.createElement('span')
     span.className = 'rich-quote'
     span.contentEditable = 'false'
     span.dataset.quoteId = quote.id
     span.dataset.quote = JSON.stringify(quote)
-    span.dataset.index = String(index)
-
-    const badge = document.createElement('span')
-    badge.className = 'rich-quote__no'
-    badge.textContent = String(index)
     const text = document.createElement('span')
     text.className = 'rich-quote__text'
     text.textContent = quote.selected_text
@@ -127,187 +117,53 @@ const RichComposer = forwardRef<RichComposerHandle, Props>(function RichComposer
     del.title = '移除引用'
     del.contentEditable = 'false'
     del.appendChild(makeXIcon())
-    span.append(badge, text, del)
+    span.append(text, del)
     return span
   }, [])
 
-  /** 与正文角标一致的编号：按添加时间、锚点排序后的位次。 */
-  const numberMap = useCallback((): Map<string, number> => {
-    const el = editorRef.current
-    const map = new Map<string, number>()
-    if (!el) return map
-    // 优先用全局编号（与正文角标一致），保证同一引用两处序号相同。
-    if (annotationNumbers) return new Map(annotationNumbers)
-    const nodes = Array.from(el.querySelectorAll<HTMLElement>('.rich-quote'))
-    const items = nodes.map((node) => {
-      try { return JSON.parse(node.dataset.quote || '{}') as DraftQuote }
-      catch { return null }
-    }).filter((q): q is DraftQuote => Boolean(q?.id))
-    items.sort((a, b) =>
-      ((a.created_at ?? 0) - (b.created_at ?? 0))
-      || (a.anchor_start - b.anchor_start)
-      || ((a.message_id || a.target_path || '').localeCompare(b.message_id || b.target_path || ''))
-    )
-    items.forEach((item, index) => map.set(item.id, index + 1))
-    return map
-  }, [annotationNumbers])
-
-  /** 重新编号所有引用块，保持显示与正文角标序号一致。 */
-  const renumber = useCallback(() => {
+  const insertQuote = useCallback((quote: QuoteSource) => {
     const el = editorRef.current
     if (!el) return
-    const nums = numberMap()
-    el.querySelectorAll<HTMLElement>('.rich-quote').forEach((node) => {
-      const no = nums.get(node.dataset.quoteId || '') || 1
-      node.dataset.index = String(no)
-      const badge = node.querySelector('.rich-quote__no')
-      if (badge) badge.textContent = String(no)
-    })
-  }, [numberMap])
-
-  const insertQuote = useCallback((quote: DraftQuote) => {
-    const el = editorRef.current
-    if (!el) return
-    const count = el.querySelectorAll('.rich-quote').length
-    const node = makeQuoteNode(quote, count + 1)
+    const node = makeQuoteNode(quote)
     const selection = window.getSelection()
-    // 光标在编辑器内时插到光标处；选中正文文本时焦点不在编辑器，追加到末尾。
-    let range: Range | null = null
-    if (selection && selection.rangeCount && el.contains(selection.anchorNode)) {
-      range = selection.getRangeAt(0).cloneRange()
-      range.collapse(true)
-    }
-    if (range) {
-      try {
-        range.insertNode(node)
-      } catch {
-        range = null
-      }
-    }
-    if (!range) el.appendChild(node)
-    cleanupLeadingBreak()
-    knownQuoteIds.current.add(quote.id)
-    renumber()
+    const range = selection?.rangeCount && el.contains(selection.anchorNode)
+      ? selection.getRangeAt(0).cloneRange() : endRange(el)
+    range.collapse(true)
+    range.insertNode(node)
+    if (node.nextSibling?.nodeName === 'BR' && !node.nextSibling.nextSibling) node.nextSibling.remove()
     notify()
-    // focus 后把光标放到引用块之后；不要在块后留任何文本节点（零宽/普通空格都会撑出空行）。
     el.focus()
     const after = document.createRange()
     after.setStartAfter(node)
     after.collapse(true)
     selection?.removeAllRanges()
     selection?.addRange(after)
-    // 排查日志：插入后的真实 DOM 结构 + 光标落点。
-    console.log('[RichComposer] insertQuote', JSON.stringify({
-      html: el.innerHTML,
-      children: Array.from(el.childNodes).map((n) => n.nodeType === Node.TEXT_NODE
-        ? `TEXT(${JSON.stringify(n.textContent)})` : `<${(n as Element).tagName}.${(n as Element).className}>`),
-      caret: selection?.anchorNode?.nodeType === Node.TEXT_NODE
-        ? `TEXT(${JSON.stringify(selection.anchorNode.textContent)})@${selection.anchorOffset}`
-        : (selection?.anchorNode as Element | null)?.tagName || 'none',
-      caretInEditor: el.contains(selection?.anchorNode || null),
-    }))
-  }, [makeQuoteNode, notify, renumber, cleanupLeadingBreak])
+  }, [makeQuoteNode, notify])
 
-  const getQuotes = useCallback((): DraftQuote[] => {
-    const el = editorRef.current
-    if (!el) return []
-    return Array.from(el.querySelectorAll<HTMLElement>('.rich-quote')).map((node) => {
-      try { return JSON.parse(node.dataset.quote || '{}') as DraftQuote }
-      catch { return null }
-    }).filter((item): item is DraftQuote => Boolean(item && item.id))
-  }, [])
+  const getMessage = useCallback((trim = false) =>
+    composeMessage(editorRef.current ? readParts(editorRef.current) : [], trim), [])
 
-  const getText = useCallback((): string => {
-    const el = editorRef.current
-    if (!el) return ''
-    const quotes = getQuotes()
-    const nums = numberMap()
-    let out = ''
-    const walk = (node: Node) => {
-      if (node.nodeType === Node.TEXT_NODE) {
-        out += node.textContent || ''
-        return
-      }
-      if (node.nodeType !== Node.ELEMENT_NODE) return
-      const element = node as HTMLElement
-      if (element.classList.contains('rich-quote')) {
-        const id = element.dataset.quoteId || ''
-        const quote = quotes.find((q) => q.id === id)
-        const no = nums.get(id) || 1
-        out += quote ? quoteToText(quote, no) : ''
-        return
-      }
-      if (element.tagName === 'BR') { out += '\n'; return }
-      if (element.tagName === 'DIV' || element.tagName === 'P') {
-        if (out && !out.endsWith('\n')) out += '\n'
-      }
-      element.childNodes.forEach(walk)
-      if (element.tagName === 'DIV' || element.tagName === 'P') {
-        if (!out.endsWith('\n')) out += '\n'
-      }
-    }
-    el.childNodes.forEach(walk)
-    const result = out.replace(/\u200b/g, '').trim()
-    console.log('[RichComposer.getText]', JSON.stringify({ rawHtml: el.innerHTML, result }))
-    return result
-  }, [getQuotes, numberMap])
-
-  const getHtml = useCallback((): string => editorRef.current?.innerHTML || '', [])
-
-  const restore = useCallback((html: string) => {
+  const restore = useCallback((parts: MessagePart[]) => {
     const el = editorRef.current
     if (!el) return
-    console.log('[RichComposer.restore]', JSON.stringify({ incoming: html }))
-    el.innerHTML = (html || '').replace(/[\u200b]/g, '')
-    // 清掉引用块后紧邻的纯空白文本节点（旧草稿残留的空格会撑出空行）。
-    el.querySelectorAll('.rich-quote').forEach((q) => {
-      let next = q.nextSibling
-      while (next && next.nodeType === Node.TEXT_NODE && !(next.textContent || '').trim()) {
-        const target = next
-        next = next.nextSibling
-        target.remove()
-      }
-    })
-    cleanupLeadingBreak()
-    // 记录草稿里已存在的引用，供 onInput 消失检测使用。
-    el.querySelectorAll<HTMLElement>('.rich-quote[data-quote-id]').forEach((n) => {
-      if (n.dataset.quoteId) knownQuoteIds.current.add(n.dataset.quoteId)
-    })
-    renumber()
-    notify()
-  }, [notify, renumber, cleanupLeadingBreak])
+    el.replaceChildren(...parts.map(part => typeof part === 'string' ? document.createTextNode(part) : makeQuoteNode(part)))
+    hidePreview()
+  }, [makeQuoteNode, hidePreview])
 
   const clear = useCallback(() => {
     const el = editorRef.current
-    if (el) el.innerHTML = ''
-    knownQuoteIds.current.clear()
-    setTip(null)
-    notify()
-  }, [notify])
+    el?.replaceChildren()
+    hidePreview()
+  }, [hidePreview])
 
   const focus = useCallback(() => editorRef.current?.focus(), [])
 
-  const setPlainText = useCallback((text: string) => {
+  const insertText = useCallback((text: string) => {
     const el = editorRef.current
     if (!el) return
-    el.textContent = text
-    setTip(null)
-    notify()
-  }, [notify])
-
-  const insertText = useCallback((text: string) => {
-    const el = ensureTrailingBreak()
-    if (!el) return
     const selection = window.getSelection()
-    let range: Range | null = null
-    if (selection && selection.rangeCount && el.contains(selection.anchorNode)) {
-      range = selection.getRangeAt(0)
-    }
-    if (!range) {
-      range = document.createRange()
-      range.selectNodeContents(el)
-      range.collapse(false)
-    }
+    const range = selection?.rangeCount && el.contains(selection.anchorNode)
+      ? selection.getRangeAt(0) : endRange(el)
     range.deleteContents()
     const node = document.createTextNode(text)
     range.insertNode(node)
@@ -318,39 +174,7 @@ const RichComposer = forwardRef<RichComposerHandle, Props>(function RichComposer
     el.normalize()
     notify()
     el.focus()
-  }, [ensureTrailingBreak, notify])
-
-  const highlightQuote = useCallback((id: string) => {
-    const el = editorRef.current
-    if (!el) return
-    const node = el.querySelector<HTMLElement>(`.rich-quote[data-quote-id="${CSS.escape(id)}"]`)
-    if (!node) return
-    node.classList.remove('rich-quote--flash')
-    void node.offsetWidth
-    node.classList.add('rich-quote--flash')
-    node.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-    window.setTimeout(() => node.classList.remove('rich-quote--flash'), 1600)
-  }, [])
-
-  const pruneOrphans = useCallback((validIds: Set<string>): boolean => {
-    const el = editorRef.current
-    if (!el) return false
-    let removed = false
-    el.querySelectorAll<HTMLElement>('.rich-quote[data-quote-id]').forEach((node) => {
-      const id = node.dataset.quoteId
-      if (id && !validIds.has(id)) {
-        knownQuoteIds.current.delete(id)
-        node.remove()
-        removed = true
-      }
-    })
-    if (removed) {
-      cleanupLeadingBreak()
-      renumber()
-      notify()
-    }
-    return removed
-  }, [cleanupLeadingBreak, renumber, notify])
+  }, [notify])
 
   const isEmpty = useCallback(() => {
     const el = editorRef.current
@@ -359,16 +183,13 @@ const RichComposer = forwardRef<RichComposerHandle, Props>(function RichComposer
   }, [])
 
   useImperativeHandle(ref, () => ({
-    insertQuote, getText, getHtml, getQuotes, restore, clear, focus, setPlainText, insertText, highlightQuote, pruneOrphans, isEmpty,
-  }), [insertQuote, getText, getHtml, getQuotes, restore, clear, focus, setPlainText, insertText, highlightQuote, pruneOrphans, isEmpty])
+    insertQuote, getMessage, restore, clear, focus, insertText, isEmpty,
+  }), [insertQuote, getMessage, restore, clear, focus, insertText, isEmpty])
 
-  const removeQuoteNode = useCallback((id: string, caretRange?: Range) => {
+  const removeQuoteNode = useCallback((node: HTMLElement, caretRange?: Range) => {
     const el = editorRef.current
-    const node = el?.querySelector<HTMLElement>(`.rich-quote[data-quote-id="${CSS.escape(id)}"]`)
-    node?.remove()
-    knownQuoteIds.current.delete(id)
-    setTip(null)
-    renumber()
+    node.remove()
+    hidePreview()
     el?.normalize()
     if (caretRange) {
       const sel = window.getSelection()
@@ -376,7 +197,7 @@ const RichComposer = forwardRef<RichComposerHandle, Props>(function RichComposer
       sel?.addRange(caretRange)
     }
     notify()
-  }, [notify, renumber])
+  }, [notify, hidePreview])
 
   const handleClick = (event: React.MouseEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement
@@ -384,39 +205,13 @@ const RichComposer = forwardRef<RichComposerHandle, Props>(function RichComposer
     if (del) {
       event.preventDefault()
       const node = del.closest<HTMLElement>('.rich-quote')
-      if (node?.dataset.quoteId) {
-        const id = node.dataset.quoteId
-        removeQuoteNode(id)
-        onQuoteRemove?.(id)
-      }
+      if (node) removeQuoteNode(node)
       return
     }
-    const quoteNode = target.closest<HTMLElement>('.rich-quote[data-quote-id]')
-    if (quoteNode?.dataset.quoteId) onQuoteClick?.(quoteNode.dataset.quoteId)
+    const node = target.closest<HTMLElement>('.rich-quote')
+    const quote = node && readQuote(node)
+    if (quote) { hidePreview(); onQuoteClick?.(quote) }
   }
-
-  // 用户用 Backspace/Delete 或框选删掉引用块后，DOM 里引用块消失 → 同步清掉后端备注与正文角标。
-  const handleInput = useCallback(() => {
-    const el = editorRef.current
-    if (el) {
-      console.log('[RichComposer] onInput', JSON.stringify({
-        html: el.innerHTML.slice(0, 300),
-        known: Array.from(knownQuoteIds.current),
-        present: Array.from(el.querySelectorAll<HTMLElement>('.rich-quote[data-quote-id]')).map((n) => n.dataset.quoteId),
-      }))
-      const gone: string[] = []
-      knownQuoteIds.current.forEach((id) => {
-        if (!el.querySelector(`.rich-quote[data-quote-id="${CSS.escape(id)}"]`)) gone.push(id)
-      })
-      if (gone.length) {
-        console.log('[RichComposer] quotes removed by user input', gone)
-        gone.forEach((id) => { knownQuoteIds.current.delete(id); onQuoteRemove?.(id) })
-      }
-      cleanupLeadingBreak()
-    }
-    renumber()
-    notify()
-  }, [notify, renumber, onQuoteRemove, cleanupLeadingBreak])
 
   // 光标紧邻引用块时 Backspace/Delete 手动删除（浏览器默认不会删 contentEditable=false 的元素）。
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -432,36 +227,25 @@ const RichComposer = forwardRef<RichComposerHandle, Props>(function RichComposer
             if (anchor.nodeType === Node.TEXT_NODE && range.startOffset === 0) {
               const p = anchor.previousSibling
               if (p && (p as Element).classList?.contains('rich-quote')) quoteNode = p as HTMLElement
-            } else if (anchor === el && range.startOffset > 0) {
-              const p = el.childNodes[range.startOffset - 1]
+            } else if (anchor.nodeType === Node.ELEMENT_NODE && range.startOffset > 0) {
+              const p = anchor.childNodes[range.startOffset - 1]
               if (p && (p as Element).classList?.contains('rich-quote')) quoteNode = p as HTMLElement
             }
           } else {
             if (anchor.nodeType === Node.TEXT_NODE && range.startOffset === (anchor.textContent || '').length) {
               const n = anchor.nextSibling
               if (n && (n as Element).classList?.contains('rich-quote')) quoteNode = n as HTMLElement
-            } else if (anchor === el && range.startOffset < el.childNodes.length) {
-              const n = el.childNodes[range.startOffset]
+            } else if (anchor.nodeType === Node.ELEMENT_NODE && range.startOffset < anchor.childNodes.length) {
+              const n = anchor.childNodes[range.startOffset]
               if (n && (n as Element).classList?.contains('rich-quote')) quoteNode = n as HTMLElement
             }
           }
           if (quoteNode) {
             event.preventDefault()
-            const id = quoteNode.dataset.quoteId
-            const idx = Array.from(el.childNodes).indexOf(quoteNode)
             const caret = document.createRange()
-            const sibling = event.key === 'Backspace' ? quoteNode.previousSibling : quoteNode.nextSibling
-            if (sibling && sibling.nodeType === Node.TEXT_NODE) {
-              caret.setStart(sibling, event.key === 'Backspace' ? (sibling.textContent || '').length : 0)
-            } else if (sibling && sibling.nodeType === Node.ELEMENT_NODE) {
-              if (event.key === 'Backspace') caret.setStartAfter(sibling)
-              else caret.setStartBefore(sibling)
-            } else {
-              caret.setStart(el, Math.max(0, idx))
-            }
+            caret.setStartBefore(quoteNode)
             caret.collapse(true)
-            removeQuoteNode(id || '', caret)
-            if (id) onQuoteRemove?.(id)
+            removeQuoteNode(quoteNode, caret)
             return
           }
         }
@@ -473,30 +257,18 @@ const RichComposer = forwardRef<RichComposerHandle, Props>(function RichComposer
   // 事件委托：hover 引用块显示自绘提示卡。
   const handleMouseOver = (event: React.MouseEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement
-    if ((target as Element).closest?.('.rich-quote__del')) { setTip(null); return }
+    if ((target as Element).closest?.('.rich-quote__del')) { hidePreview(); return }
     const node = target.closest<HTMLElement>('.rich-quote[data-quote-id]')
     if (!node) return
-    let quote: DraftQuote | null = null
-    try { quote = JSON.parse(node.dataset.quote || '{}') as DraftQuote } catch { /* ignore */ }
+    const quote = readQuote(node)
     if (!quote?.id) return
-    const rect = node.getBoundingClientRect()
-    // 弹窗朝上弹（输入区在页面底部，朝下会被截断），并夹在视口内。
-    const x = Math.max(12, Math.min(rect.left, window.innerWidth - 360))
-    setTip({ quote, index: Number(node.dataset.index) || 1, x, y: rect.top })
+    showPreview(node, quote)
   }
   const handleMouseOut = (event: React.MouseEvent<HTMLDivElement>) => {
     const related = event.relatedTarget as Element | null
     if (related?.closest?.('.rich-quote[data-quote-id]')) return
-    setTip(null)
+    hidePreview()
   }
-
-  // 输入框滚动/窗口变化时隐藏提示，避免错位。
-  useEffect(() => {
-    if (!tip) return
-    const hide = () => setTip(null)
-    window.addEventListener('scroll', hide, true)
-    return () => window.removeEventListener('scroll', hide, true)
-  }, [tip])
 
   return (
     <>
@@ -511,20 +283,11 @@ const RichComposer = forwardRef<RichComposerHandle, Props>(function RichComposer
         onClick={handleClick}
         onMouseOver={handleMouseOver}
         onMouseOut={handleMouseOut}
-        onInput={handleInput}
+        onInput={() => { hidePreview(); notify() }}
         onKeyDown={handleKeyDown}
         onPaste={onPaste}
       />
-      {tip && createPortal(
-        <div className="rich-quote-tip" style={{ left: tip.x, top: tip.y }}>
-          <div className="rich-quote-tip__head">
-            <span className="rich-quote-tip__no">{tip.index}</span>
-            <span>{quoteLabel(tip.quote)}</span>
-          </div>
-          <div className="rich-quote-tip__body">{tip.quote.selected_text}</div>
-        </div>,
-        document.body,
-      )}
+      {preview}
     </>
   )
 })

@@ -31,6 +31,7 @@ from ..timefmt import with_timestamp
 from ..tools.base import ToolRegistry, ToolResult
 from ..tools.status import CODE_CANCELLED
 from ..tools.agent import runs_in_parallel
+from .quotes import render_quotes
 from .supplement import (
     REASON_COMPLETED,
     WAIT_ABORT,
@@ -121,18 +122,14 @@ def _wait_for_user(tools: ToolRegistry, session_id: str, cancelled: dict) -> boo
     return wait(session_id, cancelled) if wait else not cancelled.get("value", False)
 
 
-def _supplement_messages(items: list[dict]) -> list[dict]:
+def _supplement_messages(items: list[dict], messages: list[dict]) -> list[dict]:
     """把已交付的补充转成模型消息；内容与 build_context 的渲染保持一致。"""
-    return [
-        {
-            "role": "user",
-            "content": with_timestamp(
-                render_content(format_supplement_text(item["text"]), item.get("attachments")),
-                item.get("created_at"),
-            ),
-        }
-        for item in items
-    ]
+    result = []
+    for item in items:
+        text = render_quotes(item["text"], item.get("quotes"), messages)
+        content = render_content(format_supplement_text(text), item.get("attachments"))
+        result.append({"role": "user", "content": with_timestamp(content, item.get("created_at"))})
+    return result
 
 
 def _has_pending_supplement(supplements: SupplementInbox | None) -> bool:
@@ -251,7 +248,7 @@ def run_agent_sync(
                                     message["reasoning_content"] = current_reasoning
                                     break
                 if delivered and not compacted:
-                    messages.extend(_supplement_messages(delivered))
+                    messages.extend(_supplement_messages(delivered, messages))
                 if recovery_hint:
                     messages.append({"role": "user", "content": recovery_hint})
                     recovery_hint = None

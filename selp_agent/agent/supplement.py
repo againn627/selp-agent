@@ -42,14 +42,14 @@ class SupplementInbox:
     """一次 run 内的补充队列。
 
     emit   : 向当前 SSE 流推送事件
-    record : 落库回调，签名 (text, attachments, created_at) -> message_id
+    record : 落库回调，签名 (text, attachments, created_at, request_id, quotes) -> message_id
     """
 
     def __init__(
         self,
         session_id: str,
         emit: Callable[[dict[str, Any]], None] | None = None,
-        record: Callable[[str, list[dict[str, Any]], float, str], int] | None = None,
+        record: Callable[[str, list[dict[str, Any]], float, str, list[dict[str, Any]]], int] | None = None,
     ) -> None:
         self.session_id = session_id
         self._emit = emit
@@ -64,13 +64,14 @@ class SupplementInbox:
     def configure(
         self,
         emit: Callable[[dict[str, Any]], None] | None,
-        record: Callable[[str, list[dict[str, Any]], float, str], int] | None,
+        record: Callable[[str, list[dict[str, Any]], float, str, list[dict[str, Any]]], int] | None,
     ) -> None:
         """接入 SSE 推送与落库回调；run 创建时还不知道这两者。"""
         self._emit = emit
         self._record = record
 
-    def submit(self, text: str, attachments: list[dict[str, Any]] | None = None, item_id: str | None = None) -> dict[str, Any] | None:
+    def submit(self, text: str, attachments: list[dict[str, Any]] | None = None, item_id: str | None = None,
+               quotes: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
         """入队并立刻通知前端已收到；不打断任何正在执行的动作。
 
         run 已结束（收口后）返回 None，避免消息滞留在已经没人消费的队列里。
@@ -79,6 +80,7 @@ class SupplementInbox:
             "id": item_id or uuid.uuid4().hex,
             "text": text,
             "attachments": attachments or [],
+            "quotes": quotes or [],
             "message_id": None,
             # 用户实际发送时刻；落库可能晚到下一轮请求之前，不能用落库时间代替。
             "created_at": time.time(),
@@ -93,6 +95,7 @@ class SupplementInbox:
             "id": item["id"],
             "text": text,
             "attachments": item["attachments"],
+            "quotes": item["quotes"],
             "pending": pending,
         })
         # 暂停中提交补充：用户已经把要求说清楚了，直接放行，下一轮按补充重新规划。
@@ -138,7 +141,7 @@ class SupplementInbox:
         for item in items:
             if self._record is not None:
                 try:
-                    item["message_id"] = self._record(item["text"], item["attachments"], item["created_at"], item["id"])
+                    item["message_id"] = self._record(item["text"], item["attachments"], item["created_at"], item["id"], item["quotes"])
                 except Exception:
                     get_logger("selp_agent.agent.supplement").exception(
                         "持久化补充消息失败: session_id=%s", self.session_id,
@@ -148,6 +151,7 @@ class SupplementInbox:
                 "id": item["id"],
                 "text": item["text"],
                 "attachments": item["attachments"],
+                "quotes": item["quotes"],
                 "message_id": item["message_id"],
             })
         return items
@@ -220,6 +224,7 @@ class SupplementInbox:
                 "id": item["id"],
                 "text": item["text"],
                 "attachments": item["attachments"],
+                "quotes": item["quotes"],
                 "reason": reason,
             })
         return items

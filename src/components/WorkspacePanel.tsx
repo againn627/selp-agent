@@ -9,11 +9,10 @@ import { useChatStore } from '@/stores/chatStore'
 import { useWorkspaceStore, type WorkspaceTab } from '@/stores/workspaceStore'
 import type { WorkspaceFilePreview } from '@/types'
 import { MarkdownContent } from './ChatBubble'
+import { markdownSources } from '@/utils/annotationDom'
 import HtmlPreview from './HtmlPreview'
 import { DESKTOP_VIEWPORT, MOBILE_VIEWPORT, clippedPreviewBounds, previewScale, previewViewport, previewZoomOffset, type PreviewPreset, type ViewportSize } from '../../shared/browserViewport'
 import { installPreviewPan, previewPanHandler } from '../../shared/previewPan'
-import { useAnnotationStore } from '@/stores/annotationStore'
-import { applyMarkers } from '@/utils/annotationDom'
 
 function WorkspaceButton({ title, children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) {
   const [anchor, setAnchor] = useState<DOMRect | null>(null)
@@ -301,16 +300,14 @@ function FilePreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
   const [reloadVersion, setReloadVersion] = useState(0)
   const scrollArea = useRef<HTMLDivElement>(null)
   const loadedPath = useRef(tab.target)
+  const [loadedJump, setLoadedJump] = useState(0)
   const targetLine = useRef<HTMLSpanElement>(null)
   const isMarkdown = /\.(md|markdown)$/i.test(tab.target)
   const isHtml = /\.html?$/i.test(tab.target)
-  const [sourceMode, setSourceMode] = useState(!!tab.line)
+  const [sourceMode, setSourceMode] = useState(tab.sourceMode ?? !!tab.line)
   const renderMarkdown = isMarkdown && !sourceMode
   const renderHtml = isHtml && !sourceMode
-  const annotations = useAnnotationStore((state) => state.annotations)
-  const annotationVersion = useAnnotationStore((state) => state.version)
-  const fileRef = useRef<HTMLDivElement>(null)
-  useEffect(() => { setSourceMode(!!tab.line) }, [tab.target, tab.line, tab.jumpVersion])
+  useEffect(() => { setSourceMode(tab.sourceMode ?? !!tab.line) }, [tab.target, tab.line, tab.jumpVersion, tab.sourceMode])
   const lineParts = file?.kind === 'text' && tab.line ? textAtLine(file.content, tab.line) : null
   // 路径分段：目录淡、文件名深，长路径优先保住文件名（WorkBuddy 的做法）。
   const slash = Math.max(tab.target.lastIndexOf('/'), tab.target.lastIndexOf('\\'))
@@ -328,7 +325,11 @@ function FilePreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
       return
     }
     void window.electronAPI.readWorkspaceFile(tab.target)
-      .then((result) => { if (!disposed) setFile(result) })
+      .then((result) => {
+        if (disposed) return
+        setFile(result)
+        setLoadedJump(tab.jumpVersion)
+      })
       .catch(() => { if (!disposed) setFile({ kind: 'error', content: '文件读取失败，请重新读取或关闭预览。' }) })
     return () => { disposed = true }
   }, [tab.target, tab.jumpVersion, active, reloadVersion])
@@ -340,13 +341,6 @@ function FilePreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
     void window.electronAPI?.openWorkspaceFile(tab.target)
       .catch(() => useUIStore.getState().showNotice('无法打开文件，请检查文件是否存在或是否已设置默认程序。', 'error'))
   }
-  // 加载该文件的备注，并在文本/源码预览上绘制高亮。
-  useEffect(() => { if (active) void useAnnotationStore.getState().loadFile(tab.target) }, [active, tab.target])
-  useEffect(() => {
-    if (!active) return
-    applyMarkers(fileRef.current, annotations, (ann) => ann.target_path === tab.target)
-  }, [active, tab.target, file, sourceMode, annotations, annotationVersion])
-
   useEffect(() => {
     if (!active || !lineParts || renderMarkdown || renderHtml) return
     const frame = requestAnimationFrame(() => {
@@ -371,14 +365,7 @@ function FilePreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
       <WorkspaceButton title="使用默认程序打开" disabled={!file || file.kind === 'missing' || file.kind === 'error'} onClick={openFile}><ExternalLink size={16} strokeWidth={1.6} /></WorkspaceButton>
       <WorkspaceButton title="在资源管理器中显示" disabled={file?.kind === 'missing'} onClick={revealFile}><FolderOpen size={16} strokeWidth={1.6} /></WorkspaceButton>
     </div>
-    <div className="workspace-preview__file" ref={scrollArea}
-      onClick={(event) => {
-        const mark = (event.target as Element)?.closest?.('.annotation-marker[data-annotation-id]') as HTMLElement | null
-        if (!mark?.dataset.annotationId) return
-        event.preventDefault()
-        const found = annotations.find((a) => a.id === mark.dataset.annotationId)
-        if (found) useAnnotationStore.getState().highlight(found.id)
-      }}>
+    <div className="workspace-preview__file" ref={scrollArea}>
       {!file ? <div className="workspace-preview__empty">正在读取文件...</div>
         : file.kind === 'missing' || file.kind === 'error' ? <div className="workspace-preview__empty" role="status">
             <p>{file.content}</p>
@@ -388,12 +375,14 @@ function FilePreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
           : file.kind === 'image' ? <img src={file.url || file.content} alt={tab.title} />
             : file.kind === 'pdf' ? <iframe src={file.url || file.content} title={tab.title} />
               : file.kind === 'text' ? renderMarkdown
-                ? <div className="workspace-preview__annot-host" ref={fileRef} data-annotation-source="file" data-target-path={tab.target}>
-                    <MarkdownContent content={file.content} basePath={tab.target} className="workspace-preview__markdown" annotation={{}} />
+                ? <div className="workspace-preview__annot-host"
+                    ref={node => { if (node) markdownSources.set(node, file.content) }}
+                    data-annotation-source={active && loadedJump === tab.jumpVersion ? 'file' : undefined} data-target-path={tab.target}>
+                    <MarkdownContent content={file.content} basePath={tab.target} className="workspace-preview__markdown" />
                   </div>
                 : renderHtml
                   ? <HtmlPreview content={file.content} title={tab.title} />
-                  : <pre className="workspace-preview__code" ref={fileRef as never} data-annotation-source="file" data-target-path={tab.target}>{file.content.split('\n').map((text, i) => {
+                  : <pre className="workspace-preview__code" data-annotation-source={active && loadedJump === tab.jumpVersion ? 'file' : undefined} data-source-mode="true" data-target-path={tab.target}>{file.content.split(/\r\n?|\n/).map((text, i) => {
                     const lineNo = i + 1
                     const isTarget = tab.line === lineNo
                     return <span
@@ -586,7 +575,7 @@ export default function WorkspacePanel() {
       }}><svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></WorkspaceButton>
       <WorkspaceButton className="workspace-panel__add" title={wide ? '还原预览区' : '放大预览区'} aria-label={wide ? '还原预览区' : '放大预览区'} aria-pressed={wide} onClick={()=>{releasePreset();setWide(value=>!value);setWideWidth(null)}}>{wide ? <Minimize size={15} strokeWidth={1.6}/> : <Maximize size={15} strokeWidth={1.6}/>}</WorkspaceButton>
       <WorkspaceButton className="workspace-panel__add" title="打开文件" aria-label="打开文件" onClick={() => {
-        void window.electronAPI?.selectAttachments('file').then((paths) => paths.forEach(open))
+        void window.electronAPI?.selectAttachments('file').then((paths) => paths.forEach(path => open(path)))
       }}><FolderOpen size={16} strokeWidth={1.6} /></WorkspaceButton>
       </div>
     </div>

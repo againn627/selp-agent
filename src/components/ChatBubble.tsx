@@ -35,7 +35,7 @@ import {
   Wrench,
   type LucideIcon,
 } from 'lucide-react'
-import type { ChatBubble as ChatBubbleType } from '@/types'
+import type { ChatBubble as ChatBubbleType, QuoteSource } from '@/types'
 import { useUIStore } from '@/stores/uiStore'
 import { useAppStore } from '@/stores/appStore'
 import { useSessionStore } from '@/stores/sessionStore'
@@ -44,8 +44,9 @@ import { useWorkspaceStore, workspaceTarget } from '@/stores/workspaceStore'
 import { displayAttachmentName, isPastedImagePath, parseMessageAttachments } from '@/utils/messageAttachments'
 import ImagePreview from './ImagePreview'
 import { normalizeFileLinks } from '../../shared/fileTargets'
-import { useAnnotationStore } from '@/stores/annotationStore'
-import { applyMarkers } from '@/utils/annotationDom'
+import { focusAnnotation } from '@/utils/annotationDom'
+import { messageParts, quoteLabel } from '@/utils/messageQuotes'
+import { useQuotePreview } from './QuotePreview'
 
 marked.setOptions({ breaks: false, gfm: true, async: false })
 
@@ -90,9 +91,6 @@ function decodeHtml(value: string): string {
 
 export function MarkdownContent({ content, className = '', basePath, annotation }: { content: string; className?: string; basePath?: string; annotation?: { sessionId?: string; messageId?: string } }) {
   const [previews, setPreviews] = useState<Record<string, string | null>>({})
-  const bodyRef = useRef<HTMLDivElement>(null)
-  const annotations = useAnnotationStore((state) => state.annotations)
-  const annotationVersion = useAnnotationStore((state) => state.version)
   const [selectedImage, setSelectedImage] = useState<{ path: string; name: string; preview: string; remote: boolean } | null>(null)
   const pending = useRef(new Set<string>())
   // Parsing metadata must share the HTML memo lifetime. A new Set/array outside
@@ -168,14 +166,8 @@ export function MarkdownContent({ content, className = '', basePath, annotation 
     }
   }, [localPaths, previews])
 
-  useEffect(() => {
-    if (!annotation?.messageId) return
-    applyMarkers(bodyRef.current, annotations, (ann) => ann.message_id === annotation.messageId)
-  }, [html, annotation?.messageId, annotations, annotationVersion])
-
   return <>
     <div
-      ref={bodyRef}
       className={`markdown-body ${className}`.trim()}
       data-annotation-source={annotation?.messageId ? 'chat' : undefined}
       data-session-id={annotation?.sessionId}
@@ -183,15 +175,6 @@ export function MarkdownContent({ content, className = '', basePath, annotation 
       dangerouslySetInnerHTML={{ __html: html }}
       onClick={(event) => {
         const target = event.target
-        if (target instanceof Element) {
-          const mark = target.closest<HTMLElement>('.annotation-marker[data-annotation-id]')
-          if (mark?.dataset.annotationId) {
-            event.preventDefault()
-            const found = annotations.find((a) => a.id === mark.dataset.annotationId)
-            if (found) useAnnotationStore.getState().highlight(found.id)
-            return
-          }
-        }
         if (!(target instanceof Element)) return
         const copyButton = target.closest<HTMLButtonElement>('button[data-code-index]')
         if (copyButton && event.currentTarget.contains(copyButton)) {
@@ -441,11 +424,30 @@ interface Props {
 
 const COLLAPSED_USER_MESSAGE_HEIGHT = 200
 
+function SentQuote({ quote }: { quote: QuoteSource }) {
+  const { preview, previewId, showPreview, hidePreview } = useQuotePreview()
+  return <>
+    <button
+      type="button"
+      className="rich-quote rich-quote--sent"
+      aria-label={`定位引用原文，${quoteLabel(quote)}，${quote.selected_text}`}
+      aria-describedby={previewId}
+      onMouseEnter={event => showPreview(event.currentTarget, quote)}
+      onMouseLeave={hidePreview}
+      onFocus={event => { if (event.currentTarget.matches(':focus-visible')) showPreview(event.currentTarget, quote) }}
+      onBlur={hidePreview}
+      onClick={() => { hidePreview(); void focusAnnotation(quote) }}
+    >
+      <span className="rich-quote__text">{quote.selected_text}</span>
+    </button>
+    {preview}
+  </>
+}
+
 function UserBubble({ bubble, showMeta, canEdit, onEdit }: Props) {
   const textRef = useRef<HTMLDivElement>(null)
-  const annotations = useAnnotationStore((state) => state.annotations)
-  const annotationVersion = useAnnotationStore((state) => state.version)
-  const userMessageId = bubble.message_id ? String(bubble.message_id) : undefined
+  const parts = useMemo(() => messageParts(bubble.content, bubble.quotes), [bubble.content, bubble.quotes])
+  const userMessageId = bubble.message_id && bubble.message_id > 0 ? String(bubble.message_id) : undefined
   const currentSessionId = useSessionStore((state) => state.currentSessionId)
   const [expanded, setExpanded] = useState(false)
   const [collapsible, setCollapsible] = useState(false)
@@ -471,20 +473,20 @@ function UserBubble({ bubble, showMeta, canEdit, onEdit }: Props) {
   }, [bubble.content, bubble.attachments])
 
   useEffect(() => {
-    if (!userMessageId) return
-    applyMarkers(textRef.current, annotations, (ann) => ann.message_id === userMessageId)
-  }, [userMessageId, annotations, annotationVersion, parsed.text])
-
-  useEffect(() => {
     setExpanded(false)
     const element = textRef.current
     if (!element) return
+    const expand = () => setExpanded(true)
+    element.addEventListener('reveal-quote', expand)
     const measure = () => setCollapsible(element.scrollHeight > COLLAPSED_USER_MESSAGE_HEIGHT + 1)
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(element)
-    return () => observer.disconnect()
-  }, [bubble.content, bubble.attachments])
+    return () => {
+      element.removeEventListener('reveal-quote', expand)
+      observer.disconnect()
+    }
+  }, [bubble.content, bubble.attachments, parts])
 
   return (
     <div className={`bubble bubble--user${bubble.supplement ? ' bubble--supplement' : ''}`}>
@@ -496,13 +498,6 @@ function UserBubble({ bubble, showMeta, canEdit, onEdit }: Props) {
           data-annotation-source={userMessageId ? 'chat' : undefined}
           data-session-id={bubble.session_id || currentSessionId || undefined}
           data-message-id={userMessageId}
-          onClick={(event) => {
-            const mark = (event.target as Element)?.closest?.('.annotation-marker[data-annotation-id]') as HTMLElement | null
-            if (!mark?.dataset.annotationId) return
-            event.preventDefault()
-            const found = annotations.find((a) => a.id === mark.dataset.annotationId)
-            if (found) useAnnotationStore.getState().highlight(found.id)
-          }}
         >
           {parsed.attachments.length > 0 && (
             <div className="user-message__attachments">
@@ -527,7 +522,9 @@ function UserBubble({ bubble, showMeta, canEdit, onEdit }: Props) {
               })}
             </div>
           )}
-          {parsed.text && <div className="bubble__text">{parsed.text}</div>}
+          {parsed.text && <div className="bubble__text">{parts.map((part, index) =>
+            typeof part === 'string' ? part : <SentQuote key={index} quote={part} />
+          )}</div>}
         </div>
         {collapsible && (
           <div className="user-message__toggle-row">

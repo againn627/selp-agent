@@ -1,7 +1,7 @@
 export interface CopyContextMenuData { id: string; x: number; y: number; text: boolean; image: boolean; textValue?: string }
 
-/** 选中文字备注：锚点按来源原文的偏移保存。 */
-export interface Annotation {
+/** 引用来源和选区，anchor_start/end 是原文中的字符位置。 */
+export interface QuoteSource {
   id: string
   session_id: string | null
   message_id: string | null
@@ -9,12 +9,15 @@ export interface Annotation {
   anchor_start: number
   anchor_end: number
   selected_text: string
-  note_text: string
-  note_path: string | null
-  content_hash: string
-  created_at: number
-  updated_at: number
+  source_mode?: boolean | null
+  start_line?: number
+  start_column?: number
+  end_line?: number
+  end_column?: number
 }
+/** 引用在消息正文中的范围，按 Unicode 码点计数，左闭右开。 */
+export type MessageQuote = QuoteSource & { offset: number; end: number }
+
 export interface ContentPart { type: 'image' | 'file' | 'directory'; path: string; name?: string }
 export interface WorkspaceFilePreview { kind: 'image' | 'pdf' | 'text' | 'unsupported' | 'missing' | 'error'; content: string; url?: string }
 export interface BrowserTab { id: string; projectId: string; sessionId: string; url: string; title: string; back: boolean; forward: boolean }
@@ -119,6 +122,7 @@ export interface Message {
   tool_args?: string | Record<string, unknown>
   code?: string
   attachments?: ContentPart[]
+  quotes?: MessageQuote[]
   tool_result?: string
   tool_call_id?: string
   created_at?: number
@@ -226,6 +230,7 @@ export interface SSEEvent {
   completion_tokens?: number | null
   code?: string
   attachments?: ContentPart[]
+  quotes?: MessageQuote[]
   request_id?: string
   type: SSEEventType
   run_id?: string
@@ -265,6 +270,7 @@ export interface ChatBubble {
   tool_args?: string
   code?: string
   attachments?: ContentPart[]
+  quotes?: MessageQuote[]
   tool_result?: string
   /** 工具结果完整长度；大于 tool_result.length 说明已截断，界面只提示这个数字。 */
   tool_result_chars?: number

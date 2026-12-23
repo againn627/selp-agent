@@ -34,9 +34,28 @@ class Attachment(BaseModel):
     name: str = ""
 
 
+class MessageQuote(BaseModel):
+    """offset/end 为正文中引用标签的码点范围，anchor 为页面选区偏移。"""
+    id: str
+    offset: int = Field(ge=0)
+    end: int = Field(gt=0)
+    selected_text: str = Field(min_length=1)
+    anchor_start: int = Field(ge=0)
+    anchor_end: int = Field(ge=0)
+    session_id: str | None = None
+    message_id: str | None = Field(default=None, pattern=r"^[0-9]{1,18}$")
+    target_path: str | None = None
+    source_mode: bool | None = None
+    start_line: int | None = Field(default=None, ge=1)
+    start_column: int | None = Field(default=None, ge=1)
+    end_line: int | None = Field(default=None, ge=1)
+    end_column: int | None = Field(default=None, ge=1)
+
+
 class SendMessageReq(BaseModel):
     request_id: str = Field(min_length=1, max_length=128)
     text: str
+    quotes: list[MessageQuote] = Field(default_factory=list)
     attachments: list[Attachment] = Field(default_factory=list, max_length=MAX_IMAGES_PER_MESSAGE)
 
 
@@ -52,6 +71,7 @@ class RetryReq(TargetReq):
 class SupplementReq(TargetReq):
     request_id: str = Field(min_length=1, max_length=128)
     text: str = ""
+    quotes: list[MessageQuote] = Field(default_factory=list)
     attachments: list[Attachment] = Field(default_factory=list, max_length=MAX_IMAGES_PER_MESSAGE)
 
 
@@ -280,10 +300,10 @@ def _stream_run(
 
     # 补充消息与当前 SSE 流共用同一队列；落库在交付那一刻发生，保证 DB 顺序
     # 等于模型实际看到的顺序。
-    def _record_supplement(supplement_text, supplement_attachments, created_at, request_id):
+    def _record_supplement(supplement_text, supplement_attachments, created_at, request_id, quotes):
         message_id = run.memory._insert_message(
             session_id=session_id, role="user", content=supplement_text, attachments=supplement_attachments, kind="supplement",
-            created_at=created_at, client_request_id=request_id,
+            created_at=created_at, client_request_id=request_id, quotes=quotes,
         )
         # 补充落库后补发全局事件：会话级 SSE 只推给正看着该会话的订阅者，
         # 覆盖不到"另一端打开着但没订阅本轮流"的情况；全局事件让两端都能
@@ -438,7 +458,8 @@ def send_message(session_id: str, req: SendMessageReq) -> dict:
             with backend.store.transaction():
                 run = backend.create_run(session_id)
                 message_id = run.memory._insert_message(session_id=session_id, role="user", kind="user", content=text,
-                                                       attachments=attachments, client_request_id=req.request_id)
+                                                       attachments=attachments, client_request_id=req.request_id,
+                                                       quotes=[q.model_dump() for q in req.quotes])
                 result = {"run_id": run.run_id, "attempt_no": run.attempt_no, "message_id": message_id}
                 _save_command(backend, session_id, req.request_id, "send", result)
         except Exception as exc:
@@ -502,7 +523,8 @@ def supplement_message(session_id: str, req: SupplementReq) -> dict[str, Any]:
             if not text and not req.attachments:
                 raise HTTPException(400, "补充内容不能为空")
             attachments = _prepare_attachments(req.attachments)
-            item = backend.run_manager.supplement(session_id, text, attachments, req.request_id)
+            item = backend.run_manager.supplement(session_id, text, attachments, req.request_id,
+                                                  quotes=[q.model_dump() for q in req.quotes])
             if item is None:
                 raise HTTPException(409, "当前没有正在运行的任务")
             result = {"status": "queued", "id": item["id"]}

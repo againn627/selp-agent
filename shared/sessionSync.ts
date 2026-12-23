@@ -338,7 +338,7 @@ export class SessionReplica {
     const requestId = crypto.randomUUID()
     if (operation === 'messages') {
       this.pending.set(requestId, { id: this.nextPendingId--, role: 'user', kind: 'user', content: body.text,
-        attachments: body.attachments || [], client_request_id: requestId, created_at: Date.now() / 1000 })
+        attachments: body.attachments || [], quotes: body.quotes, client_request_id: requestId, created_at: Date.now() / 1000 })
       this.notify()
     }
     try {

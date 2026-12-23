@@ -316,9 +316,12 @@ function TurnProcess({ segments, active, paused, runStatus, usage, startedAt, co
   // 滚一下导航高亮就全量算一遍。segments 来自 memo 化的轮次组件，引用稳定，可以直接缓住。
   const units = useMemo(() => buildTurnUnits(segments), [segments, active])
   const compactions = useMemo(() => units.flatMap(unit => unit.process || []).flatMap(item => item.compaction ? [item.compaction] : []), [units])
-  const { steps, failures, errorText, supplements } = useMemo(() => {
+  const { steps, failures, errorText, supplements, hiddenMessages } = useMemo(() => {
     const processItems = units.flatMap((unit) => unit.process || [])
     return {
+      hiddenMessages: units.flatMap(unit => unit.supplement ? [unit.supplement] : unit.process || [])
+        .filter(item => item.role === 'assistant' || item.supplement)
+        .map(item => item.message_id).join(' '),
       steps: countSteps(processItems),
       failures: countToolFailures(processItems),
       // 失败原因已落库，重载会话后也照样能标出“执行失败”。
@@ -362,10 +365,11 @@ function TurnProcess({ segments, active, paused, runStatus, usage, startedAt, co
 
   return (
     <>
-      {(steps > 0 || errorText || compactions.length > 0) && (
+      {(steps > 0 || hiddenMessages || errorText || compactions.length > 0) && (
         <div className="process-group">
           <div className="compact-process-heading">
-          <button className="process-group__summary" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
+          <button className="process-group__summary" data-hidden-messages={expanded ? undefined : hiddenMessages}
+            onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
             <span className="process-group__state">{!runStatus && steps === 0 && compactions.length > 0 ? '上下文整理' : stateLabel}</span>
             {elapsed && <span className="process-group__meta">用时 {elapsed}</span>}
             {steps > 0 && <span className="process-group__meta">{steps} 个步骤</span>}

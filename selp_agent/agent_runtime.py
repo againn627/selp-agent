@@ -135,13 +135,14 @@ class RunManager:
         text: str,
         attachments: list[dict[str, Any]] | None = None,
         item_id: str | None = None,
+        quotes: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any] | None:
         """把补充消息投递给正在运行的 run；没有 run 或 run 已收口时返回 None。"""
         with self._lock:
             run = self._runs.get(self._by_session.get(session_id) or "")
         if not run:
             return None
-        return run.supplements.submit(text, attachments, item_id)
+        return run.supplements.submit(text, attachments, item_id, quotes)
 
     def withdraw_supplement(self, session_id: str, item_id: str) -> bool:
         """在生效前撤回一条未交付的补充；已被交付或不存在时返回 False。"""

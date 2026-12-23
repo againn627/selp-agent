@@ -6,6 +6,7 @@ import json
 from ..llm.vision import render_content
 from ..timefmt import with_timestamp
 from ..memory.context_files import document_index
+from .quotes import render_quote_rows
 
 _READS = {"read_file", "list_files", "grep_files", "glob_files", "read_skill",
           "read_builtin_doc", "read_context_docs", "web_fetch", "history_search",
@@ -95,6 +96,7 @@ def build_material(rows, split, docs):
     if split < len(rows) and rows[split]["kind"] != "user":
         start = next((i for i in range(split - 1, -1, -1) if rows[i]["kind"] == "user"), split)
         pinned = [row["id"] for row in rows[start:split] if row["kind"] in ("user", "supplement")]
+    rows = render_quote_rows(rows)
     old = _records(rows[:split], images)
     retained = _records(rows[split:], images)
     index = _json(document_index(docs))

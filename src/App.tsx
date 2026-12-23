@@ -14,7 +14,6 @@ import ConfirmDialog from '@/components/ConfirmDialog'
 import CloseChoiceDialog from '@/components/CloseChoiceDialog'
 import Toast from '@/components/Toast'
 import CopyContextMenu from '@/components/CopyContextMenu'
-import AnnotationDialog from '@/components/AnnotationDialog'
 import SelectionToolbar from '@/components/SelectionToolbar'
 import SessionSwitcher from '@/components/SessionSwitcher'
 import SearchDialog from '@/components/SearchDialog'
@@ -25,7 +24,6 @@ import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { applyTaskBadge, type TaskBadgeKind } from '@/utils/taskBadge'
 import { useInteractionStore, watchPendingInteractions } from '@/stores/interactionStore'
 import { subscribeGlobalEvents, type GlobalEvent } from '@/services/globalEvents'
-import { useAnnotationStore } from '@/stores/annotationStore'
 
 export default function App() {
   const [ready, setReady] = useState(false)
@@ -50,11 +48,6 @@ export default function App() {
   }, [currentSessionId])
 
   useEffect(() => window.electronAPI?.onWorkspaceLink((url) => useWorkspaceStore.getState().open(url)), [])
-
-  // 会话切换时加载该会话的备注，供原文高亮与输入框汇总使用。
-  useEffect(() => {
-    if (ready && currentSessionId) void useAnnotationStore.getState().loadSession(currentSessionId)
-  }, [ready, currentSessionId])
 
   // 任务栏角标：失败红 > 待填写黄 > 已完成绿；数量是三类未读之和，只按最高优先级挑颜色。
   useEffect(() => {
@@ -193,7 +186,6 @@ export default function App() {
       <Toast />
       <CopyContextMenu />
       <SelectionToolbar />
-      <AnnotationDialog />
       <SessionSwitcher />
       <SearchDialog />
     </div>

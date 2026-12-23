@@ -1,4 +1,4 @@
-import type { Session, ProviderConfig, ProviderModel, ActiveModel, ProjectConfig, AppConfig, Skill, AppStatus, Message, MemoryOverview, MemoryScope, RuntimeComponentId, RuntimeStatus, CodeBuddyStatus, CodeBuddyCatalogModel, CodeBuddyUsage, ContentPart, ServiceCapability, ServiceConfig, ServiceStatus, Annotation } from '@/types'
+import type { Session, ProviderConfig, ProviderModel, ActiveModel, ProjectConfig, AppConfig, Skill, AppStatus, Message, MemoryOverview, MemoryScope, RuntimeComponentId, RuntimeStatus, CodeBuddyStatus, CodeBuddyCatalogModel, CodeBuddyUsage, ContentPart, ServiceCapability, ServiceConfig, ServiceStatus } from '@/types'
 import type { SkillDetail } from '@/types'
 
 // 用量类型在此重导出，供 chatStore 以 api.Xxx 形式引用。
@@ -288,24 +288,6 @@ export function setProjectEnabled(hashId: string, enabled: boolean): Promise<{ s
 }
 export function reorderProjects(projectIds: string[]): Promise<{ status: string }> {
   return put('/api/projects/order', { project_ids: projectIds })
-}
-
-// ─── 选中文字备注 ─────────────────────────────
-export function listAnnotations(sessionId?: string, targetPath?: string): Promise<{ annotations: Annotation[] }> {
-  const params = new URLSearchParams()
-  if (sessionId) params.set('session_id', sessionId)
-  if (targetPath) params.set('target_path', targetPath)
-  const suffix = params.toString() ? `?${params.toString()}` : ''
-  return get(`/api/annotations${suffix}`)
-}
-export function addAnnotation(body: Omit<Annotation, 'id' | 'note_path' | 'content_hash' | 'created_at' | 'updated_at'>): Promise<Annotation> {
-  return post('/api/annotations', body)
-}
-export function updateAnnotationNote(id: string, noteText: string): Promise<Annotation> {
-  return patch(`/api/annotations/${encodeURIComponent(id)}`, { note_text: noteText })
-}
-export function deleteAnnotation(id: string): Promise<{ ok: boolean }> {
-  return del(`/api/annotations/${encodeURIComponent(id)}`)
 }
 
 // ─── 配置 ─────────────────────────────────────
