@@ -1,5 +1,5 @@
 import { getCompaction } from '@/services/api'
-import { CompactionEvent as SharedCompactionEvent, formatCompactionResult, type CompactionStep, type CompactionViewProps } from '../../shared/CompactionReview'
+import { CompactionEvent } from '../../shared/CompactionReview'
 import ContentImages from './ContentImages'
 import { agentDisplayName } from '../../shared/agentDisplay'
 import { memoryEditsSummary } from '../../shared/memoryEdits'
@@ -278,10 +278,6 @@ const TOOL_DISPLAY: Record<string, ToolDisplayConfig> = {
   install_skill: { label: '安装技能', icon: PackagePlus },
   save_as_skill: { label: '保存技能', icon: Save },
   read_skill: { label: '读取技能', icon: BookOpen },
-  read_context_docs: { label: '读取交接资料', icon: BookOpen },
-  correct_context: { label: '纠正交接资料', icon: BookOpen },
-  update_context_doc: { label: '暂存交接资料', icon: BookOpen },
-  finish_compaction: { label: '提交交接摘要', icon: BookOpen },
   read_builtin_doc: { label: '读取内置文档', icon: BookOpen },
   read_memory: { label: '读取记忆', icon: BookOpen },
   save_memory: { label: '保存记忆', icon: Save },
@@ -377,14 +373,6 @@ function formatToolArgsPreview(toolName: string, rawArgs?: string): string {
       preview = skillMd.match(/^name:\s*(.+)$/m)?.[1]?.trim() || ''
       break
     }
-    case 'read_context_docs':
-      preview = Array.isArray(args.names) && args.names.length ? args.names.join('、') : '事项索引'
-      break
-    case 'finish_compaction':
-      preview = previewValue(args.summary) || '使用已暂存的主摘要'
-      break
-    case 'update_context_doc':
-    case 'correct_context':
     case 'read_builtin_doc':
       preview = previewValue(args.name)
       break
@@ -764,26 +752,9 @@ function StepList({ steps }: { steps: PlanStep[] }) {
   )
 }
 
-const compactionToolFailed = (code?: string) => deriveStatus(code) === 'error'
+export { CompactionEvent }
 
-function renderCompactionStep(step: CompactionStep) {
-  if (step.kind === 'tool') {
-    const formatted = step.result ? formatCompactionResult(step.result.content) : undefined
-    return <ToolCard bubble={{
-      id: step.message.id, role: 'tool', content: '', tool_name: step.message.tool_name,
-      tool_args: step.message.tool_args == null ? undefined : JSON.stringify(step.message.tool_args),
-      tool_result: formatted?.text, code: step.result?.code, loading: step.message.loading,
-    }} rawResult={formatted?.raw} />
-  }
-  if (step.kind === 'thinking') return <ThinkingCard content={step.message.content} loading={step.message.loading} />
-  return <ChatBubbleInner bubble={{ id: step.message.id, role: 'assistant', content: step.message.content }} showMeta={false} />
-}
-
-export function CompactionEvent(props: CompactionViewProps) {
-  return <SharedCompactionEvent {...props} renderStep={renderCompactionStep} isToolFailed={compactionToolFailed} />
-}
-
-function ToolCard({ bubble, rawResult }: { bubble: ChatBubbleType; rawResult?: string }) {
+function ToolCard({ bubble }: { bubble: ChatBubbleType }) {
   const [expanded, setExpanded] = useState(false)
   return (
     <div className="process-item">
@@ -793,7 +764,6 @@ function ToolCard({ bubble, rawResult }: { bubble: ChatBubbleType; rawResult?: s
       {expanded && (bubble.tool_args || bubble.tool_result) && (
         <div className="process-item__tool-body">
           <ToolDetails args={bubble.tool_args} result={bubble.tool_result} resultChars={bubble.tool_result_chars} failed={deriveStatus(bubble.code) === 'error'} />
-          {rawResult && <details className="compact-review__raw"><summary>原始返回</summary><pre>{rawResult}</pre></details>}
           {bubble.attachments?.length ? <ContentImages parts={bubble.attachments}/> : null}
         </div>
       )}

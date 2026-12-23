@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from .._backend_ref import get_backend
 from ..config import get_active_model, load_config_dict, get_providers, save_providers, set_active_model
 from ..global_events import bus as events
-from ..llm.provider import DEFAULT_MAX_TOKENS
+from ..llm.provider import DEFAULT_MAX_TOKENS, catalog_window
 from ..llm.codebuddy.session import get_session
 
 
@@ -21,6 +21,7 @@ router = APIRouter()
 class ProviderModel(BaseModel):
     id: str
     name: str = ""
+    context_window: int | None = Field(default=None, gt=0)
 
 
 class OpenAIProvider(BaseModel):
@@ -88,6 +89,8 @@ def save_all(req: SaveProvidersReq) -> dict[str, str]:
         if item["type"] == "openai":
             if not item["base_url"].strip():
                 raise HTTPException(400, "API 地址不能为空")
+            if any(m["context_window"] is not None and m["context_window"] <= item["max_tokens"] for m in item["models"]):
+                raise HTTPException(400, "模型上下文窗口必须大于最大输出 tokens")
             model_ids = [model["id"].strip() for model in item["models"]]
             if any(not model_id for model_id in model_ids) or len(model_ids) != len(set(model_ids)):
                 raise HTTPException(400, "模型 ID 必须唯一且不能为空")
@@ -129,6 +132,6 @@ def discover(req: DiscoverReq) -> dict[str, Any]:
     if not isinstance(entries, list):
         raise HTTPException(502, "模型目录格式不受支持；可以手动添加模型 ID")
     return {"models": [
-        {"id": item["id"], "name": item.get("name") or item["id"]}
+        {"id": item["id"], "name": item.get("name") or item["id"], "context_window": catalog_window(item)}
         for item in entries if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]
     ]}

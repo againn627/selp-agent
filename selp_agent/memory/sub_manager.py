@@ -228,9 +228,10 @@ class SubMemory(MemoryManager):
         active = self._active_context(session_id)
         return build_context(system_prompt=system_prompt, user_input=user_input,
             session_summary=active["summary_text"] if active else "",
-            document_count=active["document_count"] if active else 0,
+            historical_users=active["user_messages"] if active else [],
             user_instructions=self.user_instructions,
-            recent_messages=self._recent_context_rows(session_id) if recent is None else recent)
+            recent_messages=self._clear_old_tool_results(
+                self._recent_context_rows(session_id) if recent is None else recent))
 
     def get_messages_since(self, session_id: str, after_message_id: int = 0,
                            result_preview: int | None = None, until_message_id: int | None = None) -> list[dict[str, Any]]:

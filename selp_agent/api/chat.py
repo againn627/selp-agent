@@ -19,7 +19,7 @@ from typing import Literal
 
 from .._backend_ref import get_backend
 from ..agent.loop import AgentRunner, run_agent_in_thread
-from ..agent.plan import build_plan_context, plan_needs_reset
+from ..agent.plan import plan_needs_reset
 from ..change_tracking import ChangeRecorder
 from ..global_events import bus as events
 
@@ -335,9 +335,6 @@ def _stream_run(
             if plan_needs_reset(plan):
                 # 自动收尾会保留指针供本轮复活；新一轮开始时清掉，避免旧计划影响新任务。
                 run.memory.store.plans.set_current_plan(session_id, None)
-                plan = None
-            if plan_context := build_plan_context(plan):
-                system_prompt += f"\n\n{plan_context}"
             if run.cancel_requested:
                 raise OperationCancelled()
             runner = run_agent_in_thread(

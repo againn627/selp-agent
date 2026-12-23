@@ -294,6 +294,7 @@ export interface ChatBubble {
 
 // ─── 模型提供商 ───────────────────────────────
 export interface ProviderModel {
+  context_window?: number | null
   id: string
   name: string
 }

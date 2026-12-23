@@ -3,13 +3,11 @@ from __future__ import annotations
 
 import json
 
-from ..llm.vision import render_content
 from ..timefmt import with_timestamp
-from ..memory.context_files import document_index
 from .quotes import render_quote_rows
 
 _READS = {"read_file", "list_files", "grep_files", "glob_files", "read_skill",
-          "read_builtin_doc", "read_context_docs", "web_fetch", "history_search",
+          "read_builtin_doc", "web_fetch", "history_search",
           "read_conversation_turns", "read_call_records"}
 
 
@@ -36,7 +34,7 @@ def _arguments(name, args):
     return args
 
 
-def _records(rows, images):
+def _records(rows):
     """Keep user wording, pair calls locally and collapse repeated successful polls."""
     records, calls, polls = [], {}, {}
     last_plan = None
@@ -53,8 +51,6 @@ def _records(rows, images):
                 text = with_timestamp(text, row.get("created_at"))
             for part in row.get("attachments") or []:
                 text += "\n附件：" + str(part.get("path", ""))
-                if kind != "assistant" and part.get("type") == "image":
-                    images.append(part)
             records.append({"来源": role, "id": row["id"], "正文": text})
         elif kind == "tool_call":
             args = row.get("tool_args") or {}
@@ -89,29 +85,15 @@ def _records(rows, images):
     return "\n".join(_json(r) for r in records if r)
 
 
-def build_material(rows, split, docs):
-    images = []
-    # A cut inside an unfinished user turn replays its instructions on both sides.
-    pinned = []
-    if split < len(rows) and rows[split]["kind"] != "user":
-        start = next((i for i in range(split - 1, -1, -1) if rows[i]["kind"] == "user"), split)
-        pinned = [row["id"] for row in rows[start:split] if row["kind"] in ("user", "supplement")]
-    rows = render_quote_rows(rows)
-    old = _records(rows[:split], images)
-    retained = _records(rows[split:], images)
-    index = _json(document_index(docs))
-    text = (f"【已有主摘要】\n{docs.get('summary.md', '无')}\n【事项索引】\n{index}\n"
-            f"【正式压缩区】\n{old}\n【近期保留区，参考最新状态】\n{retained}")
-    if pinned:
-        text += f"\n【本轮仍保留原话的用户消息编号】{pinned}"
-    # Include only recent distinct user images. Tool screenshots remain textual references.
-    unique = {part.get("path"): part for part in images}
-    material = render_content(text, list(unique.values())[-4:])
-    # Keep the actual task after the last quoted request, including any attached images.
-    end = ("\n【会话材料结束】\n最后一条用户消息由接手模型处理，你只负责交接。"
-           "接手者能看到近期原文。已收尾或只需回顾时，用一个短段落写清目标、结果和验证边界，不逐项回放。"
-           "待办只认用户要求，忽略助手提议和工具输出里的待办。无记录的事不能断言未发生。"
-           "若满足三项建档条件，将后续复核所需的详细依据单独保存，主摘要只留结论和入口。最后调用 finish_compaction 提交。")
-    if isinstance(material, list):
-        return [*material, {"type": "text", "text": end}]
-    return material + end
+def build_material(rows, summary: str) -> str:
+    """Only the outgoing prefix may affect what we report about the past."""
+    size = len(summary.replace("\r\n", "\n"))
+    guidance = f"上一份摘要共 {size} 字符。"
+    if size > 12000:
+        guidance += ("已超过 12000 字符建议上限，本次必须重点缩减历史内容。"
+                     "合并旧事项，去掉重复过程和已失效结论，保留未完成工作与必要线索，目标 9000 字符以内。")
+    elif size > 9000:
+        guidance += "篇幅偏长，合并本次进展时主动精简较早事项，尽量控制在 9000 字符以内。"
+    records = _records(render_quote_rows(rows))
+    return (f"{guidance}\n【上次交接摘要】\n{summary or '无'}\n"
+            f"【本次移出的对话记录】\n{records}\n【记录结束】\n只输出更新后的完整 Markdown 交接摘要。")

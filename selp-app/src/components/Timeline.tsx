@@ -1,4 +1,4 @@
-import { CompactionEvent as SharedCompactionEvent, formatCompactionResult, type CompactionStep, type CompactionViewProps } from '../../../shared/CompactionReview'
+import { CompactionEvent } from '../../../shared/CompactionReview'
 import { getCompaction } from '../api'
 import { agentActionLabel } from '../../../shared/agentDisplay'
 import { ToolDetails } from '../../../shared/ToolDetails'
@@ -137,7 +137,7 @@ function MessageMeta({ item, canEdit, onEdit, canFork, onFork, minimal, speechEn
 }
 
 /** 单个工具步骤：展开后两端共用参数摘要和结果卡片。 */
-function ToolStep({ item, rawResult }: { item: TimelineItem; rawResult?: string }) {
+function ToolStep({ item }: { item: TimelineItem }) {
   const [open, setOpen] = useState(false)
   const display = toolDisplay(item.toolName)
   const failed = isToolFailed(item.code)
@@ -169,7 +169,6 @@ function ToolStep({ item, rawResult }: { item: TimelineItem; rawResult?: string 
       {open && hasBody && (
         <div className="step__body step__body--tool">
           <ToolDetails args={item.args} result={item.result} resultChars={item.resultChars} failed={failed} />
-          {rawResult && <details className="compact-review__raw"><summary>原始返回</summary><pre>{rawResult}</pre></details>}
         </div>
       )}
     </li>
@@ -299,23 +298,6 @@ function groupTimeline(items: TimelineItem[]): Array<{ key: string; message?: Ti
   }
   flush()
   return segments
-}
-
-function renderCompactionStep(step: CompactionStep) {
-  if (step.kind === 'tool') {
-    const formatted = step.result ? formatCompactionResult(step.result.content) : undefined
-    return <ul className="compact-review__native-steps"><ToolStep item={{
-      key: String(step.message.id), kind: 'tool', label: '', text: '', toolName: step.message.tool_name,
-      args: step.message.tool_args == null ? undefined : JSON.stringify(step.message.tool_args),
-      result: formatted?.text, code: step.result?.code, loading: step.message.loading,
-    }} rawResult={formatted?.raw} /></ul>
-  }
-  if (step.kind === 'thinking') return <ul className="compact-review__native-steps"><ThinkingStep item={{ key: String(step.message.id), kind: 'thinking', label: '', text: step.message.content, loading: step.message.loading }} /></ul>
-  return <div className="timeline-message"><MarkdownContent content={step.message.content} /></div>
-}
-
-function CompactionEvent(props: CompactionViewProps) {
-  return <SharedCompactionEvent {...props} renderStep={renderCompactionStep} isToolFailed={isToolFailed} />
 }
 
 /** 子 agent 状态点与文案，与桌面端 SubAgentCard 一致。 */

@@ -108,21 +108,18 @@
   background: var(--blue);
 }
 
-/* 发生过上下文整理的轮次：用蓝色实心短线 + 辉光标记，和普通灰线区分开。
-   当前轮是更长的纯蓝线、无辉光，两者靠长度与辉光区分。 */
+/* 压缩轮次用蓝色短线，当前轮用长线。 */
 .chat-turn-nav__item--compacted span {
   height: 3px;
   opacity: 1;
   background: var(--blue);
   transform: scaleX(0.6);
-  box-shadow: 0 0 5px var(--blue);
 }
 .chat-turn-nav__item--compacted:hover span {
   transform: scaleX(0.875);
 }
 .chat-turn-nav__item--compacted.chat-turn-nav__item--active span {
   transform: scaleX(1);
-  box-shadow: none;
 }
 
 .chat-turn-tooltip {

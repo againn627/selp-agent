@@ -8,6 +8,14 @@ from typing import Callable, Iterator, Protocol
 DEFAULT_MAX_TOKENS = 24_576
 
 
+def catalog_window(model: dict) -> int | None:
+    for key in ("context_window", "context_length", "contextWindow", "contextLength", "maxContextTokens"):
+        value = model.get(key)
+        if type(value) is int and value > 0:
+            return value
+    return None
+
+
 def _usage_field(value, name):
     return value.get(name) if isinstance(value, dict) else getattr(value, name, None)
 
@@ -32,6 +40,7 @@ def completion_tokens(usage) -> int | None:
 class ModelProvider(Protocol):
     model: str
     max_tokens: int
+    context_window: int | None
 
     def chat(self, messages: list[dict], tools: list[dict] | None = None) -> Iterator[dict]: ...
 

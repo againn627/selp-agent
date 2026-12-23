@@ -19,6 +19,7 @@ from typing import Any
 import httpx
 
 from ...config import USER_DATA_DIR
+from ..provider import catalog_window
 
 
 SITES = {"cn": "https://copilot.tencent.com", "intl": "https://www.codebuddy.ai"}
@@ -119,6 +120,7 @@ class CodeBuddySession:
         self._identity_lock = threading.Lock()
         self._pending: dict[str, tuple[str, float]] = {}
         self._auth_version = 0
+        self.context_windows: dict[str, int | None] = {}
 
     def _load(self) -> dict[str, Any] | None:
         try:
@@ -313,6 +315,7 @@ class CodeBuddySession:
         tiers = [item for item in tiers if isinstance(item, dict)] if isinstance(tiers, list) else []
         account_type = str(_object(identity.get("account")).get("type") or "")
         now = datetime.now(CHINA_TZ)
+        self.context_windows = {model["id"]: catalog_window(model) for model in models}
         return [_decorate(model, promotions, tiers, account_type, now) for model in models]
 
 

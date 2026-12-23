@@ -100,7 +100,7 @@ export default function ProviderDialog() {
       const provider: ProviderConfig = kind === 'codebuddy'
         ? { id, type: 'codebuddy', name: form.name.trim() }
         : { ...form, id, name: form.name.trim(), base_url: form.base_url.trim(),
-          models: form.models.map((model) => ({ id: model.id.trim(), name: model.name.trim() })) }
+          models: form.models.map((model) => ({ ...model, id: model.id.trim(), name: model.name.trim() })) }
       const next = editing ? providers.map((item) => item.id === id ? provider : item) : [...providers, provider]
       let active = activeModel
       if (active?.provider_id === id && provider.type === 'openai'
@@ -178,6 +178,8 @@ export default function ProviderDialog() {
             {form.models.map((model, index) => <div className="provider-model-row" key={index}>
               <input className="form-input" value={model.id} onChange={(event) => updateModel(index, { id: event.target.value })} placeholder="模型 ID" />
               <input className="form-input" value={model.name} onChange={(event) => updateModel(index, { name: event.target.value })} placeholder="显示名称（可选）" />
+              <input className="form-input" type="number" min={1} aria-label="上下文窗口（tokens）" title="模型上下文窗口（tokens），留空按压缩设置触发" placeholder="窗口（可选）"
+                value={model.context_window ?? ''} onChange={(event) => updateModel(index, { context_window: event.target.value ? Number(event.target.value) : null })} />
               <button className="icon-action" title="删除模型" onClick={() => setForm((current) => ({ ...current, models: current.models.filter((_, i) => i !== index) }))}>×</button>
             </div>)}
             <button className="btn btn--secondary" onClick={() => setForm((current) => ({ ...current, models: [...current.models, { id: '', name: '' }] }))}>+ 手动添加模型</button>

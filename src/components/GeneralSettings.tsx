@@ -262,7 +262,7 @@ function CompactionSection({ threshold, keep, disabled, onCommit }: {
         <span className="settings-group__value">{formatTokens(threshold)} 触发 · 保留 {formatTokens(keep)}</span>
       </div>
       <div className="settings-group__desc">
-        历史对话超过阈值时自动压缩；系统提示词、工具定义和记忆不计入，也不会被压缩。
+        完整上下文达到阈值时压缩，已知模型窗口时会预留输出空间。保留量指近期对话，系统提示词、工具定义和记忆计入用量但不压缩。
       </div>
 
       <div className="preset-list" role="group" aria-label="压缩方案">

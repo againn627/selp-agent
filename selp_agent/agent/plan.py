@@ -8,7 +8,7 @@ from ..plan_format import PLAN_ACTIVE, format_steps, is_all_completed
 
 
 def build_plan_context(plan: dict[str, Any] | None) -> str:
-    """把当前计划状态注入 system prompt。"""
+    """组装当前执行计划，压缩后从最新状态重建。"""
     if not plan or plan.get("status") != PLAN_ACTIVE:
         return ""
 

@@ -24,8 +24,10 @@ class LLMClient:
         temperature: float = 0.7,
         max_tokens: int = DEFAULT_MAX_TOKENS,
         reasoning_effort: str = "high",
+        context_window: int | None = None,
     ):
         self.model = model
+        self.context_window = context_window
         self.reasoning_effort = reasoning_effort
         self.temperature = temperature
         self.max_tokens = max_tokens

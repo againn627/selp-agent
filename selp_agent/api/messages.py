@@ -21,7 +21,6 @@ RETRYABLE_TOOLS = {
     "read_memory",
     "read_skill",
     "read_builtin_doc",
-    "read_context_docs",
     "call_agent",
 }
 
@@ -64,21 +63,12 @@ def _enrich_sub_agent(messages: list[dict], sub_memory: SubMemory) -> None:
 @router.get("/api/sessions/{session_id}/compactions/{compaction_id}")
 def get_compaction(session_id: str, compaction_id: str) -> dict:
     b = get_backend()
-    row = b.store.fetchone("SELECT * FROM context_compactions WHERE id=? AND session_id=?", (compaction_id,session_id))
+    row = b.store.fetchone("SELECT * FROM context_checkpoints WHERE id=? AND session_id=?", (compaction_id,session_id))
     if not row:
         raise HTTPException(404, "交接记录不存在")
-    documents = []
-    if row["status"] == "completed" and row["context_version_hash"]:
-        files = b.store.compactions.files
-        try:
-            documents = [{"path": path, "content": files.get(digest).decode("utf-8")}
-                         for path, digest in sorted(files.manifest(row["context_version_hash"]).items())]
-        except (OSError, ValueError, UnicodeError) as exc:
-            raise HTTPException(500, "交接资料读取失败") from exc
     return {
         "compaction": b.store.compactions.describe(row),
-        "messages": b.store.compactions.messages(compaction_id),
-        "documents": documents,
+        "summary": row["summary_text"] or "",
     }
 
 

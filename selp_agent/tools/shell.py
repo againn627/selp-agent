@@ -350,6 +350,12 @@ class BackgroundProcessManager:
         self._lock = threading.Lock()
         self._log_dir = USER_DATA_DIR / "background_processes"
 
+    def running_for(self, session_id: str) -> list[dict[str, str]]:
+        with self._lock:
+            return [{"process_id": item.process_id, "command": item.command[:300]}
+                    for item in self._items.values()
+                    if item.owner_session_id == session_id and item.process.poll() is None]
+
     def _cleanup_logs(self) -> None:
         with self._lock:
             active_logs = {

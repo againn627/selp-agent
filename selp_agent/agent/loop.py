@@ -48,7 +48,6 @@ PARALLEL_READ_TOOLS = frozenset({
     "read_image",
     "read_skill",
     "read_builtin_doc",
-    "read_context_docs",
     "list_files",
     "list_agents",
     "glob_files",
@@ -212,18 +211,17 @@ def run_agent_sync(
                 # 用户补充必须在压缩之前交付：先落库，压缩重建时才能带上它。
                 delivered = supplements.deliver() if _has_pending_supplement(supplements) else []
                 logger.info("Agent 开始新一轮执行: turn=%s supplements=%s", turn, len(delivered))
-                compacted = False
+                if delivered:
+                    messages.extend(_supplement_messages(delivered, messages))
                 # 工具调用批次全部完成后、下一次模型请求前再检查压缩。
                 # 这样不会打断流式思考，也能确保所有 tool_result 都已进入上下文。
                 # 超长轮次可在完整工具批次之间切分，保留用户输入和最近操作。
-                if turn > 1:
+                if turn > 1 or delivered:
                     check_and_compact = getattr(memory, "check_and_compact_sync", None)
                     compacted = callable(check_and_compact) and check_and_compact(
-                        session_id, llm, system_prompt=system_prompt,
+                        session_id, llm, system_prompt=system_prompt, messages=messages,
                     )
-                    if compacted or getattr(memory, "context_corrected", False):
-                        memory.context_corrected = False
-                        compacted = True
+                    if compacted:
                         # 压缩后从数据库重建上下文时，历史 thinking 会被省略；
                         # 但本轮刚完成的 tool_call 仍需要临时回传 reasoning_content。
                         current_reasoning = next(
@@ -247,11 +245,13 @@ def run_agent_sync(
                                 if message.get("role") == "assistant" and message.get("tool_calls"):
                                     message["reasoning_content"] = current_reasoning
                                     break
-                if delivered and not compacted:
-                    messages.extend(_supplement_messages(delivered, messages))
                 if recovery_hint:
                     messages.append({"role": "user", "content": recovery_hint})
                     recovery_hint = None
+                if cancelled.get("value"):
+                    return final_text
+                if getattr(llm, "context_window", None):
+                    memory.ensure_fits_window(llm, messages)
                 turn_final = _execute_turn(
                     llm, tools, memory, session_id, messages, cb, cancelled, logger,
                     is_sub_agent, llm_factory, register_sub_agent_llm, unregister_sub_agent_llm,

@@ -6,7 +6,6 @@ from typing import Callable
 
 from ..logging_utils import get_logger
 from ..memory.sub_manager import SubMemory
-from ..tools.context_docs import register_session_docs
 from ..tools.base import ToolResult
 from ..tools.status import CODE_CANCELLED, CODE_OK
 from .loop import run_agent_sync
@@ -54,7 +53,6 @@ def run_sub_agent(
         )
     except ValueError as exc:
         return ToolResult.error(str(exc), "INVALID_ARGUMENT")
-    register_session_docs(tools, sub_memory, sub_session_id)
     agent_name = sub_memory.get_session_info(sub_session_id)["name"]
     result_buffer: list[str] = []
     failed = False

@@ -25,10 +25,8 @@ export interface SyncCompaction {
   status: 'running' | 'completed' | 'failed' | 'stopped'
   started_at: number
   finished_at?: number | null
-  summary_path?: string
-  step_count?: number
-  tool_failures?: number
-  context_version_hash?: string | null
+  before_tokens?: number | null
+  after_tokens?: number | null
   error?: string | null
 }
 

@@ -84,6 +84,7 @@ class CodeBuddyClient:
     ) -> None:
         self.session = get_session(provider_id)
         self.model = model
+        self.context_window = self.session.context_windows.get(model)
         self.reasoning_effort = reasoning_effort
         self.temperature = temperature
         self.max_tokens = max_tokens

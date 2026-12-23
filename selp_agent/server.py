@@ -23,7 +23,6 @@ from .memory.store import MemoryStore
 from .tools.agent import register_agent_tools
 from .tools.base import ToolRegistry
 from .tools.builtin_doc import register_builtin_doc_tools
-from .tools.context_docs import register_session_docs
 from .tools.file import register_file_tools
 from .tools.history import register_history_tools
 from .tools.memory import register_memory_tools
@@ -91,6 +90,7 @@ class BackendApp:
             model=model_id,
             temperature=provider.get("temperature", 0.7),
             max_tokens=provider.get("max_tokens", DEFAULT_MAX_TOKENS),
+            context_window=next((m.get("context_window") for m in provider["models"] if m["id"] == model_id), None),
         )
 
     def create_llm_factory(
@@ -150,7 +150,6 @@ class BackendApp:
         register_skill_tools(tools, memory)
         register_history_tools(tools, memory)
         register_memory_tools(tools, memory)
-        register_session_docs(tools, memory, session_id)
         memory.set_tool_registry(tools)
         return tools
 

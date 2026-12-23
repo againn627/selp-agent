@@ -6,7 +6,6 @@ import json
 import shutil
 import time
 from ..ids import new_id
-from .compaction_store import remap_message_refs
 from typing import Any
 
 FORK_TITLE_SUFFIX = " · 分支"
@@ -497,7 +496,7 @@ class SessionStore:
         return row["content"] or ""
 
     def fork_session(self, session_id: str, message_id: int) -> dict[str, Any]:
-        """复制分支点之前的原文与当时已生效的交接版本，文件从不可变内容恢复。"""
+        """复制分支点之前的原文与当时已生效的交接摘要。"""
         source = self.get_session(session_id)
         if not source:
             raise ValueError("会话不存在")
@@ -587,9 +586,6 @@ class SessionStore:
                 for row in rows:
                     content = rewrite_result_paths(row["content"] or "", old_path, new_path)
                     arguments = row["tool_args_json"] or "{}"
-                    if row["tool_name"] in {"read_context_docs", "correct_context"}:
-                        content = remap_message_refs(content.replace(session_id, new_session_id), id_map)
-                        arguments = remap_message_refs(arguments.replace(session_id, new_session_id), id_map)
                     for old_sub, new_sub in sub_map.items():
                         content = content.replace(old_sub, new_sub)
                         arguments = arguments.replace(old_sub, new_sub)
@@ -631,7 +627,6 @@ class SessionStore:
         except Exception:
             if created_dir:
                 shutil.rmtree(new_dir, ignore_errors=True)
-            self.db.compactions.files.remove_session(new_session_id)
             raise
 
         self.logger.info(
@@ -697,8 +692,6 @@ class SessionStore:
 
     def delete_session(self, session_id: str) -> bool:
         cursor = self.db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
-        if cursor.rowcount > 0:
-            self.db.compactions.files.remove_session(session_id)
         self.logger.info("删除会话: session_id=%s", session_id)
         return cursor.rowcount > 0
 

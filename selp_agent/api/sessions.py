@@ -9,7 +9,6 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from .._backend_ref import get_backend
-from ..agent.plan import build_plan_context
 from ..global_events import bus as events
 from ..config import load_config_dict, get_providers
 from .providers import ActiveModel, _check_active
@@ -115,14 +114,11 @@ def get_context_tokens(session_id: str) -> dict[str, Any]:
             )
             return {
                 "tokens": stored_tokens,
-                "context_limit": memory.compact_threshold,
+                "context_limit": memory.compact_limit(llm),
                 "estimated": bool(session.get("context_tokens_estimated", True)),
                 "cache_hit_rate": backend.store.sessions.get_cache_hit_rate(session_id),
             }
         system_prompt = backend.build_system_prompt_for_project(project, memory)
-        plan = backend.store.plans.get_current_plan(session_id)
-        if plan_context := build_plan_context(plan):
-            system_prompt += f"\n\n{plan_context}"
         tokens = memory.estimate_context_tokens(session_id, system_prompt, llm)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
@@ -132,7 +128,7 @@ def get_context_tokens(session_id: str) -> dict[str, Any]:
         tokens,
     )
     backend.store.sessions.update_context_tokens(session_id, tokens, estimated=True)
-    return {"tokens": tokens, "context_limit": memory.compact_threshold, "estimated": True,
+    return {"tokens": tokens, "context_limit": memory.compact_limit(llm), "estimated": True,
             "cache_hit_rate": backend.store.sessions.get_cache_hit_rate(session_id)}
 
 

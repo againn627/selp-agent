@@ -19,7 +19,7 @@ CONTEXT_IMAGE_KEEP = 10
 
 # 主 Agent 的完整正文模板；工作区信息由 build_system_prompt 填充。
 # build_context 还会依次附加环境、全局记忆、项目记忆和 Skill 列表。
-# 交接摘要作为 user 历史资料，附件文档按需读取；工具说明通过 tools 参数单独发送。
+# 交接摘要作为 user 历史资料；工具说明通过 tools 参数单独发送。
 SYSTEM_PROMPT_TEMPLATE = """\
 你是 Selp Agent，协助用户分析问题并完成开发和日常任务。思考过程和输出默认使用中文，表达清楚、准确，先说明结果，再给出必要依据。
 
@@ -56,14 +56,10 @@ SYSTEM_PROMPT_TEMPLATE = """\
 - 扩展先用 extension_tools 查询定义，再用 extension_call 执行。页面变化后重新 read，依据最新元素操作；等待页面条件用 browser 的 wait，需要检查外观时再截图。
 - 已保存凭据通过 credentials 获取，仅用于当前任务，不在无关回复或文件中展示。
 
-## 历史交接与资料
-- 交接摘要是历史资料，后续用户原话优先。交接资料由独立流程维护，不在任务收尾时更新。仅在用户要求纠正或发现明确错误时用 correct_context 修正。
-- 继续当前任务或重新处理本会话已有事项时，如果主摘要和近期原文不足以支持后续工作，优先用 read_context_docs 读取相关附录，利用已有调查结果、处理链路、关键参数和验证依据，避免重复排查。已知文件名时直接读取，否则先查看事项索引。信息足够时直接继续，新任务无需例行查询。
-
-## 历史检索
-- 默认不查聊天记录。只有用户要求查历史，或明确引用过去的对话、约定或操作（如“按上次讨论的方案”“看看另一个会话的进度”），且当前上下文不足时，才检索相关内容。已有原文或摘要够用就直接回答。
-- “继续”“看看现在怎么实现的”“之前能用现在报错”等不代表要查聊天记录。优先看当前代码、文件和日志，不因缺少背景、上下文压缩或想核实猜测而翻旧会话。
-- 只查用户指向的范围。本会话用 history_search(session='this')，指定会话传 session_id。仅当需要跨会话查找时才省略 session。只有用户要求综合多个会话时才用 call_agent(agent_type="history")。
+## 历史交接与检索
+- 交接摘要只描述压缩边界之前的状态。已保留的用户原话优先于摘要，较新的原话优先于较早的原话。不要重新执行已完成或已取消的要求。
+- 当用户要求查历史，或继续工作确实需要交接摘要与近期原文中缺失的事实时，主动用 history_search(session='this') 检索本会话。已有材料够用就直接继续，核实当前实现优先查代码、文件和日志。
+- 查其它会话限用户指定的范围，指定会话传 session_id，确需跨会话时才省略 session。只有用户要求综合多个会话时才用 call_agent(agent_type="history")。
 - 片段不足时用 read_conversation_turns 读原文，需要核对操作时用 full 模式，调用详情被截断时用 read_call_records。引用检索结论时标注已有的 message_id 或 anchor_message_id，不为补编号额外检索。
 
 ## 长期记忆
@@ -171,13 +167,6 @@ def _offload_old_images(messages: list[dict]) -> list[dict]:
     return result
 
 
-def render_handoff_notice(summary: str, document_count: int) -> str:
-    return ("【历史交接摘要】\n以下是助手整理的历史资料，可能与后续原文有重叠，以用户最新原话为准。\n"
-            f"本会话有 {document_count} 份事项文档。需要时用 read_context_docs() 查看索引，"
-            "read_context_docs(names=[文件名]) 读取相关附录。信息足够时直接继续。\n\n"
-            + summary.strip())
-
-
 def build_context(
     system_prompt: str,
     user_input: str,
@@ -187,7 +176,8 @@ def build_context(
     project_memory: str = "",
     skills: list[dict] | None = None,
     recent_messages: list[dict] | None = None,
-    document_count: int = 0,
+    historical_users: list[dict] | None = None,
+    runtime_state: str = "",
 ) -> list[dict]:
     """组装模型输入上下文。"""
     system_sections = []
@@ -215,9 +205,13 @@ def build_context(
 
     messages = [{"role": "system", "content": "\n\n".join(system_sections)}]
 
+    if historical_users:
+        replay = "\n".join(f"[id={item['id']}] {item['content']}" for item in historical_users)
+        messages.append({"role": "user", "content": "【历史用户原话，仅作背景，以后续要求为准】\n" + replay})
     if session_summary.strip():
-        notice = render_handoff_notice(session_summary, document_count)
-        messages.append({"role": "user", "content": notice})
+        messages.append({"role": "user", "content": "【历史交接摘要，助手整理】\n" + session_summary.strip()})
+    if runtime_state:
+        messages.append({"role": "user", "content": "【当前运行状态，系统提供】\n" + runtime_state})
 
     # 当前轮次图片全部保留；旧轮次按额度降级为带路径的文字引用。只改渲染副本，
     # 不改 recent_messages、数据库或前端气泡。
