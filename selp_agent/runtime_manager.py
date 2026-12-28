@@ -2,37 +2,27 @@
 
 from __future__ import annotations
 
-import hashlib
 import locale
 import os
 import platform
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
-import urllib.request
 import uuid
 import zipfile
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 from .config import USER_DATA_DIR
 from .command_environment import ShellSpec, select_shell
 from .logging_utils import get_logger
+from .process_utils import popen_group_options
+from .runtime_assets import BUILD_CACHE, NODE_VERSION, POWERSHELL_VERSION, PYTHON_VERSION, windows_assets
 
-
-PYTHON_VERSION = "3.12.10"
-NODE_VERSION = "22.17.0"
-POWERSHELL_VERSION = "7.7.0"
-# Official release checksums; keep these paired with the pinned version.
-POWERSHELL_SHA256 = {
-    "x64": "7c74e03b20a75b59715847439d046a6214b1863ee79b187872980f139bb4a05f",
-    "arm64": "5dc7440cd98f0ba786a44d7db9205df5058474fd4db143caf7171e8375f34f75",
-}
-GET_PIP_URL = "https://bootstrap.pypa.io/get-pip.py"
-DEFAULT_MIRROR_PREFERENCE = "cn"
 
 _PYTHON_COMMAND_RE = re.compile(
     r"(?i)(?:^|[\s;&|])(python(?:3(?:\.\d+)?)?|pip(?:3(?:\.\d+)?)?)(?:\.exe)?(?=\s|$)"
@@ -60,6 +50,7 @@ class SharedRuntimeManager:
 
     def __init__(self, root: str | Path | None = None):
         self.root = Path(root or USER_DATA_DIR / "runtime").expanduser().resolve()
+        self._pip_stamp = None
         self.python_dir = self.root / "python"
         self.node_dir = self.root / "node"
         self.cache_dir = self.root / "cache"
@@ -226,10 +217,17 @@ class SharedRuntimeManager:
 
     def _target_version(self, component: RuntimeComponent) -> str | None:
         if component == "shell":
-            return POWERSHELL_VERSION if self.shell.managed else None
-        if component == "python":
-            return os.environ.get("SELPA_RUNTIME_PYTHON_VERSION", PYTHON_VERSION)
-        return os.environ.get("SELPA_RUNTIME_NODE_VERSION", NODE_VERSION)
+            if not self.shell.managed:
+                return None
+            # 已有用户的版本可能与安装包内不同。
+            version_file = self.shell.executable.parent / "pwsh.deps.json"
+            if version_file.is_file():
+                with version_file.open(encoding="utf-8-sig") as deps:
+                    match = re.search(r'"pwsh/([0-9]+\.[0-9]+\.[0-9]+)', deps.read(4096))
+                    if match:
+                        return match[1]
+            return None
+        return PYTHON_VERSION if component == "python" else NODE_VERSION
 
     def _component_ready(self, component: RuntimeComponent) -> bool:
         if component == "shell":
@@ -262,75 +260,93 @@ class SharedRuntimeManager:
         return env
 
     def _python_ready(self) -> bool:
-        return self.python_executable.is_file() and self.pip_executable.is_file()
+        if not self.python_executable.is_file() or not self.pip_executable.is_file():
+            return False
+        if os.name != "nt":
+            return True
+        # 旧版 pip.exe 曾写入临时解释器路径，目录移动后文件存在却无法执行。
+        try:
+            stamp = self.pip_executable.stat().st_mtime_ns
+            if stamp != self._pip_stamp:
+                if str(self.python_executable).encode("utf-8") not in self.pip_executable.read_bytes():
+                    return False
+                self._pip_stamp = stamp
+            return True
+        except OSError:
+            return False
 
     def _node_ready(self) -> bool:
         npm = self.node_dir / ("npm.cmd" if os.name == "nt" else "bin/npm")
         npx = self.node_dir / ("npx.cmd" if os.name == "nt" else "bin/npx")
         return self.node_executable.is_file() and npm.is_file() and npx.is_file()
 
-    @staticmethod
-    def _windows_arch() -> tuple[str, str]:
-        machine = platform.machine().lower()
-        if machine in {"amd64", "x86_64"}:
-            return "amd64", "x64"
-        if machine in {"arm64", "aarch64"}:
-            return "arm64", "arm64"
-        raise RuntimeError(f"暂不支持的 Windows 架构: {machine}")
-
-    def _require_windows(self) -> tuple[str, str]:
+    def _asset(self, component: RuntimeComponent, key: str | None = None) -> Path:
         if os.name != "nt":
             raise RuntimeError("当前内置共享运行时安装仅支持 Windows")
-        return self._windows_arch()
+        if getattr(sys, "frozen", False):
+            # 安装版与构建目标一致，即使运行在 ARM Windows 的 x64 模拟层也用内置包。
+            asset = windows_assets("x64")[key or component]
+            path = Path(sys._MEIPASS) / "runtimes" / asset.name
+            if not asset.valid(path):
+                raise RuntimeError(f"内置文件缺失或损坏，请重新安装 Selp Agent：{asset.name}")
+            return path
+
+        machine = platform.machine().lower()
+        arch = {"amd64": "x64", "x86_64": "x64", "aarch64": "arm64"}.get(machine, machine)
+        asset = windows_assets(arch)[key or component]
+        if asset.valid(BUILD_CACHE / asset.name):
+            return BUILD_CACHE / asset.name
+        self._set_phase(component, "downloading")
+        return asset.prepare(self.cache_dir)
 
     def _install_python(self) -> None:
-        python_arch, _ = self._require_windows()
-        version = os.environ.get("SELPA_RUNTIME_PYTHON_VERSION", PYTHON_VERSION)
-        official_url = (
-            f"https://www.python.org/ftp/python/{version}/"
-            f"python-{version}-embed-{python_arch}.zip"
-        )
-        mirror_url = (
-            f"https://mirrors.aliyun.com/python-release/windows/"
-            f"python-{version}-embed-{python_arch}.zip"
-        )
-        urls = self._ordered_download_urls("SELPA_RUNTIME_PYTHON_URL", mirror_url, official_url)
-        self.logger.info("开始安装共享 Python: version=%s", version)
         self.root.mkdir(parents=True, exist_ok=True)
+        if self.python_executable.is_file() and not self._python_ready():
+            # 只修复失效的 pip 入口，不替换用户已有的第三方包。
+            self._install_pip()
+            return
+        archive = self._asset("python")
         with tempfile.TemporaryDirectory(prefix="python-install-", dir=self.root) as temp_name:
-            temp = Path(temp_name)
-            archive = temp / "python.zip"
-            staged = temp / "python"
-            get_pip = temp / "get-pip.py"
-            self._set_phase("python", "downloading")
-            self._download_with_fallback(urls, archive, "Python")
+            staged = Path(temp_name) / "python"
             self._set_phase("python", "extracting")
             self._extract_zip(archive, staged)
             self._enable_python_site(staged)
-            self._set_phase("python", "installing")
-            get_pip_url = os.environ.get("SELPA_RUNTIME_GET_PIP_URL", GET_PIP_URL)
-            self._download_with_fallback([get_pip_url], get_pip, "get-pip.py")
-            python = staged / "python.exe"
-            result = subprocess.run(
-                [str(python), str(get_pip), "--no-warn-script-location"],
-                cwd=str(staged),
-                env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"},
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=300,
-            )
-            if result.returncode != 0:
-                detail = (result.stderr or result.stdout).strip()
-                raise RuntimeError(f"安装 pip 失败: {detail[-1000:]}")
-            self._set_phase("python", "verifying")
-            self._verify_commands([
-                ("python.exe", [str(python), "--version"]),
-                ("pip.exe", [str(staged / "Scripts" / "pip.exe"), "--version"]),
-            ])
-            self._replace_directory(staged, self.python_dir)
-        self.logger.info("共享 Python 已安装: path=%s", self.python_executable)
+            # pip 启动器内嵌解释器绝对路径，必须在最终位置生成，验证失败则回滚。
+            self._replace_directory(staged, self.python_dir, self._install_pip)
+
+    def _install_pip(self) -> None:
+        python = str(self.python_executable)
+        if (self.python_dir / "Lib/site-packages/pip/__init__.py").is_file():
+            # 沿用用户安装的 pip 版本，只重建 Scripts 下的启动器。
+            args = ["-c", (
+                "from pip._vendor.distlib.scripts import ScriptMaker\n"
+                "maker = ScriptMaker(None, 'Scripts')\n"
+                "maker.clobber = True\n"
+                "maker.variants = {'', 'X', 'X.Y'}\n"
+                "maker.make('pip = pip._internal.cli.main:main')"
+            )]
+        else:
+            wheel = str(self._asset("python", "pip"))
+            args = [
+                "-c", "import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); "
+                "runpy.run_module('pip',run_name='__main__')", wheel,
+                "--isolated", "--disable-pip-version-check", "install", "--no-index",
+                "--ignore-installed", "--no-deps", "--no-cache-dir", "--no-warn-script-location", wheel,
+            ]
+        self._set_phase("python", "installing")
+        result = subprocess.run(
+            [python, "-B", *args], cwd=self.python_dir,
+            env={**os.environ, "PIP_CONFIG_FILE": os.devnull},
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=120,
+            **popen_group_options(),
+        )
+        if result.returncode:
+            raise RuntimeError(f"安装 pip 失败: {self._decode_process_output(result.stderr or result.stdout)[-1000:]}")
+        self._set_phase("python", "verifying")
+        self._verify_commands([
+            ("python.exe", [python, "--version"]),
+            ("pip.exe", [str(self.pip_executable), "--version"]),
+        ])
 
     def _install_shell(self) -> None:
         shell = self.shell
@@ -340,39 +356,10 @@ class SharedRuntimeManager:
             self._set_phase("shell", "verifying")
             self._verify_commands([(shell.name, [str(shell.executable), "--version"])])
             return
-        _, arch = self._require_windows()
-        name = f"PowerShell-{POWERSHELL_VERSION}-win-{arch}.zip"
-        official_url = (
-            f"https://github.com/PowerShell/PowerShell/releases/download/v{POWERSHELL_VERSION}/{name}"
-        )
-        # 南大与南科大镜像都按 "vX.Y.Z Release of PowerShell" 目录名同步 GitHub release；
-        # 单个镜像会随上游清理旧版本而短暂 404，串联多个镜像 + 官方源逐个回退。
-        release_dir = f"v{POWERSHELL_VERSION}%20Release%20of%20PowerShell"
-        nju_url = (
-            f"https://mirror.nju.edu.cn/github-release/PowerShell/PowerShell/{release_dir}/{name}"
-        )
-        sustech_url = (
-            f"https://mirrors.sustech.edu.cn/github-release/PowerShell/PowerShell/{release_dir}/{name}"
-        )
-        custom_url = os.environ.get("SELPA_RUNTIME_POWERSHELL_URL", "").strip()
-        if custom_url:
-            urls = [custom_url, nju_url, sustech_url, official_url]
-        elif os.environ.get("SELPA_RUNTIME_MIRROR", DEFAULT_MIRROR_PREFERENCE).lower() in {
-            "official", "global", "none", "off",
-        }:
-            urls = [official_url, nju_url, sustech_url]
-        else:
-            urls = [nju_url, sustech_url, official_url]
+        archive = self._asset("shell")
         self.root.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="shell-install-", dir=self.root) as temp_name:
-            temp = Path(temp_name)
-            archive, staged = temp / name, temp / "powershell"
-            self._set_phase("shell", "downloading")
-            self._download_with_fallback(urls, archive, "PowerShell")
-            with archive.open("rb") as source:
-                digest = hashlib.file_digest(source, "sha256").hexdigest()
-            if digest != POWERSHELL_SHA256[arch]:
-                raise RuntimeError("PowerShell 压缩包 SHA256 校验失败")
+            staged = Path(temp_name) / "powershell"
             self._set_phase("shell", "extracting")
             self._extract_zip(archive, staged)
             self._set_phase("shell", "verifying")
@@ -384,20 +371,10 @@ class SharedRuntimeManager:
         self.logger.info("共享 PowerShell 已安装: path=%s", shell.executable)
 
     def _install_node(self) -> None:
-        _, node_arch = self._require_windows()
-        version = os.environ.get("SELPA_RUNTIME_NODE_VERSION", NODE_VERSION)
-        archive_name = f"node-v{version}-win-{node_arch}.zip"
-        official_url = f"https://nodejs.org/dist/v{version}/{archive_name}"
-        mirror_url = f"https://npmmirror.com/mirrors/node/v{version}/{archive_name}"
-        urls = self._ordered_download_urls("SELPA_RUNTIME_NODE_URL", mirror_url, official_url)
-        self.logger.info("开始安装共享 Node.js: version=%s", version)
+        archive = self._asset("node")
         self.root.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="node-install-", dir=self.root) as temp_name:
-            temp = Path(temp_name)
-            archive = temp / "node.zip"
-            extracted = temp / "extracted"
-            self._set_phase("node", "downloading")
-            self._download_with_fallback(urls, archive, "Node.js")
+            extracted = Path(temp_name) / "extracted"
             self._set_phase("node", "extracting")
             self._extract_zip(archive, extracted)
             candidates = [path.parent for path in extracted.rglob("node.exe")]
@@ -408,50 +385,6 @@ class SharedRuntimeManager:
             self._verify_commands(self._node_verification_commands(staged))
             self._replace_directory(staged, self.node_dir)
         self.logger.info("共享 Node.js 已安装: path=%s", self.node_executable)
-
-    @staticmethod
-    def _ordered_download_urls(env_name: str, mirror_url: str, official_url: str) -> list[str]:
-        """Return custom URL first, otherwise prefer the configured mirror order."""
-        custom_url = os.environ.get(env_name, "").strip()
-        if custom_url:
-            return [custom_url]
-        preference = os.environ.get("SELPA_RUNTIME_MIRROR", DEFAULT_MIRROR_PREFERENCE).lower()
-        if preference in {"official", "global", "none", "off"}:
-            return [official_url, mirror_url]
-        return [mirror_url, official_url]
-
-    def _download_with_fallback(
-        self, urls: list[str], destination: Path, component: str,
-    ) -> None:
-        errors: list[str] = []
-        for index, url in enumerate(urls):
-            try:
-                self.logger.info(
-                    "下载%s: source=%s/%s url=%s",
-                    component, index + 1, len(urls), url,
-                )
-                self._download(url, destination)
-                return
-            except Exception as exc:
-                errors.append(f"{url}: {exc}")
-                self.logger.warning("下载%s失败，将尝试下一个地址: %s", component, exc)
-        detail = " | ".join(errors)
-        raise RuntimeError(f"下载{component}失败: {detail}")
-
-    @staticmethod
-    def _download(url: str, destination: Path) -> None:
-        request = urllib.request.Request(url, headers={"User-Agent": "Selp-Agent/0.1"})
-        deadline = time.monotonic() + 600
-        with urllib.request.urlopen(request, timeout=45) as response:
-            with destination.open("wb") as output:
-                read = getattr(response, "read1", response.read)
-                while True:
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError("运行时下载超过 10 分钟，请检查网络后重试")
-                    chunk = read(64 * 1024)
-                    if not chunk:
-                        break
-                    output.write(chunk)
 
     @staticmethod
     def _extract_zip(archive: Path, destination: Path) -> None:
@@ -503,8 +436,10 @@ class SharedRuntimeManager:
         for display_name, command in commands:
             result = subprocess.run(
                 command,
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 timeout=30,
+                **popen_group_options(),
             )
             if result.returncode != 0:
                 detail = cls._decode_process_output(result.stderr or result.stdout)
@@ -531,7 +466,9 @@ class SharedRuntimeManager:
             "或暂时退出杀毒软件后重试。"
         ) from last_error
 
-    def _replace_directory(self, source: Path, destination: Path) -> None:
+    def _replace_directory(
+        self, source: Path, destination: Path, after_move: Callable[[], None] | None = None,
+    ) -> None:
         # Validate all move/delete targets before replacing a managed runtime.
         source, destination = source.resolve(), destination.resolve()
         for target in (source, destination):
@@ -548,6 +485,8 @@ class SharedRuntimeManager:
                 lambda: shutil.move(str(source), str(destination)),
                 f"安装 {destination.name}",
             )
+            if after_move:
+                after_move()
         except Exception:
             if destination.exists():
                 self._retry_on_file_lock(

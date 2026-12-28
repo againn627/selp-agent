@@ -8,10 +8,10 @@
     "dev": "node scripts/dev.mjs",
     "dev:web": "node scripts/dev.mjs --web",
     "build": "vite build",
-    "build:backend": "python -m PyInstaller --noconfirm --clean --distpath dist-backend --workpath build/backend selp-agent-backend.spec",
+    "build:backend": "python -m PyInstaller --noconfirm --distpath dist-backend --workpath build/backend selp-agent-backend.spec",
     "build:app": "npm run build && npm run build:backend",
     "prepare:pack": "node scripts/prepare-package.mjs",
-    "pack:win": "npm run prepare:pack && electron-builder --win nsis --x64",
+    "pack:win": "node scripts/prepare-package.mjs --pack",
     "dist:win": "npm run build:app && npm run pack:win"
   },
   "dependencies": {

@@ -51,8 +51,12 @@
 .workspace-panel__tab-list::-webkit-scrollbar { display: none; }
 .workspace-panel__tab { position: relative; display: flex; flex: 0 0 auto; align-items: center; gap: 4px; min-width: 90px; max-width: 180px; height: 28px; padding: 0 6px 0 10px; border: 1px solid transparent; border-radius: var(--radius-sm); color: var(--text-sub); transition: background var(--transition), color var(--transition); }
 .workspace-panel__tab:hover { background: var(--bg-hover); }
-/* 选中态用柔和灰底而非白底+描边，更贴近工作台的整体质感。 */
-.workspace-panel__tab--active, .workspace-panel__tab--active:hover { background: var(--bg-active); color: var(--text); }
+.workspace-panel__tab--active, .workspace-panel__tab--active:hover {
+  background: color-mix(in srgb, var(--blue) 10%, var(--bg-base));
+  border-color: color-mix(in srgb, var(--blue) 23%, transparent);
+  color: var(--blue-hover);
+  font-weight: 500;
+}
 .workspace-panel__tab-label { display: flex; flex: 1; align-items: center; gap: 7px; min-width: 0; height: 100%; text-align: left; font-size: var(--font-xs); }
 .workspace-panel__tab-label svg { flex: none; color: var(--text-dim); }
 .workspace-panel__tab--active .workspace-panel__tab-label svg { color: var(--blue); }
@@ -93,10 +97,10 @@
 .workspace-preview__control--resume:hover { border-color: var(--blue); background: color-mix(in srgb, var(--blue) 8%, var(--bg-base)); color: var(--blue); }
 .workspace-preview__control--stop { border-color: transparent; background: transparent; color: var(--red); }
 .workspace-preview__control--stop:hover { border-color: color-mix(in srgb, var(--red) 18%, transparent); background: color-mix(in srgb, var(--red) 8%, var(--bg-base)); color: var(--red); }
-.workspace-preview__address { flex: 1; min-width: 0; overflow: hidden; padding: 5px 9px; border-radius: 6px; background: var(--bg-mantle); font-size: var(--font-xs); white-space: nowrap; }
-.workspace-preview__address-dir { color: var(--text-dim); }
-.workspace-preview__address-name { color: var(--text); }
-.workspace-preview__line-label { flex: none; color: var(--text-sub); font-size: var(--font-xs); white-space: nowrap; }
+.workspace-preview__address { display: flex; flex: 1; min-width: 0; overflow: hidden; padding: 5px 9px; border-radius: 6px; background: var(--bg-mantle); font-size: var(--font-xs); white-space: nowrap; }
+.workspace-preview__address-dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-dim); }
+.workspace-preview__address-name { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 500; }
+.workspace-preview__line-label { flex: none; padding: 3px 7px; border-radius: 5px; color: var(--blue-hover); background: color-mix(in srgb, var(--blue) 11%, var(--bg-base)); font-size: var(--font-xs); font-weight: 500; white-space: nowrap; }
 .workspace-preview__web-host, .workspace-preview__file { flex: 1; min-height: 0; min-width: 0; }
 .workspace-preview__web-host { overflow: auto; position: relative; }
 .workspace-preview__web-host::-webkit-scrollbar { width: 16px; height: 16px; }
@@ -109,12 +113,52 @@
 .workspace-preview__web-host webview, .workspace-preview__web-host iframe, .workspace-preview__file iframe { display: block; width: 100%; height: 100%; border: 0; }
 .workspace-preview__file { overflow: auto; }
 .workspace-preview__file img { display: block; max-width: 100%; max-height: 100%; margin: auto; object-fit: contain; }
-.workspace-preview__file > pre { padding: 14px 14px 18px 10px; color: var(--text); font-family: var(--font-mono); font-size: var(--font-xs); line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-/* 代码行号：CSS counter 伪元素，不进 DOM 文本，复制代码不会带上行号。 */
-.workspace-preview__code { counter-reset: code-line; }
-.workspace-preview__code .code-line { position: relative; display: block; min-height: 1.7em; padding-left: 2.4em; white-space: pre-wrap; overflow-wrap: anywhere; }
-.workspace-preview__code .code-line::before { content: counter(code-line); counter-increment: code-line; position: absolute; left: 0; width: 1.9em; text-align: right; color: var(--text-placeholder); user-select: none; }
-.workspace-preview__target-line { border-radius: 3px; background: var(--bg-active); box-shadow: 0 0 0 3px var(--bg-active); }
+.workspace-preview__file ::selection { background: #a8ccff; color: #122752; }
+.workspace-preview__code {
+  --gutter: calc(var(--line-digits) * 1ch + 1.6em);
+  --gutter-fill: rgb(83 110 165 / 0.07);
+  counter-reset: code-line;
+  min-height: 100%;
+  padding: 12px 0 18px;
+  background: linear-gradient(to right,
+    var(--gutter-fill) var(--gutter),
+    transparent var(--gutter)) rgb(255 255 255 / 0.28);
+  color: var(--text);
+  font: var(--font-sm)/1.7 var(--font-mono);
+  tab-size: 4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.workspace-preview__code .code-line {
+  position: relative;
+  display: block;
+  min-height: 1.7em;
+  padding: 0 1em 0 calc(var(--gutter) + 1em);
+}
+/* 用伪元素绘制行号，复制和引用时只取源码。 */
+.workspace-preview__code .code-line::before {
+  content: counter(code-line);
+  counter-increment: code-line;
+  position: absolute;
+  inset: 0 auto 0 0;
+  box-sizing: border-box;
+  width: var(--gutter);
+  padding-right: 0.8em;
+  text-align: right;
+  color: #62738d;
+  user-select: none;
+}
+.workspace-preview__code .code-line:not(.workspace-preview__target-line):hover { background: rgb(73 105 199 / 0.055); }
+.workspace-preview__code .workspace-preview__target-line {
+  background: rgb(81 134 241 / 0.19);
+  box-shadow: inset 3px 0 var(--blue);
+}
+.workspace-preview__code .workspace-preview__target-line::before {
+  color: #254da5;
+  background: rgb(73 105 199 / 0.1);
+  font-weight: 700;
+}
 .workspace-preview__error, .workspace-preview__empty { padding: 16px; color: var(--text-sub); font-size: var(--font-sm); }
 .workspace-preview__error button, .workspace-preview__empty button { color: var(--blue); }
 /* 侧栏仅由 sidebar--collapsed 控制，预览区不能覆盖用户的展开状态。 */

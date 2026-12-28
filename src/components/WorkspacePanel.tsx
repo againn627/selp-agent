@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useId, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowLeft, ArrowRight, Globe, Hand, Maximize, Minimize, Copy, Code2, Eye, ExternalLink, FileText, FolderOpen, Play, Plus, RotateCw, Square, X } from 'lucide-react'
 import { useBrowserStore } from '@/stores/browserStore'
@@ -280,27 +280,12 @@ function WebPreview({ tab, active, resizeRevision, onPreset }: { tab: WorkspaceT
   </div>
 }
 
-function textAtLine(content: string, line: number): { before: string; current: string; after: string } | null {
-  let start = 0
-  for (let currentLine = 1; currentLine < line; currentLine++) {
-    const next = content.indexOf('\n', start)
-    if (next < 0) return null
-    start = next + 1
-  }
-  const end = content.indexOf('\n', start)
-  return {
-    before: content.slice(0, start),
-    current: content.slice(start, end < 0 ? content.length : end),
-    after: content.slice(end < 0 ? content.length : end),
-  }
-}
-
 function FilePreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
   const [file, setFile] = useState<WorkspaceFilePreview | null>(null)
-  const [reloadVersion, setReloadVersion] = useState(0)
+  const refresh = () => useWorkspaceStore.getState().refreshFile(tab.id)
   const scrollArea = useRef<HTMLDivElement>(null)
   const loadedPath = useRef(tab.target)
-  const [loadedJump, setLoadedJump] = useState(0)
+  const [loaded, setLoaded] = useState({ jump: 0, reload: 0 })
   const targetLine = useRef<HTMLSpanElement>(null)
   const isMarkdown = /\.(md|markdown)$/i.test(tab.target)
   const isHtml = /\.html?$/i.test(tab.target)
@@ -308,7 +293,8 @@ function FilePreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
   const renderMarkdown = isMarkdown && !sourceMode
   const renderHtml = isHtml && !sourceMode
   useEffect(() => { setSourceMode(tab.sourceMode ?? !!tab.line) }, [tab.target, tab.line, tab.jumpVersion, tab.sourceMode])
-  const lineParts = file?.kind === 'text' && tab.line ? textAtLine(file.content, tab.line) : null
+  const lines = useMemo(() => file?.kind === 'text' ? file.content.split(/\r\n?|\n/) : [], [file])
+  const hasTargetLine = !!tab.line && tab.line <= lines.length
   // 路径分段：目录淡、文件名深，长路径优先保住文件名（WorkBuddy 的做法）。
   const slash = Math.max(tab.target.lastIndexOf('/'), tab.target.lastIndexOf('\\'))
   const pathDir = slash >= 0 ? tab.target.slice(0, slash + 1) : ''
@@ -328,11 +314,11 @@ function FilePreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
       .then((result) => {
         if (disposed) return
         setFile(result)
-        setLoadedJump(tab.jumpVersion)
+        setLoaded({ jump: tab.jumpVersion, reload: tab.reloadVersion ?? 0 })
       })
       .catch(() => { if (!disposed) setFile({ kind: 'error', content: '文件读取失败，请重新读取或关闭预览。' }) })
     return () => { disposed = true }
-  }, [tab.target, tab.jumpVersion, active, reloadVersion])
+  }, [tab.target, tab.jumpVersion, active, tab.reloadVersion])
   const revealFile = () => {
     void window.electronAPI?.revealWorkspaceFile(tab.target)
       .catch(() => useUIStore.getState().showNotice('文件可能已被移动或清理，无法在资源管理器中显示。'))
@@ -341,8 +327,10 @@ function FilePreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
     void window.electronAPI?.openWorkspaceFile(tab.target)
       .catch(() => useUIStore.getState().showNotice('无法打开文件，请检查文件是否存在或是否已设置默认程序。', 'error'))
   }
+  // 刷新同一文件时保留滚动位置，只有定位请求或显示模式变化才重新居中。
+  const canLocate = active && hasTargetLine && loaded.jump === tab.jumpVersion && !renderMarkdown && !renderHtml
   useEffect(() => {
-    if (!active || !lineParts || renderMarkdown || renderHtml) return
+    if (!canLocate) return
     const frame = requestAnimationFrame(() => {
       const area = scrollArea.current
       const target = targetLine.current
@@ -350,11 +338,12 @@ function FilePreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
       area.scrollTop += target.getBoundingClientRect().top - area.getBoundingClientRect().top - area.clientHeight / 2 + target.clientHeight / 2
     })
     return () => cancelAnimationFrame(frame)
-  }, [active, file, tab.line, tab.jumpVersion, renderMarkdown, renderHtml])
+  }, [canLocate, loaded.jump, tab.line])
   return <div className="workspace-preview">
     <div className="workspace-preview__toolbar">
       <span className="workspace-preview__address" title={tab.target}><span className="workspace-preview__address-dir">{pathDir}</span><span className="workspace-preview__address-name">{pathName}</span></span>
-      {tab.line && <span className="workspace-preview__line-label">第 {tab.line} 行{file?.kind === 'text' && !lineParts ? '（超出范围）' : ''}</span>}
+      {tab.line && <span className="workspace-preview__line-label">第 {tab.line} 行{file?.kind === 'text' && !hasTargetLine ? '（超出范围）' : ''}</span>}
+      <WorkspaceButton title="刷新文件" onClick={refresh}><RotateCw size={16} strokeWidth={1.6} /></WorkspaceButton>
       {(isMarkdown || isHtml) && file?.kind === 'text' && <WorkspaceButton
         title={sourceMode ? (isHtml ? '切换到网页预览' : '切换到 Markdown 预览') : '查看源码'}
         aria-label={sourceMode ? (isHtml ? '切换到网页预览' : '切换到 Markdown 预览') : '查看源码'}
@@ -369,7 +358,7 @@ function FilePreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
       {!file ? <div className="workspace-preview__empty">正在读取文件...</div>
         : file.kind === 'missing' || file.kind === 'error' ? <div className="workspace-preview__empty" role="status">
             <p>{file.content}</p>
-            <WorkspaceButton type="button" onClick={() => setReloadVersion(value => value + 1)}>重新读取</WorkspaceButton>
+            <WorkspaceButton type="button" onClick={refresh}>重新读取</WorkspaceButton>
             <WorkspaceButton type="button" onClick={() => useWorkspaceStore.getState().close(tab.id)}>关闭预览</WorkspaceButton>
           </div>
           : file.kind === 'image' ? <img src={file.url || file.content} alt={tab.title} />
@@ -377,12 +366,15 @@ function FilePreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
               : file.kind === 'text' ? renderMarkdown
                 ? <div className="workspace-preview__annot-host"
                     ref={node => { if (node) markdownSources.set(node, file.content) }}
-                    data-annotation-source={active && loadedJump === tab.jumpVersion ? 'file' : undefined} data-target-path={tab.target}>
-                    <MarkdownContent content={file.content} basePath={tab.target} className="workspace-preview__markdown" />
+                    data-annotation-source={active && loaded.jump === tab.jumpVersion ? 'file' : undefined} data-target-path={tab.target}>
+                    <MarkdownContent key={loaded.reload} content={file.content} basePath={tab.target} className="workspace-preview__markdown" />
                   </div>
                 : renderHtml
-                  ? <HtmlPreview content={file.content} title={tab.title} />
-                  : <pre className="workspace-preview__code" data-annotation-source={active && loadedJump === tab.jumpVersion ? 'file' : undefined} data-source-mode="true" data-target-path={tab.target}>{file.content.split(/\r\n?|\n/).map((text, i) => {
+                  ? <HtmlPreview key={loaded.reload} content={file.content} title={tab.title} />
+                  : <pre className="workspace-preview__code"
+                      style={{ '--line-digits': Math.max(3, String(lines.length).length) } as React.CSSProperties}
+                      data-annotation-source={active && loaded.jump === tab.jumpVersion ? 'file' : undefined}
+                      data-source-mode="true" data-target-path={tab.target}>{lines.map((text, i) => {
                     const lineNo = i + 1
                     const isTarget = tab.line === lineNo
                     return <span
@@ -406,7 +398,7 @@ function FilePreview({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
 }
 
 export default function WorkspacePanel() {
-  const { tabs: allTabs, activeId, visible, close, closeMany, select, open } = useWorkspaceStore()
+  const { tabs: allTabs, activeId, visible, close, closeMany, select, open, refreshFile } = useWorkspaceStore()
   const browser = useBrowserStore()
   const sessionId = useSessionStore(s=>s.currentSessionId)||''
   const projectId = useAppStore(s=>s.currentProjectHashId)||'default'
@@ -532,6 +524,10 @@ export default function WorkspacePanel() {
       </div>
       <div className="workspace-tab-menu__divider" />
     </>}
+    {menuTarget?.kind === 'file' && <WorkspaceButton role="menuitem" onClick={() => {
+      setMenu(null)
+      refreshFile(menuTarget.id)
+    }}>刷新文件</WorkspaceButton>}
     <WorkspaceButton role="menuitem" disabled={!menuTarget} onClick={() => menuTarget && closeTabs([menuTarget.id])}>关闭{menu.list ? '当前页签' : '此页签'}</WorkspaceButton>
     <WorkspaceButton role="menuitem" disabled={!menuTarget || tabs.length < 2} onClick={() => closeTabs(tabs.filter(tab => tab.id !== menuTarget?.id).map(tab => tab.id))}>关闭其它页签</WorkspaceButton>
     <WorkspaceButton role="menuitem" disabled={!tabs.length} onClick={() => closeTabs(tabs.map(tab => tab.id))}>全部关闭</WorkspaceButton>

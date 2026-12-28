@@ -31,6 +31,12 @@ if (_speech_src / "__main__.py").is_file():
 binaries = [("selp_agent/vendor/rg.exe", "selp_agent/vendor")]
 pinned_openssl = {}
 if sys.platform == "win32":
+    sys.path.insert(0, SPECPATH)
+    from selp_agent.runtime_assets import prepare_windows_bundle
+
+    # 只收集清单中校验通过的文件，不复制整个缓存目录。
+    datas.extend((str(asset), "runtimes") for asset in prepare_windows_bundle())
+
     # Pin the exact OpenSSL filenames imported by this Python's _ssl extension.
     # Otherwise bindepend can pick a same-named but incompatible base-env DLL.
     import importlib.util

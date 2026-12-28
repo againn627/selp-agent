@@ -14,6 +14,7 @@ export interface WorkspaceTab {
   title: string
   line?: number
   jumpVersion: number
+  reloadVersion?: number
   sourceMode?: boolean
 }
 
@@ -22,6 +23,7 @@ interface WorkspaceState {
   activeId: string | null
   visible: boolean
   open: (target: string, sourceMode?: boolean) => void
+  refreshFile: (id: string) => void
   syncBrowser: (state: BrowserState) => void
   close: (id: string) => void
   closeMany: (ids: string[]) => Promise<void>
@@ -61,6 +63,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return { tabs: [...state.tabs, tab], activeId: tab.id, visible: true }
     })
   },
+  refreshFile: (id) => set(state => {
+    const target = state.tabs.find(tab => tab.id === id && tab.kind === 'file')
+    if (!target) return state
+    return {
+      activeId: id,
+      tabs: state.tabs.map(tab => tab === target ? { ...tab, reloadVersion: (tab.reloadVersion ?? 0) + 1 } : tab),
+    }
+  }),
   syncBrowser: (browser) => set(state => {
     const webTabs: WorkspaceTab[] = browser.tabs.map(tab=>({id:tab.id,kind:'web',target:tab.url,title:tab.title,jumpVersion:0}))
     const files = state.tabs.filter(tab=>tab.kind==='file')

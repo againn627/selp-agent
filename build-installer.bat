@@ -24,45 +24,21 @@ function Invoke-BuildStep {
     }
 }
 
-function Stop-ProjectElectron {
-    $expectedPath = [System.IO.Path]::GetFullPath((Join-Path $repoRoot 'node_modules\electron\dist\electron.exe'))
-    $processes = @(Get-Process electron -ErrorAction SilentlyContinue | Where-Object {
-        try { [System.IO.Path]::GetFullPath($_.Path).Equals($expectedPath, [System.StringComparison]::OrdinalIgnoreCase) } catch { $false }
-    })
-    if (-not $processes.Count) { return }
-    $backend = $null
-    try { $backend = Invoke-RestMethod -Uri 'http://127.0.0.1:6791/api/health' -TimeoutSec 2 } catch {}
-    foreach ($item in $processes) {
-        try {
-            if ($item.MainWindowHandle -ne [IntPtr]::Zero) {
-                [void]$item.CloseMainWindow()
-                [void]$item.WaitForExit(3000)
-            }
-        } catch {}
-    }
-    foreach ($item in $processes) {
-        try { if (-not $item.HasExited) { Stop-Process -Id $item.Id -Force } } catch {}
-    }
-    $dataDir = [System.IO.Path]::GetFullPath((Join-Path $repoRoot '.selp-agent-data'))
-    if ($backend -and $backend.app_mode -eq 'development' -and $backend.owner_pid -in $processes.Id -and
-        $backend.pid -gt 0 -and [System.IO.Path]::GetFullPath($backend.user_data_dir).Equals($dataDir, [System.StringComparison]::OrdinalIgnoreCase)) {
-        if (Get-Process -Id $backend.pid -ErrorAction SilentlyContinue) {
-            & taskkill.exe /PID $backend.pid /T /F 2>&1 | Out-Null
-        }
-    }
-    Write-Host 'Closed this repository development instance.'
-}
 function Get-UsablePython {
-    # 查找可用的 Python 3.11+，返回 @{ Cmd; Args; Version }；找不到返回 $null。
+    # 查找可用的 Python 3.11+，返回 @{ Cmd; Version }；找不到返回 $null。
     # 说明：Windows 的 Microsoft Store "应用执行别名" 会在 WindowsApps 目录生成
     # 0 字节的 python.exe 占位文件，导致 PATH 中的 python 命令实际不可用（退出码 9009）。
-    # 这里会跳过 0 字节占位文件，并依次尝试：PATH 中的真实 python -> 常见安装位置 -> py 启动器。
+    # 这里会跳过 0 字节占位文件，并依次尝试：PATH 中的真实 python -> py 启动器。
     # 另外会排除 SelpAgent 共享运行时（~\.selp-agent\runtime）下的解释器，避免污染共享环境。
     $sharedRuntime = Join-Path $env:USERPROFILE '.selp-agent\runtime'
     $devRuntime = Join-Path $repoRoot '.selp-agent-data\runtime'
     $candidates = New-Object System.Collections.ArrayList
 
-    # Prefer the interpreter explicitly configured for this repository.
+    foreach ($exe in @($env:SELPA_PYTHON_PATH, (Join-Path $repoRoot '.venv\Scripts\python.exe'))) {
+        if ($exe -and (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            [void]$candidates.Add(@{ Label = $exe; Cmd = $exe; Args = @() })
+        }
+    }
     $devEnv = Join-Path $repoRoot '.env'
     if (Test-Path -LiteralPath $devEnv) {
         foreach ($line in Get-Content -LiteralPath $devEnv -Encoding UTF8) {
@@ -88,23 +64,7 @@ function Get-UsablePython {
         [void]$candidates.Add(@{ Label = $name; Cmd = $cmdInfo.Source; Args = @() })
     }
 
-    # 2) 常见安装位置兜底
-    $searchRoots = New-Object System.Collections.ArrayList
-    $localPython = Join-Path $env:LOCALAPPDATA 'Programs\Python'
-    if (Test-Path -LiteralPath $localPython) { [void]$searchRoots.Add($localPython) }
-    foreach ($p in @('C:\Python311', 'C:\Python312', 'C:\Python313',
-                     'D:\miniconda', 'D:\Anaconda3',
-                     'C:\ProgramData\miniconda3', 'C:\ProgramData\Anaconda3')) {
-        if (Test-Path -LiteralPath $p) { [void]$searchRoots.Add($p) }
-    }
-    foreach ($root in $searchRoots) {
-        $exe = Join-Path $root 'python.exe'
-        if (Test-Path -LiteralPath $exe) {
-            [void]$candidates.Add(@{ Label = $exe; Cmd = $exe; Args = @() })
-        }
-    }
-
-    # 3) Python Launcher（py -3）兜底
+    # 无 PATH 配置时尝试官方启动器。
     $pyLauncher = Get-Command py.exe -ErrorAction SilentlyContinue
     if ($pyLauncher) {
         [void]$candidates.Add(@{ Label = 'py -3'; Cmd = $pyLauncher.Source; Args = @('-3') })
@@ -125,43 +85,10 @@ function Get-UsablePython {
         $inRuntime = $realExe.StartsWith($sharedRuntime + '\', [System.StringComparison]::OrdinalIgnoreCase) -or
             $realExe.StartsWith($devRuntime + '\', [System.StringComparison]::OrdinalIgnoreCase)
         if ($v -ge [version]"3.11" -and -not $inRuntime -and (Test-Path -LiteralPath $realExe)) {
-            return @{ Label = $cand.Label; Cmd = $realExe; Args = @(); Version = $versionText }
+            return @{ Label = $cand.Label; Cmd = $realExe; Version = $versionText }
         }
     }
     return $null
-}
-
-function Clear-PackagingStaging {
-    $releaseRoot = [System.IO.Path]::GetFullPath((Join-Path $repoRoot "release"))
-    foreach ($name in @("win-unpacked", "win-unpacked.tmp")) {
-        $target = [System.IO.Path]::GetFullPath((Join-Path $releaseRoot $name))
-        if (-not $target.StartsWith(
-            $releaseRoot + [System.IO.Path]::DirectorySeparatorChar,
-            [System.StringComparison]::OrdinalIgnoreCase
-        )) {
-            throw "Refusing to clean an unexpected path: $target"
-        }
-        if (Test-Path -LiteralPath $target) {
-            Remove-Item -LiteralPath $target -Recurse -Force
-        }
-    }
-}
-
-function Invoke-PackagingWithRetry {
-    $attempts = 3
-    for ($attempt = 1; $attempt -le $attempts; $attempt++) {
-        Clear-PackagingStaging
-        Write-Host "[Packaging Windows installer - attempt $attempt/$attempts]"
-        & npm.cmd run pack:win
-        if ($LASTEXITCODE -eq 0) {
-            return
-        }
-        if ($attempt -lt $attempts) {
-            Write-Host "Packaging was interrupted by a file lock. Retrying..." -ForegroundColor Yellow
-            Start-Sleep -Seconds 3
-        }
-    }
-    throw "Windows installer packaging failed after $attempts attempts"
 }
 
 # Build settings belong to this invocation; never persist them in Windows.
@@ -174,6 +101,19 @@ foreach ($name in @('SELPA_USER_DATA_DIR', 'SELPA_BACKEND_PORT', 'SELPA_BROWSER_
 Get-ChildItem Env: | Where-Object { $_.Name.StartsWith('_PYI_') } | ForEach-Object {
     Remove-Item -LiteralPath ("Env:" + $_.Name)
 }
+
+# 只影响当前构建进程及其子进程。不要导入 Windows 的代理配置。
+foreach ($name in @('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'PIP_PROXY', 'ELECTRON_GET_USE_PROXY',
+                    'npm_config_proxy', 'npm_config_https_proxy', 'npm_config_http_proxy',
+                    'GLOBAL_AGENT_HTTP_PROXY', 'GLOBAL_AGENT_HTTPS_PROXY', 'NODE_USE_ENV_PROXY')) {
+    Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+}
+$env:NO_PROXY = '*'
+$env:npm_config_noproxy = '*'
+$env:PIP_DISABLE_PIP_VERSION_CHECK = '1'
+$env:PIP_CONFIG_FILE = 'nul'
+$npmInstall = @("install", "--include=dev", "--prefer-offline", "--no-audit", "--no-fund")
+
 $exitCode = 0
 try {
     Get-Command node -ErrorAction Stop | Out-Null
@@ -183,13 +123,6 @@ try {
     if (-not $pythonInfo) {
         throw "未找到可用的 Python 3.11+。请先安装 Python 3.11 或更高版本，并确保能通过 python 或 py 命令调用。"
     }
-    $pythonVersion = [version]$pythonInfo.Version
-    # 将 Python 所在目录加入 PATH，确保 npm 脚本内部调用的 "python" 也命中同一解释器
-    $pythonDir = Split-Path -Parent $pythonInfo.Cmd
-    if ($pythonDir -and ($env:PATH -notlike "*$pythonDir*")) {
-        $env:PATH = "$pythonDir;$env:PATH"
-    }
-
     $appProject = [System.IO.Path]::GetFullPath((Join-Path $repoRoot "selp-app"))
 
     Write-Host "Selp Agent Windows installer build"
@@ -197,9 +130,11 @@ try {
     Write-Host "Python: $($pythonInfo.Label) ($($pythonInfo.Version))"
     Write-Host ""
 
-    Stop-ProjectElectron
-    Invoke-BuildStep $pythonInfo.Cmd @($pythonInfo.Args + @("-m", "pip", "install", "-e", ".", "pyinstaller")) "1/5 Installing Python dependencies"
-    Invoke-BuildStep "npm.cmd" @("install", "--include=dev") "2/5 Installing Node dependencies"
+    # PyInstaller 直接读取项目源码，只需补齐依赖，避免每次创建隔离环境、重装本项目。
+    $requirements = & $pythonInfo.Cmd -c "import tomllib; print(*tomllib.load(open('pyproject.toml','rb'))['project']['dependencies'], sep=chr(10))"
+    if ($LASTEXITCODE -ne 0 -or -not $requirements) { throw "Cannot read pyproject.toml" }
+    Invoke-BuildStep $pythonInfo.Cmd (@("-m", "pip", "install", "pyinstaller") + $requirements) "1/5 Installing Python dependencies"
+    Invoke-BuildStep "npm.cmd" $npmInstall "2/5 Installing Node dependencies"
     # 分开构建前端和后端。后端直接使用已探测到的 Python 绝对路径，
     # 避免 npm.cmd 内部由 cmd.exe 再解析裸 "python" 时因双击启动环境不同而返回 9009。
     Invoke-BuildStep "npm.cmd" @("run", "build") "3/5 Building desktop frontend"
@@ -208,7 +143,7 @@ try {
         Push-Location $appProject
         try {
             # NODE_ENV=production 会让裸 npm install 修剪 devDependencies（vite-plugin-pwa 等），显式保留。
-            Invoke-BuildStep "npm.cmd" @("install", "--include=dev") "4/5 Installing mobile app dependencies"
+            Invoke-BuildStep "npm.cmd" $npmInstall "4/5 Installing mobile app dependencies"
             Invoke-BuildStep "npm.cmd" @("run", "build") "4/5 Building mobile PWA"
         } finally {
             Pop-Location
@@ -216,12 +151,12 @@ try {
     } else {
         Write-Host "[4/5 Building mobile PWA] skipped: $appProject not found" -ForegroundColor Yellow
     }
-    Invoke-BuildStep $pythonInfo.Cmd @($pythonInfo.Args + @(
-        "-m", "PyInstaller", "--noconfirm", "--clean",
+    Invoke-BuildStep $pythonInfo.Cmd @(
+        "-m", "PyInstaller", "--noconfirm",
         "--distpath", "dist-backend", "--workpath", "build/backend",
         "selp-agent-backend.spec"
-    )) "5/5 Building backend"
-    Invoke-PackagingWithRetry
+    ) "5/5 Building backend"
+    Invoke-BuildStep "npm.cmd" @("run", "pack:win") "Packaging Windows installer"
 
     $appVersionOutput = & node -p "require('./package.json').version" 2>&1
     $nodeExitCode = $LASTEXITCODE
