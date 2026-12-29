@@ -145,7 +145,8 @@ class BrowserBridge:
         if waited:
             return ToolResult("用户已交还浏览器。页面可能已变化，请先调用 read 重新观察，不要重复之前的点击。", code=CODE_USER_HANDOFF)
         session_id = context["session_id"]
-        observing = tool in ("read", "screenshot")
+        # 带 observe 回执的动作也会观察页面，接管后要让模型重新观察再操作。
+        observing = tool in ("read", "screenshot") or bool(arguments.get("observe"))
         with self.lock:
             observation_version = self.needs_observation.get(session_id)
             needs_observation = observation_version is not None
@@ -217,11 +218,11 @@ class BrowserBridge:
         definitions = [
             ("tabs", "管理网页标签。list/create/select/close；create可指定url，其他操作提供tab_id。", object_schema({"action": {"enum": ["list", "create", "select", "close"]}, "url": string, **tab}, ["action"])),
             ("navigate", "打开网址或前进、后退、刷新。首次使用可省略tab_id创建标签。", object_schema({**tab, "url": string, "action": {"enum": ["open", "back", "forward", "reload"]}}, ["action"])),
-            ("read", "读取指定标签页的可见正文和交互元素，返回 snapshot_id 和元素的 element_id，供 click、input 等后续操作定位。导航或页面变化后重新读取，使用最新的快照和元素编号。", object_schema(tab, ["tab_id"])),
+            ("read", "读取指定标签页。mode默认interactive只返回可交互元素（省token），full返回正文和元素，text只返回正文；selector可限定页面区域，max_chars限制正文长度，max_elements限制元素数，delta=true只返回相对上次观察的变化。返回 snapshot_id、observe_token 和元素 element_id，供后续操作定位。导航或页面变化后重新读取。", object_schema({**tab, "mode": {"enum": ["interactive", "full", "text"]}, "selector": string, "max_chars": {"type": "number", "minimum": 0}, "max_elements": {"type": "number", "minimum": 1}, "delta": {"type": "boolean"}}, ["tab_id"])),
             ("screenshot", "通过 CDP 截取当前页面视口，返回图片、实际宽高和 screenshot_id。用户调整尺寸、导航或滚动后旧截图坐标失效，坐标点击前需重新截图；优先使用 read 返回的元素定位。", object_schema(tab, ["tab_id"])),
-            ("click", "使用snapshot_id和element_id点击元素；坐标点击提供screenshot_id,x,y。", object_schema({**element, "screenshot_id": string, "x": {"type": "number", "minimum": 0}, "y": {"type": "number", "minimum": 0}}, ["tab_id"])),
-            ("input", "批量填写输入框。提供snapshot_id和items数组，每项含element_id、text、可选replace(默认true)。一次调用可填多个字段，比逐个填写快得多。", object_schema({**tab, "snapshot_id": string, "items": {"type": "array", "items": object_schema({"element_id": string, "text": string, "replace": {"type": "boolean"}}, ["element_id", "text"]), "minItems": 1}}, ["tab_id", "snapshot_id", "items"])),
-            ("key", "按键。key如Enter、Tab、Escape、ArrowDown、a；modifiers可含control/shift/alt/meta。", object_schema({**tab, "key": string, "modifiers": {"type": "array", "items": {"enum": ["control", "shift", "alt", "meta"]}}}, ["tab_id", "key"])),
+            ("click", "使用snapshot_id和element_id点击元素；坐标点击提供screenshot_id,x,y。可传 observe='interactive'/'full'/'text' 直接返回操作后的页面变化，配合 read 返回的 observe_token 可校验基准未过期。", object_schema({**element, "screenshot_id": string, "x": {"type": "number", "minimum": 0}, "y": {"type": "number", "minimum": 0}, "observe": {"enum": ["interactive", "full", "text"]}, "observe_token": string}, ["tab_id"])),
+            ("input", "批量填写输入框。提供snapshot_id和items数组，每项含element_id、text、可选replace(默认true)。一次调用可填多个字段，比逐个填写快得多。可传 observe 和 observe_token 获取操作后的页面变化。", object_schema({**tab, "snapshot_id": string, "items": {"type": "array", "items": object_schema({"element_id": string, "text": string, "replace": {"type": "boolean"}}, ["element_id", "text"]), "minItems": 1}, "observe": {"enum": ["interactive", "full", "text"]}, "observe_token": string}, ["tab_id", "snapshot_id", "items"])),
+            ("key", "按键。key如Enter、Tab、Escape、ArrowDown、a；modifiers可含control/shift/alt/meta。可传 observe 和 observe_token 获取操作后的页面变化。", object_schema({**tab, "key": string, "modifiers": {"type": "array", "items": {"enum": ["control", "shift", "alt", "meta"]}}, "observe": {"enum": ["interactive", "full", "text"]}, "observe_token": string}, ["tab_id", "key"])),
             ("scroll", "按CSS像素滚动页面或指定元素。", object_schema({**element, "x": {"type": "number"}, "y": {"type": "number"}}, ["tab_id", "y"])),
             ("wait", "等待条件满足。text表示可见文字，url表示地址包含，element表示可见元素的CSS选择器。", object_schema({**tab, "condition": object_schema({"type": {"enum": ["text", "url", "element"]}, "value": string}, ["type", "value"]), "timeout_seconds": {"type": "number", "minimum": 0, "maximum": 60}}, ["tab_id", "condition"])),
         ]

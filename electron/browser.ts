@@ -13,6 +13,8 @@ interface Tab {
   renderHost?: BrowserWindow
   inRenderHost?: boolean
   snapshotId?: string
+  observeToken?: string
+  observation?: { revision: number; url: string; text: string; elements: Map<string, string> }
   screenshotId?: string
   screenshotState?: string
   viewport: ViewportSize
@@ -35,17 +37,41 @@ function sameBounds(a: Rectangle | null | undefined, b: Rectangle | null | undef
 }
 
 const WORLD = 999
-const observerScript = `(() => {
+// 不同范围/模式的观察共用同一份元素索引，编号按页面 DOM 顺序稳定分配；
+// 只把选中的子集返回给模型，避免侧边栏/广告占满 300 个名额或灌入整页正文。
+const observerScript = (options: { mode: string; selector?: string; maxChars: number; maxElements: number }) => `(() => {
+  const opts = ${JSON.stringify(options)};
   const visible = e => { const r=e.getBoundingClientRect(); const s=getComputedStyle(e); return r.width>0 && r.height>0 && s.visibility!=='hidden' && s.display!=='none' };
-  const elements = [...document.querySelectorAll('a,button,input,textarea,select,[role="button"],[role="link"],[contenteditable="true"]')].filter(visible).slice(0,300);
-  window.__selp?.observer?.disconnect();
-  const state = {elements, revision:0};
+  const all = [...document.querySelectorAll('a,button,input,textarea,select,[role="button"],[role="link"],[contenteditable="true"]')].filter(visible);
+  const root = opts.selector ? document.querySelector(opts.selector) : null;
+  if (opts.selector && !root) return {error:'找不到选择器对应的页面区域：'+opts.selector};
+  const interactive = e => !e.hasAttribute('disabled') && e.getAttribute('aria-disabled') !== 'true';
+  const inScope = e => !root || root === e || root.contains(e);
+  const chosen = opts.mode === 'text' ? [] : all.filter(inScope).filter(opts.mode === 'interactive' ? interactive : () => true).slice(0, opts.maxElements);
+  const old = window.__selp;
+  old?.observer?.disconnect();
+  // 用上一份元素索引对齐编号，同一元素在切换 read 范围/模式后仍是同一个 eN。
+  const byElement = new Map((old?.list || []).map((e, i) => [e, (old?.ids || [])[i] || 'e' + i]));
+  const used = new Set();
+  const assigned = [];
+  let cursor = 0;
+  for (const e of chosen) {
+    let id = byElement.get(e);
+    if (!id || used.has(id)) {
+      while (used.has('e' + cursor)) cursor++;
+      id = 'e' + cursor++;
+    }
+    used.add(id);
+    assigned.push([id, e]);
+  }
+  const state = {list: chosen, ids: assigned.map(([id]) => id), revision: 0};
   state.observer = new MutationObserver(() => state.revision++);
   state.observer.observe(document.documentElement,{childList:true,subtree:true,characterData:true,attributes:true});
   window.__selp = state;
-  return {url:location.href,title:document.title,text:document.body?.innerText.slice(0,20000)||'',
+  const text = opts.mode === 'interactive' ? '' : (root?.innerText || document.body?.innerText || '').slice(0, opts.maxChars);
+  return {url:location.href,title:document.title,text,
     frames:[...document.querySelectorAll('iframe')].map(f=>({src:f.src,title:f.title})),
-    elements:elements.map((e,i)=>({element_id:'e'+i,tag:e.tagName.toLowerCase(),
+    elements:assigned.map(([id,e])=>({element_id:id,tag:e.tagName.toLowerCase(),
       role:e.getAttribute('role'),type:e.getAttribute('type'),
       label:(e.getAttribute('aria-label')||e.labels?.[0]?.innerText||e.getAttribute('placeholder')||e.innerText||e.getAttribute('name')||'').slice(0,200),
       value:e.type==='password'?undefined:e.value?.slice(0,300)}))};
@@ -141,6 +167,8 @@ export class BrowserService {
         selected.viewport = viewport
         ++selected.viewportRevision
         selected.snapshotId = undefined
+        selected.observeToken = undefined
+        selected.observation = undefined
         selected.screenshotId = undefined
       }
     }
@@ -256,6 +284,8 @@ export class BrowserService {
     contents.on('will-navigate', (event, url) => { if (!/^https?:\/\//i.test(url)) event.preventDefault() })
     contents.on('did-start-navigation', () => {
       tab.snapshotId = undefined
+      tab.observeToken = undefined
+      tab.observation = undefined
       tab.screenshotId = undefined
       tab.appliedMetrics = undefined
     })
@@ -431,11 +461,37 @@ export class BrowserService {
       (this.heldByUser(sessionId) || revision !== (this.controlRevisions.get(sessionId) || 0))) throw new Error('操作已取消或用户已接管')
   }
 
-  private async observe(tab: Tab) {
-    const result = await this.evaluate(tab, observerScript)
+  private async observe(tab: Tab, options?: { mode?: string; selector?: string; max_chars?: number; max_elements?: number; delta?: boolean; observe_token?: string }) {
+    const mode = options?.mode || 'interactive'
+    if (!['interactive', 'full', 'text'].includes(mode)) throw new Error('read 的 mode 只支持 interactive、full、text')
+    const selector = typeof options?.selector === 'string' ? options.selector.trim() : ''
+    if (selector && selector.length > 300) throw new Error('read 的 selector 过长')
+    const maxChars = Math.min(20000, Math.max(0, Number(options?.max_chars ?? 2000)))
+    const maxElements = Math.min(300, Math.max(1, Number(options?.max_elements ?? (mode === 'interactive' ? 150 : 300))))
+    const previous = tab.observation
+    const tokenMatches = !options?.observe_token || tab.observeToken === options.observe_token
+    const wantDelta = !!(options?.delta || options?.observe_token)
+    const result = await this.evaluate(tab, observerScript({ mode, selector: selector || undefined, maxChars, maxElements }))
+    if (result?.error) throw new Error(result.error)
+    const elements: any[] = result.elements || []
+    const current = { url: String(result.url || ''), text: String(result.text || ''), elements: new Map(elements.map((item: any) => [item.element_id, `${item.tag}|${item.role || ''}|${item.type || ''}|${item.label || ''}`])) }
     tab.snapshotId = randomUUID()
-    tab.elements = new Map((result.elements || []).map((item: any) => [item.element_id, `${item.tag}|${item.role || ''}|${item.type || ''}|${item.label || ''}`]))
-    return { ...result, tab_id: tab.id, snapshot_id: tab.snapshotId }
+    const revision = (tab.observation?.revision || 0) + 1
+    tab.observeToken = randomUUID()
+    tab.observation = { revision, ...current }
+    tab.elements = current.elements
+    const delta = wantDelta && tokenMatches ? this.describeDelta(previous, current) : undefined
+    return { ...result, tab_id: tab.id, snapshot_id: tab.snapshotId, observe_token: tab.observeToken, mode, ...(delta ? { delta } : {}) }
+  }
+
+  private describeDelta(previous: { url: string; text: string; elements: Map<string, string> } | undefined, current: { url: string; text: string; elements: Map<string, string> }) {
+    if (!previous) return undefined
+    const added = [...current.elements].filter(([id, fp]) => previous.elements.get(id) !== fp).map(([id, fp]) => `${id} ${fp}`)
+    const removed = [...previous.elements].filter(([id, fp]) => current.elements.get(id) !== fp).map(([id]) => id)
+    const urlChanged = previous.url !== current.url ? { from: previous.url, to: current.url } : undefined
+    const textChanged = previous.text !== current.text ? { before: previous.text.slice(0, 600), after: current.text.slice(0, 600) } : undefined
+    if (!added.length && !removed.length && !urlChanged && !textChanged) return { changed: false }
+    return { changed: true, ...(urlChanged ? { url: urlChanged } : {}), ...(added.length ? { added_elements: added } : {}), ...(removed.length ? { removed_elements: removed } : {}), ...(textChanged ? { text: textChanged } : {}) }
   }
 
   async execute(tool: string, args: any, projectId: string, sessionId: string, manual = false, generation = this.generation, revision = this.controlRevisions.get(sessionId) || 0): Promise<any> {
@@ -482,10 +538,10 @@ export class BrowserService {
     }
     this.check(generation, manual, sessionId, revision)
     if (tool === 'read') {
-      return this.observe(tab)
+      return this.observe(tab, args)
     }
     if (tool === 'screenshot') {
-      if (!tab.snapshotId) await this.observe(tab)
+      if (!tab.snapshotId) await this.observe(tab, { mode: 'interactive' })
       for (let attempt = 0; attempt < 3; attempt++) {
         if(attempt)await this.withViewport(tab)
         const viewportRevision=tab.viewportRevision
@@ -497,6 +553,7 @@ export class BrowserService {
       throw new Error('截图期间页面持续调整尺寸、滚动或导航，请重新截图')
     }
     if (tool === 'input') {
+      this.checkObserveToken(tab, args)
       const items = Array.isArray(args.items) ? args.items : []
       if (args.snapshot_id !== tab.snapshotId) {
         // 快照过期：先记住旧快照里各元素指向什么，刷新后逐个比对，仍指向同一元素才继续。
@@ -519,10 +576,12 @@ export class BrowserService {
             if(!s) return {ok:false, error:'页面快照已失效，请重新 read 后再操作'};
             const e=s.elements[Number(${JSON.stringify(item.element_id)}.slice(1))];
             if(!e?.isConnected) return {ok:false, error:'元素已从页面移除，请重新 read 后再操作'};
+            if(e.hasAttribute('disabled') || e.getAttribute('aria-disabled') === 'true') return {ok:false, error:'元素当前已禁用'};
             e.scrollIntoView({block:'center',inline:'center'});
             e.focus();
             const r=e.getBoundingClientRect();
             if(!r.width||!r.height) return {ok:false, error:'元素当前不可见（可能被折叠或隐藏）'};
+            if(document.activeElement !== e) return {ok:false, error:'元素无法获得焦点，可能被禁用或覆盖'};
             return {ok:true};
           } catch (err) { return {ok:false, error:'定位元素失败：'+((err && err.message) || err)} }
         })()`)
@@ -533,9 +592,10 @@ export class BrowserService {
         this.check(generation, manual, sessionId, revision)
         await this.withFocus(tab, 'Input.insertText', { text: item.text })
       }
-      return { tab_id: tab.id, action: tool, filled: items.length }
+      return await this.finishWithObserve(tab, args, { tab_id: tab.id, action: tool, filled: items.length }, generation, manual, sessionId, revision)
     }
     if (tool === 'click' || tool === 'scroll' && args.element_id) {
+      this.checkObserveToken(tab, args)
       // Keep reflow out of the short locate/click sequence. Resize requests
       // still invalidate the observation and apply immediately after release.
       if(tab.inputLocked)throw new Error('页面正在操作，请稍后重新读取')
@@ -562,11 +622,16 @@ export class BrowserService {
               if(!s) return {ok:false, error:'页面快照已失效，请重新 read 后再操作'};
               const e=s.elements[Number(${JSON.stringify(args.element_id)}.slice(1))];
               if(!e?.isConnected) return {ok:false, error:'元素已从页面移除，请重新 read 后再操作'};
+              if(e.hasAttribute('disabled') || e.getAttribute('aria-disabled') === 'true') return {ok:false, error:'元素当前已禁用'};
               e.scrollIntoView({block:'center',inline:'center'});
               const r=e.getBoundingClientRect();
               if(!r.width||!r.height) return {ok:false, error:'元素当前不可见（可能被折叠或隐藏）'};
+              const x=r.x+r.width/2, y=r.y+r.height/2;
+              if(x<0||y<0||x>=innerWidth||y>=innerHeight) return {ok:false, error:'元素中心不在可见区域内，请先滚动到目标位置'};
+              const hit=document.elementFromPoint(x,y);
+              if(hit && hit!==e && !e.contains(hit) && !hit.contains(e)) return {ok:false, error:'元素被其他内容遮挡：'+((hit.getAttribute('aria-label')||hit.innerText||hit.tagName||'').slice(0,60))};
               if(${JSON.stringify(tool)}==='scroll') e.scrollBy(${Number(args.x || 0)},${Number(args.y || 0)});
-              return {ok:true, point:{x:r.x+r.width/2,y:r.y+r.height/2}};
+              return {ok:true, point:{x,y}};
             } catch (err) { return {ok:false, error:'定位元素失败：'+((err && err.message) || err)} }
           })()`)
           // 这里不再对比页面版本 revision：页面任何 DOM 变动（计时器、聚焦提示、广告轮播）
@@ -596,13 +661,14 @@ export class BrowserService {
             await this.withFocus(tab, 'Input.dispatchMouseEvent', { type:'mouseReleased', ...inputPoint, button:'left',buttons:0,clickCount:1 })
           }
         }
-        return { tab_id: tab.id, action: tool }
+        return await this.finishWithObserve(tab, args, { tab_id: tab.id, action: tool }, generation, manual, sessionId, revision)
       } finally {
         tab.inputLocked=false
         this.layout(this.bounds)
       }
     }
     if (tool === 'key') {
+      this.checkObserveToken(tab, args)
       wc.focus()
       const raw = String(args.key || '')
       const masks: Record<string,number> = { alt: 1, control: 2, meta: 4, shift: 8 }
@@ -613,7 +679,7 @@ export class BrowserService {
       if (literal) {
         this.check(generation, manual, sessionId, revision)
         await this.withFocus(tab, 'Input.insertText', { text: raw })
-        return { tab_id: tab.id, key: raw }
+        return await this.finishWithObserve(tab, args, { tab_id: tab.id, key: raw }, generation, manual, sessionId, revision)
       }
       const keys: Record<string, [string, number]> = { Enter: ['Enter',13], Tab: ['Tab',9], Escape: ['Escape',27], ArrowDown: ['ArrowDown',40], ArrowUp: ['ArrowUp',38], ArrowLeft: ['ArrowLeft',37], ArrowRight: ['ArrowRight',39], Backspace: ['Backspace',8], Delete: ['Delete',46], Space: [' ',32] }
       const [key, code] = keys[raw] || [raw, raw.toUpperCase().charCodeAt(0)]
@@ -621,7 +687,7 @@ export class BrowserService {
         ...(key === 'Enter' ? { text: '\r' } : key.length === 1 && !modifiers ? { text: key } : {}) })
       this.check(generation, manual, sessionId, revision)
       await this.cdp(tab, 'Input.dispatchKeyEvent', { type: 'keyUp', key, windowsVirtualKeyCode: code, modifiers })
-      return { tab_id: tab.id, key: raw }
+      return await this.finishWithObserve(tab, args, { tab_id: tab.id, key: raw }, generation, manual, sessionId, revision)
     }
     if (tool === 'scroll') { await this.evaluate(tab, `window.scrollBy(${Number(args.x || 0)},${Number(args.y || 0)})`); return { tab_id: tab.id } }
     if (tool === 'wait') {
@@ -635,6 +701,21 @@ export class BrowserService {
       throw new Error('等待条件超时，条件尚未满足')
     }
     throw new Error('未知浏览器操作')
+  }
+
+  private checkObserveToken(tab: Tab, args: any) {
+    if (args?.observe_token && args.observe_token !== tab.observeToken) {
+      throw new Error('页面已变化，观察回执基准已过期，请重新 read 后再操作')
+    }
+  }
+
+  private async finishWithObserve(tab: Tab, args: any, base: any, generation: number, manual: boolean, sessionId: string, revision: number) {
+    if (!args?.observe) return base
+    const mode = args.observe === 'text' ? 'text' : args.observe === 'full' ? 'full' : 'interactive'
+    const maxChars = mode === 'text' ? 3000 : 600
+    const result = await this.observe(tab, { mode, max_chars: maxChars, delta: true, observe_token: args.observe_token })
+    this.check(generation, manual, sessionId, revision)
+    return { ...base, observe: result.delta || { changed: false }, snapshot_id: result.snapshot_id, observe_token: result.observe_token }
   }
 
   private async pageState(tab: Tab) {
@@ -663,7 +744,9 @@ export class BrowserService {
         for (const [id, owner] of this.tabOwner) if (target === '*' || owner === target) this.tabOwner.delete(id)
       }
     }
-    for (const tab of this.tabs.values()) if (target === '*' || tab.sessionId === target) {tab.snapshotId=undefined;tab.screenshotId=undefined}
+    for (const tab of this.tabs.values()) if (target === '*' || tab.sessionId === target) {
+      tab.snapshotId=undefined;tab.observeToken=undefined;tab.observation=undefined;tab.screenshotId=undefined
+    }
     this.notifyControl()
     this.publish()
     return this.state()
