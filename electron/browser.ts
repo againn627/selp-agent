@@ -574,7 +574,8 @@ export class BrowserService {
           try {
             const s=window.__selp;
             if(!s) return {ok:false, error:'页面快照已失效，请重新 read 后再操作'};
-            const e=s.elements[Number(${JSON.stringify(item.element_id)}.slice(1))];
+            const idx=s.ids.indexOf(${JSON.stringify(item.element_id)});
+            const e=idx>=0?s.list[idx]:null;
             if(!e?.isConnected) return {ok:false, error:'元素已从页面移除，请重新 read 后再操作'};
             if(e.hasAttribute('disabled') || e.getAttribute('aria-disabled') === 'true') return {ok:false, error:'元素当前已禁用'};
             e.scrollIntoView({block:'center',inline:'center'});
@@ -620,7 +621,8 @@ export class BrowserService {
             try {
               const s=window.__selp;
               if(!s) return {ok:false, error:'页面快照已失效，请重新 read 后再操作'};
-              const e=s.elements[Number(${JSON.stringify(args.element_id)}.slice(1))];
+              const idx=s.ids.indexOf(${JSON.stringify(args.element_id)});
+              const e=idx>=0?s.list[idx]:null;
               if(!e?.isConnected) return {ok:false, error:'元素已从页面移除，请重新 read 后再操作'};
               if(e.hasAttribute('disabled') || e.getAttribute('aria-disabled') === 'true') return {ok:false, error:'元素当前已禁用'};
               e.scrollIntoView({block:'center',inline:'center'});

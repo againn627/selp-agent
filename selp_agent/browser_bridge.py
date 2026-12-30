@@ -10,6 +10,7 @@ import time
 import uuid
 
 from starlette.websockets import WebSocketDisconnect
+from .attachments import store_image_bytes
 from .config import USER_DATA_DIR
 from .tools.base import ToolDef, ToolResult
 from .tools.status import CODE_BROWSER_BUSY, CODE_CANCELLED, CODE_RESULT_UNKNOWN, CODE_USER_HANDOFF
@@ -200,10 +201,10 @@ class BrowserBridge:
                 image = base64.b64decode(encoded, validate=True)
                 if len(image) > 20 * 1024 * 1024 or not image.startswith(b"\x89PNG\r\n\x1a\n"):
                     raise ValueError("无效的浏览器截图")
-                directory = USER_DATA_DIR / "screenshots" / session_id
-                directory.mkdir(parents=True, exist_ok=True)
-                target = directory / f"{request_id}.png"
-                target.write_bytes(image)
+                # 与粘贴图片、read_image 共用 attachments/ 去重落盘，
+                # 稳定路径直接写进工具回执，模型不必再去临时目录找截图文件。
+                target = store_image_bytes(image, ".png")
+                data["screenshot_path"] = str(target)
                 attachments.append({"type": "image", "path": str(target), "name": "网页截图"})
             return ToolResult(json.dumps(data, ensure_ascii=False), attachments=attachments)
         finally:
@@ -219,7 +220,7 @@ class BrowserBridge:
             ("tabs", "管理网页标签。list/create/select/close；create可指定url，其他操作提供tab_id。", object_schema({"action": {"enum": ["list", "create", "select", "close"]}, "url": string, **tab}, ["action"])),
             ("navigate", "打开网址或前进、后退、刷新。首次使用可省略tab_id创建标签。", object_schema({**tab, "url": string, "action": {"enum": ["open", "back", "forward", "reload"]}}, ["action"])),
             ("read", "读取指定标签页。mode默认interactive只返回可交互元素（省token），full返回正文和元素，text只返回正文；selector可限定页面区域，max_chars限制正文长度，max_elements限制元素数，delta=true只返回相对上次观察的变化。返回 snapshot_id、observe_token 和元素 element_id，供后续操作定位。导航或页面变化后重新读取。", object_schema({**tab, "mode": {"enum": ["interactive", "full", "text"]}, "selector": string, "max_chars": {"type": "number", "minimum": 0}, "max_elements": {"type": "number", "minimum": 1}, "delta": {"type": "boolean"}}, ["tab_id"])),
-            ("screenshot", "通过 CDP 截取当前页面视口，返回图片、实际宽高和 screenshot_id。用户调整尺寸、导航或滚动后旧截图坐标失效，坐标点击前需重新截图；优先使用 read 返回的元素定位。", object_schema(tab, ["tab_id"])),
+            ("screenshot", "通过 CDP 截取当前页面视口，返回图片、实际宽高、screenshot_id 和已落盘的 screenshot_path（可直接用 Markdown 图片语法引用给用户）。用户调整尺寸、导航或滚动后旧截图坐标失效，坐标点击前需重新截图；优先使用 read 返回的元素定位。", object_schema(tab, ["tab_id"])),
             ("click", "使用snapshot_id和element_id点击元素；坐标点击提供screenshot_id,x,y。可传 observe='interactive'/'full'/'text' 直接返回操作后的页面变化，配合 read 返回的 observe_token 可校验基准未过期。", object_schema({**element, "screenshot_id": string, "x": {"type": "number", "minimum": 0}, "y": {"type": "number", "minimum": 0}, "observe": {"enum": ["interactive", "full", "text"]}, "observe_token": string}, ["tab_id"])),
             ("input", "批量填写输入框。提供snapshot_id和items数组，每项含element_id、text、可选replace(默认true)。一次调用可填多个字段，比逐个填写快得多。可传 observe 和 observe_token 获取操作后的页面变化。", object_schema({**tab, "snapshot_id": string, "items": {"type": "array", "items": object_schema({"element_id": string, "text": string, "replace": {"type": "boolean"}}, ["element_id", "text"]), "minItems": 1}, "observe": {"enum": ["interactive", "full", "text"]}, "observe_token": string}, ["tab_id", "snapshot_id", "items"])),
             ("key", "按键。key如Enter、Tab、Escape、ArrowDown、a；modifiers可含control/shift/alt/meta。可传 observe 和 observe_token 获取操作后的页面变化。", object_schema({**tab, "key": string, "modifiers": {"type": "array", "items": {"enum": ["control", "shift", "alt", "meta"]}}, "observe": {"enum": ["interactive", "full", "text"]}, "observe_token": string}, ["tab_id", "key"])),
